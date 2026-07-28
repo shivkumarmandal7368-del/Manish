@@ -19,6 +19,37 @@ _Last updated: July 24, 2026 — Session 48 (full audit fix pass)_
 _Last updated: July 24, 2026 — Session 49 (Google detection gap fixes)_
 _Last updated: July 28, 2026 — Session 50 (proxy preflight IP-match gate)_
 _Last updated: July 28, 2026 — Session 51 (fixed RemoteDisconnected from sticky-session username mutation)_
+_Last updated: July 28, 2026 — Session 52 (fixed Chrome proxy verification and rotating IP guard)_
+
+---
+
+## Session 52 Changes (July 28, 2026) — Fixed Chrome verification crash and rotating-proxy false failure
+
+### Problem
+
+After Session 51 restored proxy preflight, the browser check passed preflight and launched Chrome but stopped with `Chrome proxy verification failed: name 'By' is not defined`. After fixing that import, a second failure surfaced: the provider's approved non-sticky URL rotated to a different exit IP between the Python preflight request and Chrome's first request. The existing equality guard treated this normal behavior as a broken sticky session and stopped the run.
+
+### Root Cause
+
+1. The Chrome-side IP check used `By.TAG_NAME` outside `_do_login()`, but `By` was only imported inside `_do_login()`.
+2. Same URL does not imply same IP on a rotation-only proxy. An IP equality check is valid only when the code has successfully configured a sticky session. It cannot be used as a general proxy-reachability check.
+
+### Fix Applied
+
+- Imported Selenium's `By` in `check_gmail()` before the Chrome-side verification path executes.
+- Passed an explicit `requireStableProxyIp` capability from Node to Python. Generic providers that receive an injected sticky-session ID still fail closed on preflight/Chrome IP mismatch. `rp.scrapegw.com`, which must retain its provider-issued username unchanged and cannot provide an app-generated sticky session, instead verifies that Chrome is routed through the proxy and continues if its first exit differs from the preflight connection.
+- Redacted account identifiers, IP addresses, one-time codes, and URL query values from Python progress logs; Node browser logs no longer print account addresses.
+
+### Verification
+
+- `python3 -m py_compile gmail_uc_checker.py` passed.
+- `pnpm run typecheck:libs`, `pnpm --filter @workspace/api-server run typecheck`, and `pnpm --filter @workspace/gmail-checker run typecheck` passed.
+- Restarted API service, ran a single browser check through the configured proxy, and confirmed both proxy preflight and Chrome's own proxy verification passed. The browser then completed the login flow without the earlier `By` error or false sticky-IP mismatch.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `artifacts/api-server/src/lib/browserLoginChecker.ts`
 
 ---
 

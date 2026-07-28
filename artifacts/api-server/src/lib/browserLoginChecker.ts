@@ -111,11 +111,12 @@ function getPython3(): string {
 function prepareAccountProxy(proxyUrl: string, sessionId: string): {
   proxyUrl: string;
   sessionId?: string;
+  requiresStableExitIp: boolean;
 } {
   try {
     const u = new URL(proxyUrl);
     if (!u.username) {
-      return { proxyUrl };
+      return { proxyUrl, requiresStableExitIp: false };
     }
 
     // This gateway accepts the provider-issued credential string exactly as
@@ -124,15 +125,19 @@ function prepareAccountProxy(proxyUrl: string, sessionId: string): {
     // suffix. Preserve the working URL byte-for-byte instead of assuming this
     // provider supports the generic sticky-session convention.
     if (u.hostname.toLowerCase() === "rp.scrapegw.com") {
-      return { proxyUrl };
+      return { proxyUrl, requiresStableExitIp: false };
     }
 
     const username = decodeURIComponent(u.username);
     u.username = `${username}-session-${sessionId}`;
-    return { proxyUrl: u.toString(), sessionId };
+    return {
+      proxyUrl: u.toString(),
+      sessionId,
+      requiresStableExitIp: true,
+    };
   } catch {}
   // Fallback: plain  host:port:user:pass  or unrecognised format — return as-is
-  return { proxyUrl };
+  return { proxyUrl, requiresStableExitIp: false };
 }
 
 function randomSessionId(): string {
@@ -145,6 +150,7 @@ async function checkOneAccount(
   totpSecret?: string,
   proxy?: string,           // exact proxy URL — used by Chrome and pre-flight checks
   freshProfile = false,
+  requiresStableExitIp = false,
   killSet?: Set<ChildProcess>, // shared set — caller kills all procs on abort
 ): Promise<BrowserLoginResult> {
   let totpCode: string | null = null;
@@ -162,10 +168,11 @@ async function checkOneAccount(
     // pre-flight and Chrome itself. A base/sticky split can validate one exit
     // node then launch the browser against a different or invalid one.
     proxyForIpCheck: proxy ?? null,
+    requireStableProxyIp: requiresStableExitIp,
     freshProfile,
   });
 
-  console.log(`[BROWSER] ${email} — spawning Python UC checker`);
+  console.log("[BROWSER] Starting Python browser checker");
 
   return new Promise((resolve) => {
     const proc = spawn(python, [PYTHON_SCRIPT], {
@@ -337,7 +344,7 @@ export async function browserLoginCheck(
         : undefined;
       const assignedProxy = preparedProxy?.proxyUrl;
       console.log(
-        `[BROWSER] ${cred.email} → proxy slot ${
+        `[BROWSER] Account → proxy slot ${
           proxies && proxies.length > 0 ? (idx % proxies.length) + 1 : "single"
         } | sticky=${preparedProxy?.sessionId ? "enabled" : "provider-managed"} | fresh=${freshProfile}`,
       );
@@ -346,6 +353,7 @@ export async function browserLoginCheck(
       const result = await checkOneAccount(
         cred.email, cred.password, cred.totp,
         assignedProxy, freshProfile,
+        preparedProxy?.requiresStableExitIp,
         killSet,  // pass kill-set so proc is registered for immediate SIGKILL on abort
       ).catch(
         (err: unknown) => ({

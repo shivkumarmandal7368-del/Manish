@@ -83,7 +83,19 @@ def _find_free_display() -> int:
 # ── Logging ───────────────────────────────────────────────────────────────────
 
 def log(msg: str):
-    print(f"[UC] {msg}", file=sys.stderr, flush=True)
+    """Write operational progress without exposing account or network identifiers."""
+    import re
+
+    safe_msg = str(msg)
+    safe_msg = re.sub(
+        r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+        "[account]",
+        safe_msg,
+        flags=re.IGNORECASE,
+    )
+    safe_msg = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ip]", safe_msg)
+    safe_msg = re.sub(r"\b\d{6}\b", "[code]", safe_msg)
+    print(f"[UC] {safe_msg}", file=sys.stderr, flush=True)
 
 
 def browser_result_category(result: dict) -> str:
@@ -1778,8 +1790,8 @@ def normalize_http_proxy_url(proxy_url: str) -> str:
 
 
 def preflight_proxy(proxy_url: str, retries: int = 2, timeout: int = 12) -> dict:
-    """Verify the EXACT proxy URL Chrome is about to use (sticky-session
-    suffix included) is reachable and returns an exit IP — BEFORE Xvfb or
+    """Verify the exact per-account proxy URL Chrome is about to use (including
+    a sticky-session suffix when the provider supports it) is reachable — BEFORE Xvfb or
     Chrome are started. Uses the same IP-echo endpoint Chrome verifies
     against after launch (api.ipify.org) so the two IPs are directly
     comparable and a broken sticky session is caught early instead of after
@@ -1909,10 +1921,14 @@ def main():
     # pre-flight and browser paths identical so a passing pre-flight proves
     # that the browser will use a reachable proxy.
     proxy_for_ip_check = data.get("proxyForIpCheck") or proxy
+    require_stable_proxy_ip = bool(data.get("requireStableProxyIp", False))
     fresh_profile     = bool(data.get("freshProfile", False))
 
     _t0 = time.time()
-    result = check_gmail(email, password, totp_secret, proxy, fresh_profile, proxy_for_ip_check)
+    result = check_gmail(
+        email, password, totp_secret, proxy, fresh_profile,
+        proxy_for_ip_check, require_stable_proxy_ip,
+    )
 
     # Auto-retry up to 3 times if Google blocked automation detection.
     # Generic sticky-session proxies get a fresh ID on retries. Providers
@@ -1961,7 +1977,10 @@ def main():
             break
         _retry_proxy = _new_session_proxy(proxy)
         log(f"{email} — retriable result ({result.get('status')}) on attempt {_retry_n+1}/3, retrying with fresh profile + new proxy IP…")
-        result = check_gmail(email, password, totp_secret, _retry_proxy, True, _retry_proxy)
+        result = check_gmail(
+            email, password, totp_secret, _retry_proxy, True,
+            _retry_proxy, require_stable_proxy_ip,
+        )
         _blocked_reason = result.get("reason", "")
 
     result["category"] = browser_result_category(result)
@@ -1972,15 +1991,24 @@ def main():
 
 # ── Browser check ─────────────────────────────────────────────────────────────
 
-def check_gmail(email: str, password: str, totp_secret: str | None, proxy: str | None, fresh_profile: bool = False, proxy_for_ip_check: str | None = None) -> dict:
+def check_gmail(
+    email: str,
+    password: str,
+    totp_secret: str | None,
+    proxy: str | None,
+    fresh_profile: bool = False,
+    proxy_for_ip_check: str | None = None,
+    require_stable_proxy_ip: bool = False,
+) -> dict:
     totp_code = generate_totp(totp_secret) if totp_secret else None
 
     try:
         import undetected_chromedriver as uc
+        from selenium.webdriver.common.by import By
     except ImportError:
         return {
             "status": "unknown",
-            "reason": "undetected-chromedriver not installed. Run: pip install -r requirements.txt",
+            "reason": "Browser checker dependencies are not installed. Run: pip install -r requirements.txt",
             "totpCode": totp_code,
         }
 
@@ -1991,7 +2019,7 @@ def check_gmail(email: str, password: str, totp_secret: str | None, proxy: str |
     # allocated — instead of only after a full (wasted) Chrome launch.
     preflight_ip: str | None = None
     if proxy:
-        log("Proxy preflight — connecting through the exact sticky proxy before Chrome starts…")
+        log("Proxy preflight — connecting through the exact assigned proxy before Chrome starts…")
         _pf = preflight_proxy(proxy)
         if not _pf["ok"]:
             log(f"Proxy preflight FAILED — Chrome will NOT be launched: {_pf['error']}")
@@ -2001,7 +2029,7 @@ def check_gmail(email: str, password: str, totp_secret: str | None, proxy: str |
                 "totpCode": totp_code,
             }
         preflight_ip = _pf["ip"]
-        log(f"Proxy preflight OK — exit IP {preflight_ip} — launching Chrome on this same proxy")
+        log("Proxy preflight OK — launching Chrome through the assigned proxy")
 
     display = ensure_xvfb()
     headless = display is None
@@ -2016,7 +2044,7 @@ def check_gmail(email: str, password: str, totp_secret: str | None, proxy: str |
         import shutil
         try:
             shutil.rmtree(profile_dir)
-            log(f"Fresh profile mode — wiped {profile_dir}")
+            log("Fresh profile mode — wiped saved browser profile")
         except Exception as e:
             log(f"Warning: could not wipe profile dir: {e}")
 
@@ -2039,7 +2067,7 @@ def check_gmail(email: str, password: str, totp_secret: str | None, proxy: str |
             except Exception:
                 pass
 
-    log(f"Chrome profile: {profile_dir} (fresh={fresh_profile})")
+    log(f"Chrome profile prepared (fresh={fresh_profile})")
 
     # ── Load or generate unique fingerprint (fresh_profile → always new) ──────
     fp = get_or_create_fingerprint(profile_dir, proxy=proxy)
@@ -2262,10 +2290,15 @@ def check_gmail(email: str, password: str, totp_secret: str | None, proxy: str |
             exit_ip = _exit_payload.get("ip")
             if not exit_ip:
                 raise ValueError("IP service returned no IP address")
-            log(f"Chrome proxy exit IP verified: {exit_ip}")
+            log("Chrome proxy exit IP verified")
             if preflight_ip and exit_ip != preflight_ip:
-                raise ValueError(
-                    f"Sticky session broke — preflight IP {preflight_ip} != Chrome IP {exit_ip}"
+                if require_stable_proxy_ip:
+                    raise ValueError(
+                        f"Sticky session broke — preflight IP {preflight_ip} != Chrome IP {exit_ip}"
+                    )
+                log(
+                    "Provider rotates exit IP between connections; Chrome proxy "
+                    "was verified and will continue without a sticky-IP equality check"
                 )
         except Exception as e:
             log(f"Chrome proxy verification failed: {e}")
@@ -3260,9 +3293,9 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                     fresh_code = generate_totp(totp_secret)
                 totp_code = fresh_code
                 secs_remaining = 30 - (int(time.time()) % 30)
-                log(f"{email} — Fresh TOTP code: {totp_code} ({secs_remaining}s left in window)")
+                log(f"{email} — Fresh TOTP code generated ({secs_remaining}s left in window)")
 
-        log(f"{email} — Entering TOTP code: {totp_code}")
+        log(f"{email} — Entering current TOTP code")
         try:
             touch_click(driver, totp_field)   # TouchEvent tap to focus field
             rand_sleep(60, 120)
@@ -3306,7 +3339,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                             clipboard_type(driver, _sec_field, _sec_code)
                             rand_sleep(100, 200)
                             _sec_field.send_keys(Keys.ENTER)
-                            log(f"{email} — Second TOTP entered: {_sec_code}")
+                            log(f"{email} — Second TOTP code submitted")
                             rand_sleep(700, 1200)
                         except Exception as _ste:
                             log(f"{email} — Second TOTP entry error: {_ste}")
@@ -3657,7 +3690,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                     log(f"{email} — Waiting {_secs_until_next}s for next TOTP window (previous code consumed)…")
                     time.sleep(_secs_until_next + 0.5)
                 fresh_code = generate_totp(totp_secret)
-                log(f"{email} — Fresh TOTP code (new window): {fresh_code}")
+                log(f"{email} — Fresh TOTP code generated for a new window")
                 try:
                     # On selection page, click authenticator first
                     if "challenge/selection" in url:
