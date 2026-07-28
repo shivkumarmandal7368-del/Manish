@@ -24,7 +24,22 @@ router.post("/proxy/check", (req, res) => {
 
   const script = `
 import sys, json, requests
-proxy_url = sys.stdin.readline().strip()
+from urllib.parse import urlsplit, urlunsplit
+
+raw_proxy_url = sys.stdin.readline().strip()
+
+# The browser checker supports HTTP proxy gateways. A number of residential
+# proxy dashboards show an https:// example even though the gateway itself
+# speaks the HTTP CONNECT protocol. Requests interprets https:// as TLS to the
+# proxy and fails before it can authenticate, so normalize that common form.
+if "://" not in raw_proxy_url:
+    raw_proxy_url = "http://" + raw_proxy_url
+parts = urlsplit(raw_proxy_url)
+if not parts.hostname:
+    raise ValueError("Proxy host missing")
+if parts.scheme.lower() not in ("http", "https"):
+    raise ValueError("Only HTTP proxy URLs are supported")
+proxy_url = urlunsplit(("http", parts.netloc, parts.path, parts.query, parts.fragment))
 try:
     r = requests.get(
         "https://api.ipify.org?format=json",

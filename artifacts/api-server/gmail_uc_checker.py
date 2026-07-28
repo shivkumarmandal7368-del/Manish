@@ -830,12 +830,12 @@ def geo_lookup_proxy(proxy_url: str, _label: str = "", _retries: int = 3) -> dic
     # Parse + re-encode proxy URL once — proxy usernames can contain + and other special
     # chars that Python's urllib mis-handles. We parse manually and re-encode each part.
     try:
-        _parsed = urlparse(proxy_url)
+        _parsed = urlparse(normalize_http_proxy_url(proxy_url))
         _user   = quote(_parsed.username or "", safe="")
         _pass   = quote(_parsed.password or "", safe="")
         _host   = _parsed.hostname or ""
         _port   = _parsed.port or 6060
-        _scheme = _parsed.scheme or "http"
+        _scheme = "http"
         _safe_proxy = f"{_scheme}://{_user}:{_pass}@{_host}:{_port}"
         proxies = {"http": _safe_proxy, "https": _safe_proxy}
     except Exception as _parse_err:
@@ -1745,9 +1745,9 @@ def get_chromium_path() -> str | None:
 def parse_proxy(proxy_url: str) -> dict | None:
     try:
         from urllib.parse import urlparse
-        p = urlparse(proxy_url)
+        p = urlparse(normalize_http_proxy_url(proxy_url))
         return {
-            "scheme": p.scheme or "http",
+            "scheme": "http",
             "host": p.hostname,
             "port": p.port or 3128,
             "username": p.username,
@@ -1755,6 +1755,27 @@ def parse_proxy(proxy_url: str) -> dict | None:
         }
     except Exception:
         return None
+
+
+def normalize_http_proxy_url(proxy_url: str) -> str:
+    """Return an HTTP-gateway URL accepted by Chrome and Python requests.
+
+    Residential proxy providers sometimes label their endpoint ``https://``,
+    but the endpoint itself is commonly an HTTP CONNECT proxy. Chrome's proxy
+    extension is configured for HTTP as well, so use the same protocol for
+    pre-flight geo lookups and browser sessions.
+    """
+    from urllib.parse import urlsplit, urlunsplit
+
+    raw = proxy_url.strip()
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    parsed = urlsplit(raw)
+    if not parsed.hostname:
+        raise ValueError("Proxy host missing")
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("Only HTTP proxy URLs are supported")
+    return urlunsplit(("http", parsed.netloc, parsed.path, parsed.query, parsed.fragment))
 
 
 def make_proxy_extension(host: str, port: int, username: str, password: str) -> str:

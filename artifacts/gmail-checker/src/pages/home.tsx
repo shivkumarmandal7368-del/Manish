@@ -829,7 +829,7 @@ function BrowserChecker() {
       setProxyCheckError("");
       try {
         // Check ALL proxies in parallel — not just the first one
-        const proxyResults = await Promise.all(
+        const proxyResults: Array<{ idx: number; ok: boolean; ip?: string; error?: string }> = await Promise.all(
           proxies.map((p, i) =>
             fetch("/api/proxy/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ proxy: p }) })
               .then(r => r.json() as Promise<{ ok: boolean; ip?: string; error?: string }>)
