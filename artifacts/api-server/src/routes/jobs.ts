@@ -216,7 +216,9 @@ router.post("/jobs/:id/resume", (req: Request, res: Response) => {
  * Sanitize a job for the REST response:
  * - Strip passwords from credentials
  * - Mask the proxy password
- * - Include eventsCount (not the full event array) — frontend uses this for ?since=N
+ * - Include persisted debug events, which contain no passwords and let the
+ *   Browser Check console survive reloads and completed jobs
+ * - Include eventsCount — frontend uses this for ?since=N
  */
 function sanitizeJob(job: Job): object {
   return {
@@ -230,6 +232,7 @@ function sanitizeJob(job: Job): object {
     freshProfile: job.freshProfile,
     checkingEmails: job.checkingEmails,
     results: job.results,
+    debugEvents: job.events.filter(event => event.type === "debug"),
     /** Number of events logged so far — used by the frontend for ?since=N */
     eventsCount: job.events.length,
     errorMessage: job.errorMessage ?? null,

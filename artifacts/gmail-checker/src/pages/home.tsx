@@ -13,6 +13,28 @@ type ExtBrowserResult = Omit<BrowserLoginResult, "status"> & {
   /** Original 2FA secret from input — preserved for export */
   totpSecret?: string;
 };
+
+type BrowserDebugEvent = {
+  type?: "debug";
+  timestamp: number;
+  account: string;
+  level: "info" | "warn" | "error";
+  category: "account" | "step" | "network" | "proxy" | "url" | "result" | "message";
+  message: string;
+  event?: string;
+  step?: string;
+  previousStep?: string;
+  durationMs?: number;
+  totalDurationMs?: number;
+  url?: string;
+  ip?: string;
+  previousIp?: string;
+  retry?: number;
+  retries?: number;
+  sessionId?: string;
+  proxyUsername?: string;
+  proxyEndpoint?: string;
+};
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
@@ -456,7 +478,7 @@ function BrowserChecker() {
     input: "vbc_input", proxy: "vbc_proxy", concurrency: "vbc_conc",
     fresh: "vbc_fresh", results: "vbc_results", total: "vbc_total",
     active: "vbc_active", savedAt: "vbc_saved_at", jobId: "vbc_job_id",
-    creds: "vbc_creds",
+    creds: "vbc_creds", debugLogs: "vbc_debug_logs",
   } as const;
   const lsGet = <T,>(key: string, fb: T): T => {
     try { const v = localStorage.getItem(key); return v != null ? JSON.parse(v) : fb; } catch { return fb; }
@@ -476,6 +498,8 @@ function BrowserChecker() {
   const [resumeReady,   setResumeReady] = useState(false);
   const [connStatus,   setConnStatus]   = useState<"idle"|"connecting"|"connected"|"reconnecting"|"disconnected">("idle");
   const [reconnectedAt, setReconnectedAt] = useState<string | null>(null);
+  const [debugLogs, setDebugLogs] = useState<BrowserDebugEvent[]>(() => lsGet(LS.debugLogs, []));
+  const [debugOpen, setDebugOpen] = useState(true);
 
   const [results, setResults] = useState<ExtBrowserResult[]>(() =>
     (lsGet(LS.results, []) as ExtBrowserResult[]).map(r =>
@@ -500,6 +524,7 @@ function BrowserChecker() {
   const pausePollTimer   = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeJobIdRef   = useRef<string | null>(jobId);
   const appendModeRef    = useRef(false);
+  const debugEndRef      = useRef<HTMLDivElement | null>(null);
   // connStatusRef mirrors connStatus state — lets event handlers read the current
   // value without stale closure issues (e.g. visibilitychange, which is mounted once).
   const connStatusRef    = useRef<"idle"|"connecting"|"connected"|"reconnecting"|"disconnected">("idle");
@@ -527,6 +552,8 @@ function BrowserChecker() {
       }
     } catch {}
   }, [results]);
+  useEffect(() => { try { localStorage.setItem(LS.debugLogs, JSON.stringify(debugLogs)); } catch {} }, [debugLogs]);
+  useEffect(() => { if (debugOpen) debugEndRef.current?.scrollIntoView({ block: "end" }); }, [debugLogs, debugOpen]);
 
   // ── On mount: restore from server ────────────────────────────────────────
   useEffect(() => {
@@ -597,6 +624,9 @@ function BrowserChecker() {
     }).filter(Boolean) as Array<{ email: string; password: string; totp?: string }>;
 
   const applyJobState = (job: any) => {
+    if (Array.isArray(job.debugEvents)) {
+      setDebugLogs(job.debugEvents as BrowserDebugEvent[]);
+    }
     setResults(prev => {
       const merged = [...prev];
       for (const r of (job.results ?? [])) {
@@ -762,7 +792,12 @@ function BrowserChecker() {
   };
 
   const handleJobEvent = (evt: any) => {
-    if (evt.type === "checking") {
+    if (evt.type === "debug") {
+      setDebugLogs(prev => {
+        const next = [...prev, evt as BrowserDebugEvent];
+        return next.length > 1500 ? next.slice(-1500) : next;
+      });
+    } else if (evt.type === "checking") {
       setResults(prev => prev.some(r => r.email === evt.email) ? prev :
         [...prev, { email: evt.email, status: "checking" as const, reason: "Browser running…", totpCode: null }]);
     } else if (evt.type === "result") {
@@ -861,7 +896,7 @@ function BrowserChecker() {
     sseAbortRef.current?.abort();
     if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
     appendModeRef.current = false;
-    setResults([]); setTotal(credentials.length); setReconnectedAt(null); setRestoredAt(null); setSelectedUnknown(new Set());
+    setResults([]); setDebugLogs([]); setTotal(credentials.length); setReconnectedAt(null); setRestoredAt(null); setSelectedUnknown(new Set());
     setJobStatus("running"); setPauseRequested(false); setResumeReady(false);
     try {
       const res = await fetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: buildBody(credentials) });
@@ -934,6 +969,7 @@ function BrowserChecker() {
 
     // 5. Reset ALL React state — identical to a fresh page load
     setResults([]);
+    setDebugLogs([]);
     setTotal(0);
     setJobId(null);
     setIsRunning(false);
@@ -1317,6 +1353,83 @@ function BrowserChecker() {
             )}
           </div>
         )}
+
+        {/* Persisted real-time browser diagnostics */}
+        <Card className="border-cyan-500/25 bg-[#071016] overflow-hidden">
+          <div className="border-b border-cyan-500/20 px-3 py-2.5 flex items-center justify-between gap-3 bg-cyan-500/[0.035]">
+            <button
+              type="button"
+              onClick={() => setDebugOpen(open => !open)}
+              className="flex items-center gap-2 text-left min-w-0"
+              aria-expanded={debugOpen}
+            >
+              <Terminal className="w-4 h-4 text-cyan-300 shrink-0" />
+              <span className="font-mono text-xs uppercase tracking-widest text-cyan-100">Debug Logs</span>
+              <span className="text-[10px] font-mono text-cyan-300/60">{debugLogs.length} events</span>
+              <span className="text-xs text-cyan-300/70">{debugOpen ? "▾" : "▸"}</span>
+            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {isChecking && <span className="flex items-center gap-1.5 text-[10px] font-mono text-green-300"><span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />LIVE</span>}
+              {debugLogs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDebugLogs([])}
+                  className="text-[10px] font-mono px-2 py-1 rounded border border-cyan-500/25 text-cyan-200/70 hover:bg-cyan-400/10 hover:text-cyan-100 transition-colors"
+                >
+                  CLEAR
+                </button>
+              )}
+            </div>
+          </div>
+          {debugOpen && (
+            <div className="h-[340px] overflow-y-auto overscroll-contain p-3 font-mono text-[11px] leading-relaxed bg-[#03080c]">
+              {debugLogs.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center text-cyan-100/35 gap-2">
+                  <Terminal className="w-6 h-6" />
+                  <p>Start Browser Check to stream proxy, IP, Chrome, and Google flow diagnostics.</p>
+                  <p className="text-[10px] text-cyan-100/25">Logs remain here after the run and page refresh.</p>
+                </div>
+              ) : debugLogs.map((log, index) => {
+                const time = new Date(log.timestamp).toLocaleTimeString([], { hour12: false });
+                const color = log.level === "error"
+                  ? "text-red-300"
+                  : log.level === "warn"
+                    ? "text-amber-300"
+                    : log.category === "step"
+                      ? "text-violet-300"
+                      : log.category === "network"
+                        ? "text-green-300"
+                        : log.category === "proxy"
+                          ? "text-cyan-300"
+                          : "text-slate-200";
+                const details = [
+                  log.step ? `step=${log.step}` : null,
+                  log.sessionId ? `sticky=${log.sessionId}` : null,
+                  log.proxyUsername ? `proxy_user=${log.proxyUsername}` : null,
+                  log.proxyEndpoint ? `endpoint=${log.proxyEndpoint}` : null,
+                  log.ip ? `ip=${log.ip}` : null,
+                  log.previousIp ? `previous=${log.previousIp}` : null,
+                  log.retry != null ? `retries=${log.retry}${log.retries != null ? `/${log.retries}` : ""}` : null,
+                  log.durationMs != null ? `step_time=${(log.durationMs / 1000).toFixed(1)}s` : null,
+                  log.totalDurationMs != null ? `total=${(log.totalDurationMs / 1000).toFixed(1)}s` : null,
+                ].filter(Boolean);
+                return (
+                  <div key={`${log.timestamp}-${index}`} className="grid grid-cols-[auto_auto_1fr] gap-x-2 py-1 border-b border-white/[0.035] last:border-0">
+                    <span className="text-slate-500 tabular-nums">{time}</span>
+                    <span className={cn("uppercase text-[9px] tracking-wider", color)}>{log.category}</span>
+                    <div className="min-w-0">
+                      <span className="text-slate-400">[{log.account}] </span>
+                      <span className={color}>{log.message}</span>
+                      {details.length > 0 && <div className="text-[10px] text-slate-500 break-all">{details.join(" · ")}</div>}
+                      {log.url && <div className="text-[10px] text-blue-300/75 break-all">url={log.url}</div>}
+                    </div>
+                  </div>
+                );
+              })}
+              <div ref={debugEndRef} />
+            </div>
+          )}
+        </Card>
 
         <Card className="border-border bg-card/50 min-h-[400px] flex flex-col overflow-hidden">
           <div className="border-b border-border p-3 flex items-center justify-between bg-card gap-3 flex-wrap">

@@ -86,6 +86,34 @@ export interface BrowserLoginResult {
   durationMs?: number;     // how long this account took end-to-end (ms)
 }
 
+export interface BrowserDebugEvent {
+  timestamp: number;
+  account: string;
+  level: "info" | "warn" | "error";
+  category: "account" | "step" | "network" | "proxy" | "url" | "result" | "message";
+  message: string;
+  event?: string;
+  step?: string;
+  previousStep?: string;
+  durationMs?: number;
+  totalDurationMs?: number;
+  url?: string;
+  ip?: string;
+  previousIp?: string;
+  retry?: number;
+  retries?: number;
+  sessionId?: string;
+  proxyUsername?: string;
+  proxyEndpoint?: string;
+}
+
+interface BrowserAccountStart {
+  email: string;
+  sessionId?: string;
+  proxyUsername?: string;
+  proxyEndpoint?: string;
+}
+
 function getPython3(): string {
   for (const candidate of ["python3", "python"]) {
     try {
@@ -144,6 +172,20 @@ function randomSessionId(): string {
   return Math.random().toString(36).slice(2, 10); // e.g. "a3f9k2xb"
 }
 
+function describeProxy(proxyUrl?: string): Pick<BrowserAccountStart, "proxyUsername" | "proxyEndpoint"> {
+  if (!proxyUrl) return {};
+  try {
+    const proxy = new URL(proxyUrl);
+    const host = proxy.hostname ? `${proxy.hostname}${proxy.port ? `:${proxy.port}` : ""}` : undefined;
+    return {
+      ...(proxy.username ? { proxyUsername: decodeURIComponent(proxy.username) } : {}),
+      ...(host ? { proxyEndpoint: host } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 async function checkOneAccount(
   email: string,
   password: string,
@@ -152,6 +194,7 @@ async function checkOneAccount(
   freshProfile = false,
   requiresStableExitIp = false,
   killSet?: Set<ChildProcess>, // shared set — caller kills all procs on abort
+  onDebug?: (event: BrowserDebugEvent) => void,
 ): Promise<BrowserLoginResult> {
   let totpCode: string | null = null;
   if (totpSecret) {
@@ -175,6 +218,9 @@ async function checkOneAccount(
   console.log("[BROWSER] Starting Python browser checker");
 
   return new Promise((resolve) => {
+    const emitDebug = (event: Omit<BrowserDebugEvent, "timestamp" | "account">) => {
+      onDebug?.({ timestamp: Date.now(), account: email, ...event });
+    };
     const proc = spawn(python, [PYTHON_SCRIPT], {
       env: process.env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -187,6 +233,7 @@ async function checkOneAccount(
 
     let stdout = "";
     let stderr = "";
+    let stderrBuffer = "";
 
     let forceKillTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
@@ -215,6 +262,45 @@ async function checkOneAccount(
       stderr += line;
       // Forward Python logs to our server stdout
       process.stdout.write(line);
+      stderrBuffer += line;
+      const lines = stderrBuffer.split(/\r?\n/);
+      stderrBuffer = lines.pop() ?? "";
+      for (const rawLine of lines) {
+        const marker = "[VBC_DEBUG] ";
+        if (rawLine.startsWith(marker)) {
+          try {
+            const parsed = JSON.parse(rawLine.slice(marker.length)) as Omit<BrowserDebugEvent, "account">;
+            emitDebug({
+              level: parsed.level ?? "info",
+              category: parsed.category ?? "message",
+              message: parsed.message ?? rawLine,
+              ...(parsed.event ? { event: parsed.event } : {}),
+              ...(parsed.step ? { step: parsed.step } : {}),
+              ...(parsed.previousStep ? { previousStep: parsed.previousStep } : {}),
+              ...(typeof parsed.durationMs === "number" ? { durationMs: parsed.durationMs } : {}),
+              ...(typeof parsed.totalDurationMs === "number" ? { totalDurationMs: parsed.totalDurationMs } : {}),
+              ...(parsed.url ? { url: parsed.url } : {}),
+              ...(parsed.ip ? { ip: parsed.ip } : {}),
+              ...(parsed.previousIp ? { previousIp: parsed.previousIp } : {}),
+              ...(typeof parsed.retry === "number" ? { retry: parsed.retry } : {}),
+              ...(typeof parsed.retries === "number" ? { retries: parsed.retries } : {}),
+              ...(parsed.sessionId ? { sessionId: parsed.sessionId } : {}),
+              ...(parsed.proxyUsername ? { proxyUsername: parsed.proxyUsername } : {}),
+              ...(parsed.proxyEndpoint ? { proxyEndpoint: parsed.proxyEndpoint } : {}),
+            });
+            continue;
+          } catch {
+            // A malformed diagnostic must never affect the browser process.
+          }
+        }
+        if (rawLine.trim()) {
+          emitDebug({
+            level: /(?:error|exception|failed|traceback)/i.test(rawLine) ? "error" : "info",
+            category: "message",
+            message: rawLine,
+          });
+        }
+      }
     });
 
     proc.stdin.write(input, "utf8");
@@ -224,6 +310,13 @@ async function checkOneAccount(
       clearTimeout(timer);
       if (forceKillTimer) clearTimeout(forceKillTimer);
       killSet?.delete(proc);
+      if (stderrBuffer.trim()) {
+        emitDebug({
+          level: /(?:error|exception|failed|traceback)/i.test(stderrBuffer) ? "error" : "info",
+          category: "message",
+          message: stderrBuffer,
+        });
+      }
 
       // The Python script prints exactly one JSON line to stdout
       const lastLine = stdout.trim().split("\n").filter(Boolean).pop() ?? "";
@@ -295,8 +388,9 @@ export async function browserLoginCheck(
   onAccountComplete?: (result: BrowserLoginResult) => void,
   proxies?: string[],          // rotation list — one proxy per account (round-robin)
   freshProfile = false,        // wipe Chrome profile + fingerprint before each check
-  onAccountStart?: (email: string) => void,  // fires just before Python spawns (for SSE "checking" badge)
+  onAccountStart?: (account: BrowserAccountStart) => void,  // fires just before Python spawns (for SSE "checking" badge)
   signal?: AbortSignal,        // abort signal — checked before each new account starts
+  onDebug?: (event: BrowserDebugEvent) => void,
 ): Promise<BrowserLoginResult[]> {
   // Proxy selection: rotation list takes priority over single proxy
   const getProxy = (idx: number): string | undefined => {
@@ -349,12 +443,28 @@ export async function browserLoginCheck(
         } | sticky=${preparedProxy?.sessionId ? "enabled" : "provider-managed"} | fresh=${freshProfile}`,
       );
       // Notify frontend that this account is now actively being checked
-      onAccountStart?.(cred.email);
+      const proxyDescription = describeProxy(assignedProxy);
+      onAccountStart?.({
+        email: cred.email,
+        sessionId: preparedProxy?.sessionId,
+        ...proxyDescription,
+      });
+      onDebug?.({
+        timestamp: Date.now(),
+        account: cred.email,
+        level: "info",
+        category: "account",
+        event: "account_start",
+        message: "Account browser check started",
+        ...(preparedProxy?.sessionId ? { sessionId: preparedProxy.sessionId } : {}),
+        ...proxyDescription,
+      });
       const result = await checkOneAccount(
         cred.email, cred.password, cred.totp,
         assignedProxy, freshProfile,
         preparedProxy?.requiresStableExitIp,
         killSet,  // pass kill-set so proc is registered for immediate SIGKILL on abort
+        onDebug,
       ).catch(
         (err: unknown) => ({
           email: cred.email,

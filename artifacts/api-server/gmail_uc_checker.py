@@ -19,6 +19,7 @@ import tempfile
 import fcntl
 import socket
 import signal as _signal
+import re
 
 # ── SIGTERM handler — called by Node.js on pause/cancel ───────────────────────
 # Node.js sends SIGTERM (not SIGKILL) so we can clean up Chrome + Xvfb properly.
@@ -80,22 +81,138 @@ def _find_free_display() -> int:
     return random.randint(300, 399)
 
 
-# ── Logging ───────────────────────────────────────────────────────────────────
+# ── Structured debug logging ───────────────────────────────────────────────────
+#
+# Browser behavior is deliberately isolated from these helpers. They only write
+# JSON diagnostics to stderr, which Node forwards to the existing job SSE stream.
+# Never put a plaintext proxy password or TOTP code in a debug event.
 
-def log(msg: str):
-    """Write operational progress without exposing account or network identifiers."""
+_DEBUG_PREFIX = "[VBC_DEBUG] "
+_debug_step = None
+_debug_step_started_at = None
+_debug_current_url = None
+_debug_last_ip = None
+_debug_proxy_retries = 0
+
+
+def _sanitize_debug_value(value):
+    """Mask URL passwords while preserving useful account, IP, and error context."""
     import re
 
-    safe_msg = str(msg)
-    safe_msg = re.sub(
-        r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
-        "[account]",
-        safe_msg,
+    safe = str(value)
+    # http(s)://username:password@host → http(s)://username:****@host
+    safe = re.sub(
+        r"((?:https?|socks5?)://[^:/\s]+):[^@/\s]*@",
+        r"\1:****@",
+        safe,
         flags=re.IGNORECASE,
     )
-    safe_msg = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ip]", safe_msg)
-    safe_msg = re.sub(r"\b\d{6}\b", "[code]", safe_msg)
-    print(f"[UC] {safe_msg}", file=sys.stderr, flush=True)
+    # Avoid emitting numeric one-time codes in a verbose exception message.
+    safe = re.sub(r"\b\d{6}\b", "[code]", safe)
+    return safe
+
+
+def debug_event(category: str, message: str, level: str = "info", **fields):
+    """Emit a machine-readable debug event for the Browser Check panel."""
+    payload = {
+        "timestamp": int(time.time() * 1000),
+        "level": level,
+        "category": category,
+        "message": _sanitize_debug_value(message),
+    }
+    for key, value in fields.items():
+        if value is None:
+            continue
+        payload[key] = _sanitize_debug_value(value) if isinstance(value, str) else value
+    print(f"{_DEBUG_PREFIX}{json.dumps(payload, ensure_ascii=False)}", file=sys.stderr, flush=True)
+
+
+def log(msg: str):
+    """Record an existing operational message without changing browser behavior."""
+    message = _sanitize_debug_value(msg)
+    level = "error" if any(token in message.lower() for token in ("error", "exception", "failed", "traceback")) else "info"
+    debug_event("message", message, level)
+
+
+def debug_step(step: str):
+    """Record the active browser milestone and the elapsed time of the prior one."""
+    global _debug_step, _debug_step_started_at
+    now = time.time()
+    previous_duration = None
+    if _debug_step_started_at is not None:
+        previous_duration = int((now - _debug_step_started_at) * 1000)
+    debug_event(
+        "step",
+        f"Current step: {step}",
+        step=step,
+        previousStep=_debug_step,
+        durationMs=previous_duration,
+    )
+    _debug_step = step
+    _debug_step_started_at = now
+
+
+def debug_url(url: str):
+    """Publish the active browser URL when it changes."""
+    global _debug_current_url
+    if url and url != _debug_current_url:
+        _debug_current_url = url
+        debug_event("url", f"Current URL: {url}", url=url)
+
+
+def debug_ip(label: str, ip: str | None):
+    """Publish network identity and make every observed IP change explicit."""
+    global _debug_last_ip
+    if not ip:
+        return
+    previous_ip = _debug_last_ip
+    debug_event("network", f"{label}: {ip}", event=label.lower().replace(" ", "_"), ip=ip)
+    if previous_ip and previous_ip != ip:
+        debug_event(
+            "network",
+            f"IP changed: {previous_ip} → {ip}",
+            level="warn",
+            event="ip_change",
+            ip=ip,
+            previousIp=previous_ip,
+        )
+    _debug_last_ip = ip
+
+
+def debug_proxy_details(proxy_url: str | None):
+    """Expose the assigned proxy user/session while permanently masking password."""
+    if not proxy_url:
+        debug_event("proxy", "No proxy assigned to this account", level="warn", event="proxy_missing")
+        return
+    try:
+        from urllib.parse import urlsplit, unquote
+
+        proxy = urlsplit(normalize_http_proxy_url(proxy_url))
+        username = unquote(proxy.username or "")
+        endpoint = f"{proxy.hostname or 'unknown'}:{proxy.port or 3128}"
+        session_match = re.search(r"(?:^|-)session-([a-z0-9]+)", username, flags=re.IGNORECASE)
+        debug_event(
+            "proxy",
+            f"Proxy assigned: {username}:****@{endpoint}",
+            event="proxy_assigned",
+            proxyUsername=username,
+            proxyEndpoint=endpoint,
+            sessionId=session_match.group(1) if session_match else None,
+        )
+    except Exception as error:
+        debug_event("proxy", f"Unable to inspect assigned proxy: {error}", "error", event="proxy_parse_error")
+
+
+def debug_server_ip():
+    """Report the server's direct egress address for comparison with proxy IPs."""
+    try:
+        import requests as _requests
+
+        response = _requests.get("https://api.ipify.org?format=json", timeout=8)
+        response.raise_for_status()
+        debug_ip("Server IP", response.json().get("ip"))
+    except Exception as error:
+        debug_event("network", f"Server IP lookup failed: {error}", "warn", event="server_ip_unavailable")
 
 
 def browser_result_category(result: dict) -> str:
@@ -859,6 +976,7 @@ def geo_lookup_proxy(proxy_url: str, _label: str = "", _retries: int = 3) -> dic
                       currency=None, offset=None, mobile=None, proxy_flag=None, hosting=None):
         lg = _COUNTRY_LANG.get(cc, "en-US")
         log(f"{tag} Got IP {ip} — {city}, {cc} / {isp or org or 'unknown ISP'}")
+        debug_ip("Proxy Exit IP", ip)
         return {
             "timezone": tz or random.choice(_RANDOM_TIMEZONES),
             "language": lg, "countryCode": cc,
@@ -1808,11 +1926,20 @@ def preflight_proxy(proxy_url: str, retries: int = 2, timeout: int = 12) -> dict
     proxies = {"http": normalized, "https": normalized}
     last_err = "unknown error"
     for attempt in range(1, retries + 1):
+        debug_event(
+            "proxy",
+            f"Proxy preflight attempt {attempt}/{retries}",
+            event="proxy_preflight_attempt",
+            retry=attempt,
+            retries=retries,
+        )
         try:
             r = _req.get("https://api.ipify.org?format=json", proxies=proxies, timeout=timeout)
             r.raise_for_status()
             ip = r.json().get("ip")
             if ip:
+                debug_ip("Proxy Exit IP", ip)
+                debug_event("proxy", "Proxy preflight passed", event="proxy_preflight_ok")
                 return {"ok": True, "ip": ip}
             last_err = "IP service returned no IP address"
         except _req.exceptions.ProxyError as e:
@@ -1824,7 +1951,16 @@ def preflight_proxy(proxy_url: str, retries: int = 2, timeout: int = 12) -> dict
         except Exception as e:
             last_err = str(e)[:200]
         if attempt < retries:
+            debug_event(
+                "proxy",
+                f"Proxy preflight retrying after failure: {last_err}",
+                "warn",
+                event="proxy_preflight_retry",
+                retry=attempt,
+                retries=retries,
+            )
             time.sleep(1.5)
+    debug_event("proxy", f"Dead proxy node detected: {last_err}", "error", event="dead_node", retries=retries)
     return {"ok": False, "error": last_err}
 
 
@@ -1906,6 +2042,8 @@ def ensure_xvfb() -> str | None:
 # ── Main entry ────────────────────────────────────────────────────────────────
 
 def main():
+    global _debug_proxy_retries
+    _debug_proxy_retries = 0
     try:
         raw = sys.stdin.read()
         data = json.loads(raw)
@@ -1925,6 +2063,10 @@ def main():
     fresh_profile     = bool(data.get("freshProfile", False))
 
     _t0 = time.time()
+    debug_event("account", "Account browser check initialized", event="account_initialized")
+    debug_server_ip()
+    debug_proxy_details(proxy)
+    debug_step("Proxy Verify")
     result = check_gmail(
         email, password, totp_secret, proxy, fresh_profile,
         proxy_for_ip_check, require_stable_proxy_ip,
@@ -1976,6 +2118,16 @@ def main():
         if not _is_retriable(result):
             break
         _retry_proxy = _new_session_proxy(proxy)
+        _debug_proxy_retries += 1
+        debug_event(
+            "proxy",
+            f"Browser retry {_retry_n + 1}/3 after retriable result: {result.get('reason', 'unknown')}",
+            "warn",
+            event="browser_retry",
+            retry=_retry_n + 1,
+            retries=3,
+        )
+        debug_proxy_details(_retry_proxy)
         log(f"{email} — retriable result ({result.get('status')}) on attempt {_retry_n+1}/3, retrying with fresh profile + new proxy IP…")
         result = check_gmail(
             email, password, totp_secret, _retry_proxy, True,
@@ -1985,6 +2137,16 @@ def main():
 
     result["category"] = browser_result_category(result)
     result["durationMs"] = int((time.time() - _t0) * 1000)
+    debug_step("Result")
+    debug_event(
+        "result",
+        f"Account finished: {result.get('status', 'unknown')} — {result.get('reason', 'No reason returned')}",
+        "error" if result.get("status") == "unknown" else "info",
+        event="account_result",
+        totalDurationMs=result["durationMs"],
+        retry=_debug_proxy_retries,
+        retries=3,
+    )
     log(f"{email} — Total duration: {result['durationMs']}ms ({result['durationMs']//1000}s)")
     print(json.dumps(result), flush=True)
 
@@ -2019,6 +2181,7 @@ def check_gmail(
     # allocated — instead of only after a full (wasted) Chrome launch.
     preflight_ip: str | None = None
     if proxy:
+        debug_step("Proxy Verify")
         log("Proxy preflight — connecting through the exact assigned proxy before Chrome starts…")
         _pf = preflight_proxy(proxy)
         if not _pf["ok"]:
@@ -2029,8 +2192,10 @@ def check_gmail(
                 "totpCode": totp_code,
             }
         preflight_ip = _pf["ip"]
+        debug_ip("Proxy Exit IP", preflight_ip)
         log("Proxy preflight OK — launching Chrome through the assigned proxy")
 
+    debug_step("Open Chrome")
     display = ensure_xvfb()
     headless = display is None
     chromium_path = get_chromium_path()
@@ -2104,6 +2269,11 @@ def check_gmail(
                 options.add_argument(f"--load-extension={proxy_ext_path}")
                 options.add_argument("--disable-quic")
                 log(f"Proxy auth extension configured (headless={headless})")
+                debug_event(
+                    "proxy",
+                    "Local proxy auth extension started",
+                    event="local_proxy_start",
+                )
             else:
                 options.add_argument(
                     f'--proxy-server=http://{proxy_info["host"]}:{proxy_info["port"]}'
@@ -2161,6 +2331,7 @@ def check_gmail(
             )
             os.environ["DISPLAY"] = f":{_disp_num}"
             log(f"Private Xvfb on :{_disp_num} (pid={_xvfb_proc.pid})")
+            debug_event("proxy", f"LocalProxy display started on :{_disp_num}", event="local_proxy_start")
         except Exception as _xvfb_err:
             log(f"Private Xvfb failed (:{_disp_num}): {_xvfb_err} — using shared display")
             _xvfb_proc = None
@@ -2291,6 +2462,7 @@ def check_gmail(
             if not exit_ip:
                 raise ValueError("IP service returned no IP address")
             log("Chrome proxy exit IP verified")
+            debug_ip("Chrome Exit IP", exit_ip)
             if preflight_ip and exit_ip != preflight_ip:
                 if require_stable_proxy_ip:
                     raise ValueError(
@@ -2324,6 +2496,7 @@ def check_gmail(
 
     _login_result: dict = {}
     try:
+        debug_step("Google")
         _login_result = _do_login(driver, email, password, totp_code, totp_secret, fresh_profile)
 
         # ── Post-login geo fallback (driver still open here!) ──────────────────
@@ -2369,6 +2542,8 @@ def check_gmail(
         except Exception:
             pass
         _cleanup(proxy_ext_path, _xvfb_proc)
+        if proxy_ext_path:
+            debug_event("proxy", "Local proxy auth extension stopped", event="local_proxy_stop")
         # Release Chrome session slot — next queued account can now start its Chrome
         try:
             fcntl.flock(_session_lock_fd, fcntl.LOCK_UN)
@@ -2433,6 +2608,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
 
     def page_state():
         url = driver.current_url
+        debug_url(url)
         try:
             text = driver.find_element(By.TAG_NAME, "body").text.lower()
         except Exception:
@@ -2726,6 +2902,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
     # 800–1200ms was too short over proxy — page incomplete → Google detects
     # automation → bounces back to challenge/pwd → wrongly tagged wrong_password.
     try:
+        debug_step("Google")
         log(f"{email} — Step 0: warmup — building Google session cookies")
         driver.get("https://www.google.com")
         # Wait for page fully interactive — proxy latency can take 2-5s
@@ -2778,6 +2955,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         pass  # warmup failure is non-fatal — continue anyway
 
     # ── Step 1: Navigate to Gmail sign-in ────────────────────────────────────
+    debug_step("Google")
     log(f"{email} — Step 1: navigating to sign-in page")
     try:
         driver.get(
@@ -2914,6 +3092,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
     ]
 
     # ── Step 2: Enter email ───────────────────────────────────────────────────
+    debug_step("Email")
     log(f"{email} — Step 2: typing email")
     email_field = wait_for_any(EMAIL_SELECTORS, timeout=8)
 
@@ -3028,6 +3207,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
     ]
 
     # ── Step 3: Enter password ────────────────────────────────────────────────
+    debug_step("Password")
     log(f"{email} — Step 3: typing password")
     pw_field = wait_for_any(PW_SELECTORS, timeout=8)
 
@@ -3133,6 +3313,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         }
 
     # ── Step 4: 2FA — check BEFORE classify so we handle it ourselves ─────────
+    debug_step("TOTP")
 
     # Broad TOTP input selectors — used in multiple places below.
     # Covers all known Google Authenticator input variants across UI versions.

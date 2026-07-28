@@ -141,15 +141,26 @@ async function runBackground(
     proxies,
     freshProfile,
     // onAccountStart — fires just before spawning the Python process
-    (email) => {
+    (account) => {
       if (signal.aborted) return;
       emitJobEvent(jobId, {
         type: "checking",
         timestamp: Date.now(),
-        email,
+        email: account.email,
+        ...(account.sessionId ? { sessionId: account.sessionId } : {}),
+        ...(account.proxyUsername ? { proxyUsername: account.proxyUsername } : {}),
+        ...(account.proxyEndpoint ? { proxyEndpoint: account.proxyEndpoint } : {}),
       });
     },
     signal,
+    // onDebug — all diagnostics are persisted by JobStore and replayed by SSE.
+    // This is telemetry only; it intentionally does not affect browser flow.
+    (debug) => {
+      emitJobEvent(jobId, {
+        type: "debug",
+        ...debug,
+      });
+    },
   );
 
   // Don't emit "done" if the job was already cancelled via abort
