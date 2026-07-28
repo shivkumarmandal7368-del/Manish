@@ -112,7 +112,20 @@ function injectStickySession(proxyUrl: string, sessionId: string): string {
   try {
     const u = new URL(proxyUrl);
     if (u.username) {
-      u.username = `${u.username}-session-${sessionId}`;
+      const username = decodeURIComponent(u.username);
+
+      // ProxyScrape's `rp.scrapegw.com` has a strict sticky-session format:
+      // country targeting must come first, followed by a session and a
+      // lifetime, e.g. `user-country-us-session-abc123-lifetime-15`.
+      // Appending `-session-…` blindly after any provider options (such as
+      // `-odds-5+100-country-us`) causes its gateway to immediately close the
+      // connection. Keep the provider-specific option order intact and use
+      // their documented 15-minute sticky window.
+      if (u.hostname.toLowerCase() === "rp.scrapegw.com") {
+        u.username = `${username}-session-${sessionId}-lifetime-15`;
+      } else {
+        u.username = `${username}-session-${sessionId}`;
+      }
       return u.toString();
     }
   } catch {}
