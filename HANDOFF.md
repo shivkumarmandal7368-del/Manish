@@ -26,6 +26,33 @@ _Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
 
 ---
 
+## Session 58 Changes (July 28, 2026) — TOTP Retry Limit and Redirect Completion
+
+### Problem
+
+The browser log showed a TOTP code being submitted successfully, then Google leaving `/challenge/totp` for `accounts.google.com/signin/continue`. The checker classified that intermediate redirect as a final unknown result instead of waiting for the actual destination.
+
+### Fix Applied
+
+- `/challenge/totp` is now always treated as a code-entry state, never as a final result.
+- If Google keeps the browser on that TOTP challenge, the checker submits up to three fresh codes. It retries immediately on a visible rejection message, otherwise after a short response window.
+- After the third submitted code still leaves Google on the TOTP page, the checker returns `unknown` with an explicit three-attempt reason.
+- Added explicit waiting for Google’s `/signin/continue` post-TOTP redirect before final classification, preventing the temporary redirect URL from being returned as an unknown outcome.
+
+### Verification
+
+- `python3 -m py_compile artifacts/api-server/gmail_uc_checker.py` passes.
+- `python3 -m unittest artifacts/api-server/tests/test_challenge_surface.py` passes (12 tests).
+- API workflow restarted and `/api/healthz` returns `{"status":"ok"}`.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `artifacts/api-server/tests/test_challenge_surface.py`
+- `HANDOFF.md`
+
+---
+
 ## Session 57 Changes (July 28, 2026) — Immediate TOTP Completion and Uplevel Delete Routing
 
 ### Requirement

@@ -123,13 +123,30 @@ class ChallengeSurfaceTests(unittest.TestCase):
         self.assertIn("Google updates the URL before asynchronously mounting its", self.source)
 
     def test_totp_can_repeat_only_while_the_current_url_is_totp(self):
-        self.assertIn('if "/challenge/totp" in url:', self.post_password_flow)
+        self.assertIn("if _is_totp_challenge_url(url):", self.post_password_flow)
         self.assertEqual(
             self.post_password_flow.count("_enter_fresh_totp("),
             1,
         )
-        self.assertIn('if "/challenge/totp" not in url:', self.post_password_flow)
+        self.assertIn("if not _is_totp_challenge_url(url):", self.post_password_flow)
         self.assertIn('return _complete_post_password_flow("left TOTP challenge")', self.post_password_flow)
+
+    def test_totp_retries_no_more_than_three_times_before_unknown(self):
+        self.assertIn("_max_totp_attempts = 3", self.post_password_flow)
+        self.assertIn("if _totp_attempt >= _max_totp_attempts:", self.post_password_flow)
+        self.assertIn(
+            '"reason": "Google kept the TOTP challenge after 3 submitted codes"',
+            self.post_password_flow,
+        )
+        self.assertIn("_has_totp_rejection_message(text)", self.post_password_flow)
+
+    def test_signin_continue_is_waited_not_classified_as_final_result(self):
+        self.assertIn("def _wait_for_signin_continue_redirect(", self.post_password_flow)
+        self.assertIn("accounts.google.com/signin/continue", self.post_password_flow)
+        self.assertIn(
+            "_final_url, _final_text = _wait_for_signin_continue_redirect(",
+            self.post_password_flow,
+        )
 
     def test_totp_uplevel_selection_is_sent_to_delete_category(self):
         self.assertEqual(

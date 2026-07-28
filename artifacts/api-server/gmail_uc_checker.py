@@ -3708,9 +3708,26 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
     # Once the TOTP URL is left, no Google challenge action may run again.
     debug_step("TOTP")
     _login_deadline = time.time() + 180
+    _max_totp_attempts = 3
     _tried_another_way = False
     _clicked_authenticator = False
     _totp_attempt = 0
+
+    def _is_totp_challenge_url(candidate_url: str) -> bool:
+        return "/challenge/totp" in candidate_url.lower()
+
+    def _has_totp_rejection_message(page_text: str) -> bool:
+        """Return whether Google has visibly rejected the submitted TOTP code."""
+        rejection_markers = (
+            "wrong code",
+            "incorrect code",
+            "invalid code",
+            "couldn't verify",
+            "could not verify",
+            "try again",
+            "something went wrong",
+        )
+        return any(marker in page_text.lower() for marker in rejection_markers)
 
     def _wait_for_url_change(previous_url: str, timeout: int = 20) -> tuple[str, str]:
         _deadline = min(time.time() + timeout, _login_deadline)
@@ -3718,6 +3735,26 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             _url, _text = page_state()
             if _url != previous_url:
                 return _url, _text
+            time.sleep(0.25)
+        return page_state()
+
+    def _wait_for_signin_continue_redirect(
+        current_url: str, current_text: str, timeout: int = 25
+    ) -> tuple[str, str]:
+        """
+        Google briefly uses /signin/continue after accepting a valid TOTP. That
+        URL is a redirect in progress, not an authentication outcome, so never
+        return a result until it resolves or its explicit timeout expires.
+        """
+        if "accounts.google.com/signin/continue" not in current_url.lower():
+            return current_url, current_text
+
+        log(f"{email} — TOTP accepted; waiting for Google sign-in redirect to finish")
+        _deadline = min(time.time() + timeout, _login_deadline)
+        while time.time() < _deadline:
+            _next_url, _next_text = page_state()
+            if "accounts.google.com/signin/continue" not in _next_url.lower():
+                return _next_url, _next_text
             time.sleep(0.25)
         return page_state()
 
@@ -3781,6 +3818,9 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         # The final state is observed exactly once as soon as the TOTP page is
         # left. Do not add a fixed delay or inspect/act on challenge URLs again.
         _final_url, _final_text = page_state()
+        _final_url, _final_text = _wait_for_signin_continue_redirect(
+            _final_url, _final_text
+        )
         _final_screenshot = screenshot_b64()
         log(f"{email} — Final post-password page ({reason}): {_final_url[:120]}")
         _final_result = classify(
@@ -3856,8 +3896,10 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 )
             continue
 
-        # Generate and submit a new code only while the URL remains /challenge/totp.
-        if "/challenge/totp" in url:
+        # A TOTP page is never a final result. Submit a fresh code whenever it
+        # is visible, retrying up to three times only if Google leaves the page
+        # on the same challenge after a rejected or stalled submission.
+        if _is_totp_challenge_url(url):
             if not totp_secret:
                 return {
                     "status": "2fa_required",
@@ -3865,17 +3907,38 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                     "totpCode": None,
                     "debugScreenshot": screenshot_b64(),
                 }
+            if _totp_attempt >= _max_totp_attempts:
+                return {
+                    "status": "unknown",
+                    "reason": "Google kept the TOTP challenge after 3 submitted codes",
+                    "totpCode": totp_code,
+                    "debugScreenshot": screenshot_b64(),
+                }
             _totp_attempt += 1
             if not _enter_fresh_totp(f"attempt {_totp_attempt}"):
-                return _complete_post_password_flow("TOTP submission could not be completed")
-            _totp_wait_deadline = min(time.time() + 35, _login_deadline)
+                return {
+                    "status": "unknown",
+                    "reason": "TOTP page appeared but its verification field could not be submitted",
+                    "totpCode": totp_code,
+                    "debugScreenshot": screenshot_b64(),
+                }
+            _totp_wait_deadline = min(time.time() + 15, _login_deadline)
             while time.time() < _totp_wait_deadline:
                 url, text = page_state()
-                if "/challenge/totp" not in url:
+                if not _is_totp_challenge_url(url):
                     return _complete_post_password_flow("left TOTP challenge")
+                if _has_totp_rejection_message(text):
+                    log(f"{email} — Google rejected TOTP attempt {_totp_attempt}; retrying with a fresh code")
+                    break
                 time.sleep(0.3)
-            # Google is still displaying /challenge/totp, so the next iteration
-            # generates a new TOTP and submits it again.
+            if _totp_attempt >= _max_totp_attempts:
+                return {
+                    "status": "unknown",
+                    "reason": "Google kept the TOTP challenge after 3 submitted codes",
+                    "totpCode": totp_code,
+                    "debugScreenshot": screenshot_b64(),
+                }
+            log(f"{email} — TOTP attempt {_totp_attempt} did not advance; retrying with a fresh code")
             continue
 
         # Direct inboxes and every unsupported post-password URL finish here.
