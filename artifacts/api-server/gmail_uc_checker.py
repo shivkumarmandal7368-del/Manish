@@ -3785,61 +3785,53 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 except Exception:
                     pass
 
-                # Wrong TOTP detected inline — wait for next window and retry
+                # A wrong-code message is an explicit request for another TOTP
+                # on the current challenge.  Do not submit a second code inside
+                # this polling pass; hand off to the next outer-loop iteration,
+                # which verifies the TOTP page is still present and generates a
+                # fresh code in a new time window.
                 if any(x in _ct for x in _wrong_totp_phrases):
                     log(f"{email} — Wrong TOTP detected ({_attempt_label}): {totp_code}")
-                    _secs = 30 - (int(time.time()) % 30)
-                    log(f"{email} — Waiting {_secs}s for next TOTP window before inline retry ({_attempt_label})")
-                    time.sleep(_secs + 0.5)
-                    _retry_code = generate_totp(totp_secret)
-                    _secs_rem = 30 - (int(time.time()) % 30)
-                    log(f"{email} — Inline TOTP retry: code={_retry_code}, {_secs_rem}s left in window ({_attempt_label})")
-                    _rf = wait_for_any(TOTP_SELECTORS, timeout=8)
-                    if _rf and _retry_code:
-                        try:
-                            _rf.clear()
-                            rand_sleep(40, 80)
-                            clipboard_type(driver, _rf, _retry_code)
-                            rand_sleep(100, 200)
-                            _rf.send_keys(Keys.ENTER)
-                            totp_code = _retry_code
-                            log(f"{email} — Inline TOTP retry submitted: {_retry_code} ({_attempt_label})")
-                        except Exception as _rfe:
-                            log(f"{email} — Inline TOTP retry error ({_attempt_label}): {_rfe}")
-                    break  # exit inner loop; outer for-loop will re-check page
+                    log(
+                        f"{email} — Google explicitly requested another TOTP "
+                        f"after a rejected code ({_attempt_label}); "
+                        "will verify the TOTP page and use a fresh window"
+                    )
+                    _post_pg = "totp_input"
+                    url, text = _cu, _ct
+                    break
 
                 _pg_now = _classify_challenge_page(_cu, _ct)
 
-                if _pg_now == "gmail":
-                    log(f"{email} — Gmail reached after TOTP {_attempt_label}")
-                    _post_pg = "gmail"
-                    url, text = _cu, _ct
-                    break
+                # The same TOTP form may remain visible while Google processes
+                # the submission.  Keep polling that *same* challenge only.
+                if _pg_now == "totp_input" and _cu == _pre_submit_url:
+                    time.sleep(0.3)
+                    continue
+
                 if _pg_now == "totp_input" and _cu != _pre_submit_url:
-                    # Google redirected to another TOTP challenge page
+                    # This is the sole condition that permits another code:
+                    # Google explicitly redirected to a new TOTP challenge.
                     log(f"{email} — Google sent another TOTP challenge after {_attempt_label}")
                     _post_pg = "totp_input"
                     url, text = _cu, _ct
                     break
-                if _pg_now not in ("totp_input", "other"):
-                    log(f"{email} — Post-TOTP page: {_pg_now} ({_cu[:60]}) after {_attempt_label}")
-                    _post_pg = _pg_now
-                    url, text = _cu, _ct
-                    break
-                # signin/continue redirect page — click continue to proceed
-                if "signin/continue" in _cu:
-                    try:
-                        driver.execute_script("""
-                            var btn = document.querySelector(
-                                '#confirm, button[type="submit"], [data-action], button');
-                            if (btn) btn.click();
-                        """)
-                    except Exception:
-                        pass
-                time.sleep(0.3)
+
+                # Any non-TOTP page is final.  Do not click through it, invoke
+                # fallback navigation, or generate another code.  The final
+                # classifier below reports Google's actual result.
+                log(
+                    f"{email} — Post-TOTP final Google page detected: "
+                    f"{_pg_now} ({_cu[:60]}) after {_attempt_label}; "
+                    "stopping TOTP loop"
+                )
+                _post_pg = _pg_now
+                url, text = _cu, _ct
+                break
 
             if _post_pg != "totp_input":
-                # Reached a final page (gmail, verification_required, etc.) or timed out
+                # Reached a final page or timed out.  Only an explicit new
+                # TOTP challenge (above) reaches the next outer-loop iteration.
                 if _post_pg is not None:
                     _pg4 = _post_pg
                 break  # done with TOTP loop
@@ -3851,7 +3843,25 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         if result:
             return result
 
-        totp_completed = True  # Credentials + TOTP all verified successfully
+        # classify() intentionally returns None for unknown account pages.
+        # Whether the loop stopped on a final page or timed out while Google
+        # was processing the code, do not enter generic interstitial handling:
+        # it can select a new challenge path. Report this observed Google page
+        # as the final post-TOTP outcome instead.
+        shot = screenshot_b64()
+        _final_type = _classify_challenge_page(url, text)
+        log(
+            f"{email} — Final post-TOTP outcome is {_final_type}; "
+            "not restarting login or submitting another TOTP"
+        )
+        return {
+            "status": "verification_required" if _final_type in (
+                "device_prompt", "challenge_selection", "password_bounce"
+            ) else "unknown",
+            "reason": f"Google final outcome after accepted TOTP: {_final_type} ({url[:120]})",
+            "totpCode": totp_code,
+            "debugScreenshot": shot,
+        }
 
     # ── Classify whatever page we're on ───────────────────────────────────────
     result = classify(url, text)
