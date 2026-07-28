@@ -89,7 +89,9 @@ _CHALLENGE_SELECTION_PHRASES = (
 )
 
 
-def classify_challenge_surface(text: str, method_state: dict) -> str | None:
+def classify_challenge_surface(
+    text: str, method_state: dict, has_visible_totp_input: bool = False
+) -> str | None:
     """
     Resolve the ambiguity between Google Prompt and its method-selection page.
 
@@ -97,6 +99,12 @@ def classify_challenge_surface(text: str, method_state: dict) -> str | None:
     can choose "Try another way". An unavailable device method must not override
     a selectable non-device method such as Google Authenticator.
     """
+    # A rendered verification-code field is definitive. Authenticator wording
+    # is shared by the selection card and the actual code-entry form, so no
+    # method-selection logic may run before this check.
+    if has_visible_totp_input:
+        return "totp_input"
+
     normalized_text = text.lower()
     has_device_prompt = any(phrase in normalized_text for phrase in _DEVICE_PROMPT_PHRASES)
     has_selection_copy = any(
@@ -3528,8 +3536,52 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         'input[autocomplete="one-time-code"]', 'input[type="tel"]',
         'input[aria-label*="code"]', 'input[aria-label*="Code"]',
         'input[placeholder*="code"]', 'input[placeholder*="Code"]',
-        'input[type="number"]',
+        'input[type="number"]', 'input[type="text"]',
     ]
+
+    def _has_visible_totp_input() -> bool:
+        """
+        Return whether the current document has a visible verification-code
+        input. This must be checked before any challenge-method classification:
+        Google's TOTP form can include the same Authenticator wording as its
+        method-selection card.
+        """
+        try:
+            return bool(driver.execute_script("""
+                function visible(el) {
+                    if (!el) return false;
+                    var style = window.getComputedStyle(el);
+                    var rect = el.getBoundingClientRect();
+                    return style.display !== 'none' && style.visibility !== 'hidden'
+                        && style.opacity !== '0' && rect.width > 0 && rect.height > 0;
+                }
+                var url = window.location.href.toLowerCase();
+                var bodyText = ((document.body && document.body.innerText) || '').toLowerCase();
+                var codePage = url.indexOf('challenge/totp') !== -1
+                    || url.indexOf('challenge/ipp') !== -1
+                    || bodyText.indexOf('verification code') !== -1
+                    || bodyText.indexOf('enter code') !== -1
+                    || bodyText.indexOf('one-time code') !== -1;
+                if (!codePage) return false;
+
+                return Array.from(document.querySelectorAll('input')).some(function(input) {
+                    if (!visible(input) || input.disabled || input.getAttribute('aria-disabled') === 'true') {
+                        return false;
+                    }
+                    var type = (input.getAttribute('type') || 'text').toLowerCase();
+                    if (['text', 'tel', 'number'].indexOf(type) === -1) return false;
+                    var description = [
+                        input.name, input.id, input.getAttribute('aria-label'),
+                        input.getAttribute('placeholder'), input.autocomplete
+                    ].join(' ').toLowerCase();
+                    return url.indexOf('challenge/totp') !== -1
+                        || url.indexOf('challenge/ipp') !== -1
+                        || /code|pin|verification|one.time/.test(description);
+                });
+            """))
+        except Exception as _totp_input_error:
+            log(f"{email} — TOTP input visibility inspection failed: {_totp_input_error}")
+            return False
 
     def _inspect_challenge_methods() -> dict:
         """
@@ -3691,6 +3743,19 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         if "challenge/pwd" in u or "ServicePasswordChallenge" in u:
             return "password_bounce"
 
+        # A visible code field is definitive and must win over every challenge
+        # selection rule. Do not inspect available methods on a TOTP input page.
+        if _has_visible_totp_input():
+            return classify_challenge_surface(
+                t, {}, has_visible_totp_input=True
+            )
+
+        # Standard code-entry URLs are also TOTP pages while their form is
+        # still rendering. This prevents Authenticator page copy from sending
+        # /challenge/totp through the method-selection branch.
+        if "challenge/totp" in u or "challenge/ipp" in u:
+            return "totp_input"
+
         # Google can render a device prompt and a method picker with the same
         # broad title and URL. Use per-method availability to preserve active
         # device prompts while skipping a device method marked unavailable.
@@ -3705,10 +3770,6 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 and "authenticator" not in t
                 and "verification code" not in t):
             return "device_prompt"
-
-        # TOTP input — standard URL patterns (challenge/totp, challenge/ipp)
-        if "challenge/totp" in u or "challenge/ipp" in u:
-            return "totp_input"
 
         # TOTP input — v3/signin/TL=... non-challenge variant
         if ("v3/signin" in u
@@ -3893,8 +3954,44 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             rand_sleep(40, 80)
             clipboard_type(driver, tf, fresh)
             rand_sleep(100, 200)
-            tf.send_keys(Keys.ENTER)
-            log(f"{email} — TOTP submitted ({attempt_label}): {fresh}")
+            _next_clicked = False
+            try:
+                _next_clicked = bool(driver.execute_script("""
+                    function visible(el) {
+                        if (!el) return false;
+                        var style = window.getComputedStyle(el);
+                        var rect = el.getBoundingClientRect();
+                        return style.display !== 'none' && style.visibility !== 'hidden'
+                            && style.opacity !== '0' && rect.width > 0 && rect.height > 0;
+                    }
+                    var candidates = Array.from(document.querySelectorAll(
+                        'button, [role="button"], input[type="submit"]'
+                    ));
+                    var next = candidates.find(function(el) {
+                        var label = (
+                            el.innerText || el.value || el.textContent
+                            || el.getAttribute('aria-label') || ''
+                        ).trim().toLowerCase();
+                        return visible(el)
+                            && !el.disabled
+                            && el.getAttribute('aria-disabled') !== 'true'
+                            && label === 'next';
+                    });
+                    if (!next) return false;
+                    next.click();
+                    return true;
+                """))
+            except Exception as _next_error:
+                log(f"{email} — TOTP Next click error ({attempt_label}): {_next_error}")
+
+            if not _next_clicked:
+                # Older Google variants submit on Enter with no explicit Next
+                # control. The reported standard flow has a Next button, which
+                # is always clicked above before this compatibility fallback.
+                tf.send_keys(Keys.ENTER)
+                log(f"{email} — TOTP submitted with Enter fallback ({attempt_label})")
+            else:
+                log(f"{email} — TOTP submitted with Next ({attempt_label})")
             return True
         except Exception as _te:
             log(f"{email} — TOTP entry error ({attempt_label}): {_te}")

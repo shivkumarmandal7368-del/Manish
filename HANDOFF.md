@@ -22,6 +22,28 @@ _Last updated: July 28, 2026 — Session 51 (fixed RemoteDisconnected from stick
 _Last updated: July 28, 2026 — Session 52 (fixed Chrome proxy verification and rotating IP guard)_
 _Last updated: July 28, 2026 — Session 53 (strict per-account proxy exit-IP continuity)_
 _Last updated: July 28, 2026 — Session 54 (skip unavailable Google challenge methods)_
+_Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
+
+---
+
+## Session 55 Changes (July 28, 2026) — Prioritize Visible TOTP Forms
+
+### Problem
+
+Google’s `/challenge/totp` page can include the text “Get a verification code from the Google Authenticator app,” which is also used on a method-selection card. The challenge classifier inspected that text before checking for the rendered code field, so a visible TOTP form could be misclassified as method selection.
+
+### Fix Applied
+
+- Visible verification-code input detection is now the first post-password challenge rule; it returns `totp_input` before method availability or selection logic is inspected.
+- `/challenge/totp` and `/challenge/ipp` are classified as TOTP entry pages before method-selection rules while their form renders.
+- TOTP submission now clicks the visible `Next` button after entering a freshly generated code, retaining Enter only as a compatibility fallback for variants without a Next control.
+- Added a deterministic regression case covering Authenticator selection copy coexisting with a visible code-entry form.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `artifacts/api-server/tests/test_challenge_surface.py`
+- `HANDOFF.md`
 
 ---
 

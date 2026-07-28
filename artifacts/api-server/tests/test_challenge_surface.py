@@ -26,6 +26,25 @@ def methods(**overrides):
 
 
 class ChallengeSurfaceTests(unittest.TestCase):
+    def test_visible_totp_input_always_wins_over_authenticator_selection_copy(self):
+        page = (
+            "Get a verification code from the Google Authenticator app. "
+            "Enter the verification code, then select Next."
+        )
+        self.assertEqual(
+            CHECKER.classify_challenge_surface(
+                page,
+                methods(
+                    authenticatorPresent=True,
+                    authenticatorSelectable=True,
+                    anySelectableMethod=True,
+                    selectableNonDeviceMethod=True,
+                ),
+                has_visible_totp_input=True,
+            ),
+            "totp_input",
+        )
+
     def test_active_device_prompt_uses_try_another_way_flow(self):
         page = "Check your phone and tap Yes on the Google prompt."
         self.assertEqual(
