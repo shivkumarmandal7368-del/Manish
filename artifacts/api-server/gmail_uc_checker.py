@@ -1777,6 +1777,45 @@ def normalize_http_proxy_url(proxy_url: str) -> str:
     return urlunsplit(("http", parsed.netloc, parsed.path, parsed.query, parsed.fragment))
 
 
+def preflight_proxy(proxy_url: str, retries: int = 2, timeout: int = 12) -> dict:
+    """Verify the EXACT proxy URL Chrome is about to use (sticky-session
+    suffix included) is reachable and returns an exit IP — BEFORE Xvfb or
+    Chrome are started. Uses the same IP-echo endpoint Chrome verifies
+    against after launch (api.ipify.org) so the two IPs are directly
+    comparable and a broken sticky session is caught early instead of after
+    a full (wasted) Chrome launch.
+    Returns {"ok": True, "ip": ...} or {"ok": False, "error": ...}.
+    """
+    import requests as _req
+
+    try:
+        normalized = normalize_http_proxy_url(proxy_url)
+    except Exception as e:
+        return {"ok": False, "error": f"Invalid proxy URL: {e}"}
+
+    proxies = {"http": normalized, "https": normalized}
+    last_err = "unknown error"
+    for attempt in range(1, retries + 1):
+        try:
+            r = _req.get("https://api.ipify.org?format=json", proxies=proxies, timeout=timeout)
+            r.raise_for_status()
+            ip = r.json().get("ip")
+            if ip:
+                return {"ok": True, "ip": ip}
+            last_err = "IP service returned no IP address"
+        except _req.exceptions.ProxyError as e:
+            msg = str(e)
+            last_err = ("407 — username/password galat hai ya plan expire ho gaya"
+                        if "407" in msg else f"Proxy connection failed: {msg[:200]}")
+        except _req.exceptions.ConnectTimeout:
+            last_err = "Proxy timeout — host unreachable ya port band hai"
+        except Exception as e:
+            last_err = str(e)[:200]
+        if attempt < retries:
+            time.sleep(1.5)
+    return {"ok": False, "error": last_err}
+
+
 def make_proxy_extension(host: str, port: int, username: str, password: str) -> str:
     """
     Build an unpacked Manifest-V3 Chrome extension that handles proxy auth.
@@ -1934,6 +1973,25 @@ def check_gmail(email: str, password: str, totp_secret: str | None, proxy: str |
             "reason": "undetected-chromedriver not installed. Run: pip install -r requirements.txt",
             "totpCode": totp_code,
         }
+
+    # ── Proxy preflight — MUST succeed before Xvfb/Chrome are ever started ───
+    # Verifies the EXACT sticky proxy URL Chrome will use below (same string
+    # passed to the auth extension) is alive and returns an exit IP. A dead
+    # or misconfigured proxy is now caught here — before Xvfb/Chrome/locks are
+    # allocated — instead of only after a full (wasted) Chrome launch.
+    preflight_ip: str | None = None
+    if proxy:
+        log("Proxy preflight — connecting through the exact sticky proxy before Chrome starts…")
+        _pf = preflight_proxy(proxy)
+        if not _pf["ok"]:
+            log(f"Proxy preflight FAILED — Chrome will NOT be launched: {_pf['error']}")
+            return {
+                "status": "unknown",
+                "reason": f"Proxy preflight failed — proxy connect nahi hua: {_pf['error']}",
+                "totpCode": totp_code,
+            }
+        preflight_ip = _pf["ip"]
+        log(f"Proxy preflight OK — exit IP {preflight_ip} — launching Chrome on this same proxy")
 
     display = ensure_xvfb()
     headless = display is None
@@ -2195,6 +2253,10 @@ def check_gmail(email: str, password: str, totp_secret: str | None, proxy: str |
             if not exit_ip:
                 raise ValueError("IP service returned no IP address")
             log(f"Chrome proxy exit IP verified: {exit_ip}")
+            if preflight_ip and exit_ip != preflight_ip:
+                raise ValueError(
+                    f"Sticky session broke — preflight IP {preflight_ip} != Chrome IP {exit_ip}"
+                )
         except Exception as e:
             log(f"Chrome proxy verification failed: {e}")
             try:

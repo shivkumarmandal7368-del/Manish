@@ -3,3 +3,4 @@
 - [Resumable browser jobs](resumable-browser-jobs.md) — pause saves in-flight completions, and resume runs only accounts without results.
 - [Generated browser script validation](generated-browser-script-validation.md) — syntax-check rendered f-string JavaScript, not only the Python source.
 - [Proxy scheme normalization](proxy-scheme-normalization.md) — residential proxy dashboards often show https:// gateway URLs that are actually HTTP CONNECT proxies; normalize before use.
+- [Proxy preflight exact match](proxy-preflight-exact-match.md) — preflight a session-scoped upstream (e.g. sticky proxy) with the literal connection string used later, not a base/decoupled one.
