@@ -26,6 +26,30 @@ _Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
 
 ---
 
+## Session 56 Changes (July 28, 2026) — Removed Browser Check Warmup
+
+### Requirement
+
+Browser Check should no longer perform the pre-login Google homepage warmup.
+
+### Fix Applied
+
+- Removed the entire Step 0 warmup routine from `gmail_uc_checker.py`, including the Google homepage visit, consent handling, random search, scrolling, cookie-building, and associated delays.
+- Browser Check now starts directly by opening the Gmail sign-in URL at Step 1.
+
+### Verification
+
+- `python3 -m py_compile artifacts/api-server/gmail_uc_checker.py` passes.
+- API workflow restarted successfully; `/api/healthz` returns `{"status":"ok"}`.
+- Frontend workflow restarted successfully and the Gmail Checker UI renders in the browser preview.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `HANDOFF.md`
+
+---
+
 ## Session 55 Changes (July 28, 2026) — Prioritize Visible TOTP Forms
 
 ### Problem
