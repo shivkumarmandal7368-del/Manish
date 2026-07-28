@@ -3619,37 +3619,63 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                     return style.display !== 'none' && style.visibility !== 'hidden'
                         && style.opacity !== '0' && rect.width > 0 && rect.height > 0;
                 }
-                var textNode = Array.from(document.querySelectorAll('body *')).find(function(el) {
-                    var content = textOf(el);
-                    if (!content || (
-                        content.indexOf('get a verification code from the google authenticator app') === -1
-                        && content.indexOf('google authenticator') === -1
-                        && content.indexOf('authenticator app') === -1
-                    )) return false;
-                    return Array.from(el.children).every(function(child) {
-                        var childText = textOf(child);
-                        return childText.indexOf('google authenticator') === -1
-                            && childText.indexOf('authenticator app') === -1;
-                    });
-                });
-                if (!textNode) return null;
+                function enabled(el) {
+                    return isVisible(el)
+                        && el.disabled !== true
+                        && el.getAttribute('aria-disabled') !== 'true'
+                        && !el.closest('[disabled], [aria-disabled="true"]');
+                }
+                // Google assigns challenge type 6 to the Authenticator method.
+                // This is reliable even when its displayed sentence is split
+                // across multiple nested spans.
+                var byChallengeType = Array.from(document.querySelectorAll(
+                    '[data-challengetype="6"]'
+                )).find(enabled);
+                if (byChallengeType) return byChallengeType;
 
-                var card = textNode.closest(
+                var nodes = Array.from(document.querySelectorAll(
+                    '[data-challengetype], [role="button"], [role="listitem"], '
+                    + 'button, a, li, div'
+                ));
+                var textMatch = nodes.find(function(el) {
+                    var content = textOf(el);
+                    return enabled(el) && (
+                        content.indexOf('get a verification code from the') !== -1
+                        || content.indexOf('google authenticator') !== -1
+                        || content.indexOf('authenticator app') !== -1
+                    );
+                });
+                if (!textMatch) return null;
+
+                var card = textMatch.closest(
                     '[data-challengetype], [role="button"], [role="listitem"], '
                     + 'button, a, li'
-                ) || textNode;
-                if (!isVisible(card) || card.disabled === true
-                    || card.getAttribute('aria-disabled') === 'true'
-                    || card.closest('[disabled], [aria-disabled="true"]')) {
-                    return null;
-                }
-                return card;
+                ) || textMatch;
+                return enabled(card) ? card : null;
             """)
         except Exception as _e:
             log(f"{email} — Authenticator option click error: {_e}")
             return False
         if not _authenticator_card:
-            log(f"{email} — Google Authenticator selection card was not found")
+            try:
+                _selection_diagnostics = driver.execute_script("""
+                    return Array.from(document.querySelectorAll(
+                        '[data-challengetype], [role="button"], [role="listitem"], button, a'
+                    )).map(function(el) {
+                        return {
+                            challengeType: el.getAttribute('data-challengetype'),
+                            role: el.getAttribute('role'),
+                            text: ((el.innerText || el.textContent || '') + '')
+                                .replace(/\\s+/g, ' ').trim().slice(0, 180)
+                        };
+                    }).filter(function(item) { return item.text; }).slice(0, 30);
+                """)
+                log(
+                    f"{email} — Google Authenticator selection card was not found; "
+                    f"candidates={json.dumps(_selection_diagnostics, ensure_ascii=False)}"
+                )
+            except Exception:
+                log(f"{email} — Google Authenticator selection card was not found")
             return False
         try:
             driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", _authenticator_card)
