@@ -13,8 +13,7 @@ import os
 import time
 import random
 import base64
-import zipfile
-import io
+import shutil
 import subprocess
 import tempfile
 import fcntl
@@ -1780,44 +1779,43 @@ def normalize_http_proxy_url(proxy_url: str) -> str:
 
 def make_proxy_extension(host: str, port: int, username: str, password: str) -> str:
     """
-    Build a Manifest-V2 Chrome extension zip that handles proxy auth.
-    Returns the path to the zip file (caller must delete it).
+    Build an unpacked Manifest-V3 Chrome extension that handles proxy auth.
+
+    Chrome 138 no longer activates the old packaged Manifest-V2 extension
+    passed through Selenium's ``add_extension`` capability.  Chrome does load
+    this unpacked MV3 extension through ``--load-extension``, including in
+    headless mode, so every browser navigation uses the authenticated proxy.
+    Returns the extension directory (caller must delete it).
     """
     manifest = json.dumps({
         "version": "1.0.0",
-        "manifest_version": 2,
+        "manifest_version": 3,
         "name": "Proxy Auth",
-        "permissions": [
-            "proxy", "tabs", "unlimitedStorage", "storage",
-            "<all_urls>", "webRequest", "webRequestBlocking"
-        ],
-        "background": {"scripts": ["background.js"]},
-        "minimum_chrome_version": "22.0.0"
+        "permissions": ["proxy", "webRequest", "webRequestAuthProvider"],
+        "host_permissions": ["<all_urls>"],
+        "background": {"service_worker": "background.js"},
+        "minimum_chrome_version": "111.0.0",
     })
     background_js = f"""
-var config = {{
+const config = {{
     mode: "fixed_servers",
     rules: {{
         singleProxy: {{ scheme: "http", host: {json.dumps(host)}, port: parseInt("{port}") }},
-        bypassList: ["localhost"]
+        bypassList: ["localhost", "127.0.0.1", "::1"]
     }}
 }};
-chrome.proxy.settings.set({{value: config, scope: "regular"}}, function() {{}});
-function callbackFn(details) {{
-    return {{ authCredentials: {{ username: {json.dumps(username)}, password: {json.dumps(password)} }} }};
-}}
-chrome.webRequest.onAuthRequired.addListener(callbackFn, {{urls: ["<all_urls>"]}}, ["blocking"]);
+chrome.proxy.settings.set({{value: config, scope: "regular"}});
+chrome.webRequest.onAuthRequired.addListener(
+    () => ({{authCredentials: {{ username: {json.dumps(username)}, password: {json.dumps(password)} }}}}),
+    {{urls: ["<all_urls>"]}},
+    ["blocking"]
+);
 """
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("manifest.json", manifest)
-        z.writestr("background.js", background_js)
-    buf.seek(0)
-
-    fd, path = tempfile.mkstemp(suffix=".zip", prefix="vanguard_proxy_")
-    os.close(fd)
-    with open(path, "wb") as f:
-        f.write(buf.read())
+    path = tempfile.mkdtemp(prefix="vanguard_proxy_")
+    with open(os.path.join(path, "manifest.json"), "w") as f:
+        f.write(manifest)
+    with open(os.path.join(path, "background.js"), "w") as f:
+        f.write(background_js)
     return path
 
 
@@ -1999,15 +1997,17 @@ def check_gmail(email: str, password: str, totp_secret: str | None, proxy: str |
         if proxy_info and proxy_info["host"]:
             log(f"Proxy: {proxy_info['host']}:{proxy_info['port']} user={proxy_info.get('username')}")
             if proxy_info.get("username"):
-                # Chrome 112+ new headless mode supports extensions — always
-                # load the auth extension when credentials are present so proxy
-                # auth works in both Xvfb and headless modes.
+                # Selenium's packaged-extension capability is silently ignored
+                # by Chromium 138 in UC sessions.  Load the unpacked MV3
+                # extension directly so the proxy and its credentials apply to
+                # Chrome itself in both Xvfb and headless modes.
                 proxy_ext_path = make_proxy_extension(
                     proxy_info["host"], proxy_info["port"],
                     proxy_info["username"], proxy_info.get("password") or ""
                 )
-                options.add_extension(proxy_ext_path)
-                log(f"Proxy auth extension loaded (headless={headless})")
+                options.add_argument(f"--load-extension={proxy_ext_path}")
+                options.add_argument("--disable-quic")
+                log(f"Proxy auth extension configured (headless={headless})")
             else:
                 options.add_argument(
                     f'--proxy-server=http://{proxy_info["host"]}:{proxy_info["port"]}'
@@ -2182,8 +2182,40 @@ def check_gmail(email: str, password: str, totp_secret: str | None, proxy: str |
     except Exception as e:
         log(f"CDP timezone/locale warning (non-fatal): {e}")
 
-    # Exit IP fetch skipped — each account uses a unique sticky session ID for IP isolation
-    exit_ip = None
+    # Verify Chrome's own network path before entering the Gmail flow.  The
+    # pre-flight API check uses Python requests, which cannot prove Chrome is
+    # proxied.  Do not continue with a direct Replit connection if the browser
+    # fails to obtain an exit IP through its configured proxy.
+    if proxy:
+        try:
+            driver.get("https://api.ipify.org/?format=json")
+            time.sleep(0.5)
+            _exit_payload = json.loads(driver.find_element(By.TAG_NAME, "body").text)
+            exit_ip = _exit_payload.get("ip")
+            if not exit_ip:
+                raise ValueError("IP service returned no IP address")
+            log(f"Chrome proxy exit IP verified: {exit_ip}")
+        except Exception as e:
+            log(f"Chrome proxy verification failed: {e}")
+            try:
+                driver.quit()
+            except Exception:
+                pass
+            _cleanup(proxy_ext_path, _xvfb_proc)
+            try:
+                fcntl.flock(_session_lock_fd, fcntl.LOCK_UN)
+                _session_lock_fd.close()
+            except Exception:
+                pass
+            return {
+                "status": "unknown",
+                "reason": f"Chrome proxy verification failed: {str(e)[:240]}",
+                "totpCode": totp_code,
+                "exitIp": None,
+                "fingerprint": fp_summary,
+            }
+    else:
+        exit_ip = None
 
     _login_result: dict = {}
     try:
@@ -2274,7 +2306,10 @@ def _cleanup(path: str | None, xvfb_proc=None):
     _active_locks  = []
     if path and os.path.exists(path):
         try:
-            os.unlink(path)
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            else:
+                os.unlink(path)
         except Exception:
             pass
     if xvfb_proc is not None:
