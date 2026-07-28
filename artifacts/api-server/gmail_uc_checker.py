@@ -3492,10 +3492,23 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         if "challenge/pwd" in u or "ServicePasswordChallenge" in u:
             return "password_bounce"
 
-        # Device approval page — "Check your phone" / "Tap Yes" etc.
-        # This MUST run before any URL-based TOTP or selection classification:
-        # Google can serve a device prompt from ambiguous challenge and v3/signin
-        # URL patterns that otherwise look like another 2FA screen.
+        # Explicit method options are stronger evidence than the generic
+        # "2-Step Verification" title, which appears on both Prompt and
+        # selection screens.  Inspect the available choices first: when Google
+        # offers its Authenticator method, this is a genuine method picker.
+        _selection_option_phrases = [
+            "choose how you want to sign in",
+            "how do you want to sign in",
+            "get a verification code from the google authenticator app",
+            "get a verification code from google authenticator",
+            "choose a way to verify",
+        ]
+        if any(x in t for x in _selection_option_phrases):
+            return "challenge_selection"
+
+        # Device approval page — "Check your phone" / "Tap Yes" etc.  This
+        # follows explicit method-option detection so a real selection page is
+        # never mistaken for a prompt merely due to its generic 2-Step heading.
         _device_phrases = [
             "check your phone",
             "check the phone",
@@ -3533,16 +3546,10 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                     "open your authenticator"]):
                 return "totp_input"
 
-        # Challenge / method-selection page (2FA method picker)
+        # Challenge / method-selection URL fallback.  Do not use the generic
+        # "2-step verification" title by itself — it is not a challenge option.
         if ("challenge/dp" in u
-                or "challenge/selection" in u
-                or any(x in t for x in [
-                    "2-step verification",
-                    "choose how you want to sign in",
-                    "how do you want to sign in",
-                    "get a verification code",
-                    "choose a way to verify",
-                ])):
+                or "challenge/selection" in u):
             return "challenge_selection"
 
         return "other"
