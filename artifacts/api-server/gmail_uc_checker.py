@@ -1905,20 +1905,30 @@ def main():
     password          = data.get("password", "")
     totp_secret       = data.get("totp")
     proxy             = data.get("proxy")
-    proxy_for_ip_check = data.get("proxyForIpCheck") or proxy  # original URL without sticky suffix
+    # The Node runner sends the exact URL assigned to Chrome. Keep the
+    # pre-flight and browser paths identical so a passing pre-flight proves
+    # that the browser will use a reachable proxy.
+    proxy_for_ip_check = data.get("proxyForIpCheck") or proxy
     fresh_profile     = bool(data.get("freshProfile", False))
 
     _t0 = time.time()
     result = check_gmail(email, password, totp_secret, proxy, fresh_profile, proxy_for_ip_check)
 
     # Auto-retry up to 3 times if Google blocked automation detection.
-    # CRITICAL: each retry MUST use a NEW sticky session ID → different proxy IP.
-    # Retrying with the same IP always fails again (IP is already flagged).
+    # Generic sticky-session proxies get a fresh ID on retries. Providers
+    # whose credentials do not include a session tag keep their issued URL
+    # unchanged rather than mutating an unsupported username format.
     import re as _re
     def _new_session_proxy(proxy_url: str | None) -> str | None:
         """Replace -session-XXXX in proxy username with a fresh random ID."""
         if not proxy_url:
             return proxy_url
+        try:
+            from urllib.parse import urlparse
+            if urlparse(proxy_url).hostname == "rp.scrapegw.com":
+                return proxy_url
+        except Exception:
+            pass
         new_id = ''.join(random.choices('abcdefghijklmnopqrstuvwxyz0123456789', k=8))
         replaced = _re.sub(r'-session-[a-z0-9]+', f'-session-{new_id}', proxy_url)
         if replaced == proxy_url:
@@ -1951,7 +1961,7 @@ def main():
             break
         _retry_proxy = _new_session_proxy(proxy)
         log(f"{email} — retriable result ({result.get('status')}) on attempt {_retry_n+1}/3, retrying with fresh profile + new proxy IP…")
-        result = check_gmail(email, password, totp_secret, _retry_proxy, True, proxy_for_ip_check)
+        result = check_gmail(email, password, totp_secret, _retry_proxy, True, _retry_proxy)
         _blocked_reason = result.get("reason", "")
 
     result["category"] = browser_result_category(result)
@@ -2053,7 +2063,7 @@ def check_gmail(email: str, password: str, totp_secret: str | None, proxy: str |
     if proxy:
         proxy_info = parse_proxy(proxy)
         if proxy_info and proxy_info["host"]:
-            log(f"Proxy: {proxy_info['host']}:{proxy_info['port']} user={proxy_info.get('username')}")
+            log(f"Proxy configured: {proxy_info['host']}:{proxy_info['port']}")
             if proxy_info.get("username"):
                 # Selenium's packaged-extension capability is silently ignored
                 # by Chromium 138 in UC sessions.  Load the unpacked MV3

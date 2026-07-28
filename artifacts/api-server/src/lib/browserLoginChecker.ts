@@ -97,7 +97,7 @@ function getPython3(): string {
 }
 
 /**
- * Inject a unique sticky-session ID into a rotating residential proxy URL.
+ * Prepare a proxy URL for one browser account.
  *
  * Most residential proxy providers (ProxyScrape, Bright Data, Oxylabs, etc.)
  * support sticky sessions by appending  -session-<ID>  to the username.
@@ -108,29 +108,31 @@ function getPython3(): string {
  *   http://user:pass@rp.scrapegw.com:6060
  *   → http://user-session-a3f9k2:pass@rp.scrapegw.com:6060
  */
-function injectStickySession(proxyUrl: string, sessionId: string): string {
+function prepareAccountProxy(proxyUrl: string, sessionId: string): {
+  proxyUrl: string;
+  sessionId?: string;
+} {
   try {
     const u = new URL(proxyUrl);
-    if (u.username) {
-      const username = decodeURIComponent(u.username);
-
-      // ProxyScrape's `rp.scrapegw.com` has a strict sticky-session format:
-      // country targeting must come first, followed by a session and a
-      // lifetime, e.g. `user-country-us-session-abc123-lifetime-15`.
-      // Appending `-session-…` blindly after any provider options (such as
-      // `-odds-5+100-country-us`) causes its gateway to immediately close the
-      // connection. Keep the provider-specific option order intact and use
-      // their documented 15-minute sticky window.
-      if (u.hostname.toLowerCase() === "rp.scrapegw.com") {
-        u.username = `${username}-session-${sessionId}-lifetime-15`;
-      } else {
-        u.username = `${username}-session-${sessionId}`;
-      }
-      return u.toString();
+    if (!u.username) {
+      return { proxyUrl };
     }
+
+    // This gateway accepts the provider-issued credential string exactly as
+    // supplied. Its option-bearing usernames (for example country/odds
+    // selection) are rejected when this app adds an undocumented session
+    // suffix. Preserve the working URL byte-for-byte instead of assuming this
+    // provider supports the generic sticky-session convention.
+    if (u.hostname.toLowerCase() === "rp.scrapegw.com") {
+      return { proxyUrl };
+    }
+
+    const username = decodeURIComponent(u.username);
+    u.username = `${username}-session-${sessionId}`;
+    return { proxyUrl: u.toString(), sessionId };
   } catch {}
   // Fallback: plain  host:port:user:pass  or unrecognised format — return as-is
-  return proxyUrl;
+  return { proxyUrl };
 }
 
 function randomSessionId(): string {
@@ -141,9 +143,8 @@ async function checkOneAccount(
   email: string,
   password: string,
   totpSecret?: string,
-  proxy?: string,           // sticky-session URL — used by Chrome
+  proxy?: string,           // exact proxy URL — used by Chrome and pre-flight checks
   freshProfile = false,
-  proxyForIpCheck?: string, // original URL (no sticky suffix) — used for pre-flight IP fetch via requests
   killSet?: Set<ChildProcess>, // shared set — caller kills all procs on abort
 ): Promise<BrowserLoginResult> {
   let totpCode: string | null = null;
@@ -157,7 +158,10 @@ async function checkOneAccount(
     password,
     totp: totpSecret ?? null,
     proxy: proxy ?? null,
-    proxyForIpCheck: proxyForIpCheck ?? proxy ?? null,
+    // The Python runner must use the exact same URL for its inexpensive
+    // pre-flight and Chrome itself. A base/sticky split can validate one exit
+    // node then launch the browser against a different or invalid one.
+    proxyForIpCheck: proxy ?? null,
     freshProfile,
   });
 
@@ -328,13 +332,20 @@ export async function browserLoginCheck(
       // account uses ONE fixed exit IP. Without this, a rotating proxy changes
       // IP mid-session (between page loads) which Google flags as suspicious.
       const sessionId = randomSessionId();
-      const assignedProxy = baseProxy ? injectStickySession(baseProxy, sessionId) : undefined;
-      console.log(`[BROWSER] ${cred.email} → proxy slot ${proxies && proxies.length > 0 ? (idx % proxies.length) + 1 : "single"} | session=${sessionId} | fresh=${freshProfile}`);
+      const preparedProxy = baseProxy
+        ? prepareAccountProxy(baseProxy, sessionId)
+        : undefined;
+      const assignedProxy = preparedProxy?.proxyUrl;
+      console.log(
+        `[BROWSER] ${cred.email} → proxy slot ${
+          proxies && proxies.length > 0 ? (idx % proxies.length) + 1 : "single"
+        } | sticky=${preparedProxy?.sessionId ? "enabled" : "provider-managed"} | fresh=${freshProfile}`,
+      );
       // Notify frontend that this account is now actively being checked
       onAccountStart?.(cred.email);
       const result = await checkOneAccount(
         cred.email, cred.password, cred.totp,
-        assignedProxy, freshProfile, baseProxy,
+        assignedProxy, freshProfile,
         killSet,  // pass kill-set so proc is registered for immediate SIGKILL on abort
       ).catch(
         (err: unknown) => ({
@@ -346,7 +357,10 @@ export async function browserLoginCheck(
         }),
       );
       // Attach session ID so UI can show proof of per-account IP
-      const enriched = { ...result, proxySession: assignedProxy ? sessionId : undefined };
+      const enriched = {
+        ...result,
+        proxySession: preparedProxy?.sessionId,
+      };
       onAccountComplete?.(enriched);
       return enriched;
     },
