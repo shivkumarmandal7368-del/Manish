@@ -171,6 +171,14 @@ class ChallengeSurfaceTests(unittest.TestCase):
         self.assertNotIn("time.sleep(2)", self.post_password_flow)
         self.assertIn("final_only=True", self.post_password_flow)
 
+    def test_google_signin_navigation_is_eager_and_bounded(self):
+        self.assertIn('options.page_load_strategy = "eager"', self.source)
+        self.assertIn("driver.set_page_load_timeout(30)", self.source)
+        self.assertIn(
+            "Sign-in navigation reached 30s load limit; checking rendered form",
+            self.source,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

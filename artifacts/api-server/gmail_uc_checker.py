@@ -2377,6 +2377,10 @@ def check_gmail(
     )
 
     options = uc.ChromeOptions()
+    # Google serves many non-critical resources through residential proxies.
+    # Continue once the sign-in DOM is interactive instead of waiting for every
+    # image/script/network request to finish (the Selenium default is "normal").
+    options.page_load_strategy = "eager"
     options.add_argument(f"--user-data-dir={profile_dir}")
     proxy_ext_path: str | None = None
 
@@ -2499,6 +2503,9 @@ def check_gmail(
             use_subprocess=True,
             port=_cd_port,
         )
+        # A slow proxy must not let one navigation block the whole account for
+        # Selenium's default 300-second page-load timeout.
+        driver.set_page_load_timeout(30)
         # Expose driver + xvfb to the SIGTERM handler so they're cleaned up on pause/cancel.
         global _active_driver, _active_xvfb, _active_locks
         _active_driver = driver
@@ -2741,6 +2748,7 @@ def _cleanup(path: str | None, xvfb_proc=None):
 # ── Login flow ────────────────────────────────────────────────────────────────
 
 def _do_login(driver, email: str, password: str, totp_code: str | None, totp_secret: str | None = None, fresh_profile: bool = False) -> dict:
+    from selenium.common.exceptions import TimeoutException
     from selenium.webdriver.common.by import By
     from selenium.webdriver.common.keys import Keys
 
@@ -2992,9 +3000,14 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             "?continue=https%3A%2F%2Fmail.google.com%2Fmail%2F"
             "&service=mail&flowName=GlifWebSignIn&flowEntry=ServiceLogin"
         )
-        rand_sleep(600, 1000)
+    except TimeoutException:
+        # With eager navigation this only happens when the proxy stalls after
+        # the page starts. The identifier field may already be usable, so let
+        # the existing element wait determine whether sign-in can continue.
+        log(f"{email} — Sign-in navigation reached 30s load limit; checking rendered form")
     except Exception as e:
         return {"status": "unknown", "reason": f"Navigation failed: {str(e)[:200]}", "totpCode": totp_code}
+    rand_sleep(600, 1000)
 
     url, text = page_state()
     log(f"{email} — After nav: {url[:70]}")

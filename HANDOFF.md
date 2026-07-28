@@ -26,6 +26,33 @@ _Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
 
 ---
 
+## Session 59 Changes (July 28, 2026) — Bound Slow Direct Google Sign-In Navigation
+
+### Problem
+
+After warmup removal, Browser Check could still remain on the Google step for roughly 87 seconds before the identifier page URL appeared. The delay was not a warmup; Selenium’s default full-page-load behavior was waiting for every Google subresource through the residential proxy.
+
+### Fix Applied
+
+- Set Chrome’s navigation strategy to `eager`, so the checker can proceed when the sign-in document is interactive instead of waiting for all page resources.
+- Added a 30-second Selenium page-load timeout to cap a stalled proxy navigation.
+- A sign-in navigation timeout now continues to the existing identifier-field wait, because the form can already be usable even if background resources are still loading.
+
+### Verification
+
+- Verified the Chrome eager page-load capability is accepted by `undetected-chromedriver`.
+- `python3 -m py_compile artifacts/api-server/gmail_uc_checker.py` passes.
+- `python3 -m unittest artifacts/api-server/tests/test_challenge_surface.py` passes (13 tests).
+- API workflow restarted and `/api/healthz` returns `{"status":"ok"}`.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `artifacts/api-server/tests/test_challenge_surface.py`
+- `HANDOFF.md`
+
+---
+
 ## Session 58 Changes (July 28, 2026) — TOTP Retry Limit and Redirect Completion
 
 ### Problem
