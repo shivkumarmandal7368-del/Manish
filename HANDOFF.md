@@ -21,6 +21,34 @@ _Last updated: July 28, 2026 — Session 50 (proxy preflight IP-match gate)_
 _Last updated: July 28, 2026 — Session 51 (fixed RemoteDisconnected from sticky-session username mutation)_
 _Last updated: July 28, 2026 — Session 52 (fixed Chrome proxy verification and rotating IP guard)_
 _Last updated: July 28, 2026 — Session 53 (strict per-account proxy exit-IP continuity)_
+_Last updated: July 28, 2026 — Session 54 (skip unavailable Google challenge methods)_
+
+---
+
+## Session 54 Changes (July 28, 2026) — Skip Unavailable Google Challenge Methods
+
+### Requirement
+
+Google can display an unavailable device-prompt method (for example, “Tap Yes on your phone or tablet” with a “too many attempts” or “try again later” message) alongside a usable Google Authenticator option. The checker must ignore the unavailable choice, select Authenticator when available, and only report `verification_required` when no usable method remains or Google blocks verification entirely.
+
+### Fix Applied
+
+- The post-password challenge classifier now inspects each visible challenge method for disabled state and nearby unavailability messages instead of treating a page-wide “Tap Yes” message as a hard device-verification block.
+- A selectable Google Authenticator method is classified as `challenge_selection` even when a different method is unavailable, and the click helper only clicks a currently selectable Authenticator option.
+- If Authenticator is unavailable but another method is still selectable, the result is `2fa_required` rather than `verification_required`. If no selectable methods remain, the result explains that Google has no usable verification method available.
+- After a selection attempt, the page is re-inspected before a final outcome so an available method is not misreported as a hard block.
+
+### Verification
+
+- Added deterministic checks for: an active Tap Yes prompt, an unavailable Tap Yes method beside selectable Authenticator, and no selectable methods.
+- Python syntax, API TypeScript checks, and the rendered Selenium JavaScript for the new method-inspection helpers pass.
+- Restarted the API service and confirmed `GET /api/healthz` returns `{"status":"ok"}`.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `artifacts/api-server/tests/test_challenge_surface.py`
+- `HANDOFF.md`
 
 ---
 

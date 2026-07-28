@@ -65,6 +65,75 @@ _CHROME_LAUNCH_LOCK_PATH = "/tmp/gmail_checker_chrome_launch.lock"
 _CHROME_SESSION_LOCK_PATH = "/tmp/gmail_checker_chrome_session.lock"
 
 
+_DEVICE_PROMPT_PHRASES = (
+    "check your phone",
+    "check the phone",
+    "tap yes",
+    "google sent a notification",
+    "sent a notification to",
+    "notification was sent",
+    "approve sign-in",
+    "approve the sign-in",
+    "is it you trying to sign in",
+    "open your google app",
+    "use your phone to sign in",
+    "confirm on your phone",
+)
+
+_CHALLENGE_SELECTION_PHRASES = (
+    "choose how you want to sign in",
+    "how do you want to sign in",
+    "get a verification code from the google authenticator app",
+    "get a verification code from google authenticator",
+    "choose a way to verify",
+)
+
+
+def classify_challenge_surface(text: str, method_state: dict) -> str | None:
+    """
+    Resolve the ambiguity between Google Prompt and its method-selection page.
+
+    An active, selectable device approval remains a device prompt so the caller
+    can choose "Try another way". An unavailable device method must not override
+    a selectable non-device method such as Google Authenticator.
+    """
+    normalized_text = text.lower()
+    has_device_prompt = any(phrase in normalized_text for phrase in _DEVICE_PROMPT_PHRASES)
+    has_selection_copy = any(
+        phrase in normalized_text for phrase in _CHALLENGE_SELECTION_PHRASES
+    )
+    has_selectable_alternative = bool(
+        method_state.get("authenticatorSelectable")
+        or method_state.get("selectableNonDeviceMethod")
+    )
+
+    # A usable alternate method proves this is a method picker, even if the
+    # page also renders a disabled/temporary-unavailable Tap Yes choice.
+    if has_selectable_alternative:
+        return "challenge_selection"
+
+    # A selectable phone/device choice is an active Google Prompt page. Do not
+    # bypass its "Try another way" flow just because it is a clickable method.
+    if has_device_prompt and method_state.get("selectableDeviceMethod"):
+        return "device_prompt"
+
+    # A page that explicitly presents a method picker must be handled as such,
+    # including the all-unavailable case so the state machine can report the
+    # absence of any usable verification method accurately.
+    if has_selection_copy:
+        return "challenge_selection"
+
+    if has_device_prompt:
+        # "Try again later", "too many attempts", or a disabled device card is
+        # not an active prompt. Continue inspecting the selection page instead
+        # of returning verification_required for the unavailable device alone.
+        if method_state.get("explicitBlock") or method_state.get("devicePresent"):
+            return "challenge_selection"
+        return "device_prompt"
+
+    return None
+
+
 def _find_free_port() -> int:
     """Get a random free TCP port for ChromeDriver to bind on."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -3462,6 +3531,136 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         'input[type="number"]',
     ]
 
+    def _inspect_challenge_methods() -> dict:
+        """
+        Inspect Google's rendered challenge choices and distinguish a method that
+        merely appears in page text from one the user can currently select.
+
+        Google may leave an unavailable "Tap Yes" choice visible alongside an
+        available Authenticator choice. Availability must therefore be evaluated
+        for each option instead of treating the page-wide error message as a
+        block for every method.
+        """
+        empty = {
+            "authenticatorPresent": False,
+            "authenticatorSelectable": False,
+            "anySelectableMethod": False,
+            "devicePresent": False,
+            "selectableDeviceMethod": False,
+            "selectableNonDeviceMethod": False,
+            "explicitBlock": False,
+        }
+        try:
+            observed = driver.execute_script("""
+                var unavailablePhrases = [
+                    'unavailable because', 'unavailable due to', 'not available',
+                    'try again later', 'too many attempts', 'too many tries',
+                    'temporarily unavailable', 'cannot use this method right now'
+                ];
+
+                function textOf(el) {
+                    return ((el && (el.innerText || el.textContent)) || '')
+                        .replace(/\\s+/g, ' ').trim().toLowerCase();
+                }
+
+                function isVisible(el) {
+                    if (!el) return false;
+                    var style = window.getComputedStyle(el);
+                    var rect = el.getBoundingClientRect();
+                    return style.display !== 'none' && style.visibility !== 'hidden'
+                        && style.opacity !== '0' && rect.width > 0 && rect.height > 0;
+                }
+
+                function isDisabled(el) {
+                    if (!el) return true;
+                    if (el.disabled === true || el.getAttribute('aria-disabled') === 'true'
+                        || el.getAttribute('data-disabled') === 'true') return true;
+                    var disabledAncestor = el.closest(
+                        '[disabled], [aria-disabled="true"], [data-disabled="true"]');
+                    if (disabledAncestor) return true;
+                    var classNames = String(el.className || '').toLowerCase();
+                    return /(^|[\\s_-])(disabled|unavailable)([\\s_-]|$)/.test(classNames);
+                }
+
+                function hasUnavailableMessage(el) {
+                    // Scope the message lookup to the method itself or its
+                    // nearest method card. Do not walk to the whole dialog:
+                    // a disabled Tap Yes card can coexist with an available
+                    // Authenticator card in that same dialog.
+                    var card = el.closest(
+                        '[data-challengetype], [role="listitem"], li, [role="button"]'
+                    );
+                    var content = textOf(card || el);
+                    return unavailablePhrases.some(function(phrase) {
+                        return content.indexOf(phrase) !== -1;
+                    });
+                }
+
+                function looksLikeMethod(el) {
+                    var content = textOf(el);
+                    return Boolean(content) && (
+                        el.hasAttribute('data-challengetype')
+                        || content.indexOf('get a verification code') !== -1
+                        || content.indexOf('google authenticator') !== -1
+                        || content.indexOf('authenticator app') !== -1
+                        || content.indexOf('tap yes') !== -1
+                        || content.indexOf('check your phone') !== -1
+                    );
+                }
+
+                var candidates = Array.from(document.querySelectorAll(
+                    '[data-challengetype], [role="button"], [role="listitem"], li, button, a'
+                )).filter(looksLikeMethod);
+                var authCandidates = candidates.filter(function(el) {
+                    var content = textOf(el);
+                    return el.getAttribute('data-challengetype') === '6'
+                        || content.indexOf('google authenticator') !== -1
+                        || content.indexOf('authenticator app') !== -1;
+                });
+                var deviceCandidates = candidates.filter(function(el) {
+                    var content = textOf(el);
+                    return content.indexOf('tap yes') !== -1
+                        || content.indexOf('check your phone') !== -1
+                        || content.indexOf('check the phone') !== -1
+                        || content.indexOf('approve sign-in') !== -1
+                        || content.indexOf('approve the sign-in') !== -1;
+                });
+                var selectable = candidates.filter(function(el) {
+                    return isVisible(el) && !isDisabled(el) && !hasUnavailableMessage(el);
+                });
+                var authSelectable = authCandidates.some(function(el) {
+                    return isVisible(el) && !isDisabled(el) && !hasUnavailableMessage(el);
+                });
+                var deviceSelectable = deviceCandidates.some(function(el) {
+                    return isVisible(el) && !isDisabled(el) && !hasUnavailableMessage(el);
+                });
+                var nonDeviceSelectable = selectable.some(function(el) {
+                    return deviceCandidates.indexOf(el) === -1;
+                });
+                var bodyText = textOf(document.body);
+                var explicitBlock = unavailablePhrases.some(function(phrase) {
+                    return bodyText.indexOf(phrase) !== -1;
+                }) && selectable.length === 0;
+
+                return {
+                    authenticatorPresent: authCandidates.length > 0,
+                    authenticatorSelectable: authSelectable,
+                    anySelectableMethod: selectable.length > 0,
+                    devicePresent: deviceCandidates.length > 0,
+                    selectableDeviceMethod: deviceSelectable,
+                    selectableNonDeviceMethod: nonDeviceSelectable,
+                    explicitBlock: explicitBlock
+                };
+            """)
+            if isinstance(observed, dict):
+                empty.update({
+                    key: bool(observed.get(key))
+                    for key in empty
+                })
+        except Exception as _method_inspect_error:
+            log(f"{email} — Challenge method availability inspection failed: {_method_inspect_error}")
+        return empty
+
     # ── Page-type classifier ──────────────────────────────────────────────────
     def _classify_challenge_page(u: str, t: str) -> str:
         """
@@ -3492,39 +3691,14 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         if "challenge/pwd" in u or "ServicePasswordChallenge" in u:
             return "password_bounce"
 
-        # Explicit method options are stronger evidence than the generic
-        # "2-Step Verification" title, which appears on both Prompt and
-        # selection screens.  Inspect the available choices first: when Google
-        # offers its Authenticator method, this is a genuine method picker.
-        _selection_option_phrases = [
-            "choose how you want to sign in",
-            "how do you want to sign in",
-            "get a verification code from the google authenticator app",
-            "get a verification code from google authenticator",
-            "choose a way to verify",
-        ]
-        if any(x in t for x in _selection_option_phrases):
-            return "challenge_selection"
+        # Google can render a device prompt and a method picker with the same
+        # broad title and URL. Use per-method availability to preserve active
+        # device prompts while skipping a device method marked unavailable.
+        _method_state = _inspect_challenge_methods()
+        _surface = classify_challenge_surface(t, _method_state)
+        if _surface:
+            return _surface
 
-        # Device approval page — "Check your phone" / "Tap Yes" etc.  This
-        # follows explicit method-option detection so a real selection page is
-        # never mistaken for a prompt merely due to its generic 2-Step heading.
-        _device_phrases = [
-            "check your phone",
-            "check the phone",
-            "tap yes",
-            "google sent a notification",
-            "sent a notification to",
-            "notification was sent",
-            "approve sign-in",
-            "approve the sign-in",
-            "is it you trying to sign in",
-            "open your google app",
-            "use your phone to sign in",
-            "confirm on your phone",
-        ]
-        if any(x in t for x in _device_phrases):
-            return "device_prompt"
         # "verify it's you" in a device-notification context (no TOTP or code mention)
         if ("verify it's you" in t
                 and any(x in t for x in ["phone", "notification", "tap yes", "approve"])
@@ -3606,30 +3780,66 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             log(f"{email} — Try another way click error: {_e}")
             return False
 
-    def _click_authenticator_option():
-        """Click the 'Google Authenticator' option on the challenge selection page."""
+    def _click_authenticator_option() -> bool:
+        """
+        Click a currently selectable Google Authenticator choice.
+
+        Never click a disabled/unavailable option just because its text is still
+        rendered in the challenge list.
+        """
         try:
-            driver.execute_script("""
-                // data-challengetype="6" = TOTP / Authenticator
-                var byType = document.querySelector('[data-challengetype="6"]');
-                if (byType) { byType.click(); return; }
-                var listEls = Array.from(document.querySelectorAll(
-                    'li, div[role="listitem"], [data-challengetype]'));
-                var found = listEls.find(function(el) {
-                    return el.innerText &&
-                           el.innerText.toLowerCase().indexOf('authenticator') !== -1;
+            return bool(driver.execute_script("""
+                var unavailablePhrases = [
+                    'unavailable because', 'unavailable due to', 'not available',
+                    'try again later', 'too many attempts', 'too many tries',
+                    'temporarily unavailable', 'cannot use this method right now'
+                ];
+                function textOf(el) {
+                    return ((el && (el.innerText || el.textContent)) || '')
+                        .replace(/\\s+/g, ' ').trim().toLowerCase();
+                }
+                function isVisible(el) {
+                    if (!el) return false;
+                    var style = window.getComputedStyle(el);
+                    var rect = el.getBoundingClientRect();
+                    return style.display !== 'none' && style.visibility !== 'hidden'
+                        && style.opacity !== '0' && rect.width > 0 && rect.height > 0;
+                }
+                function unavailable(el) {
+                    if (!el || el.disabled === true || el.getAttribute('aria-disabled') === 'true'
+                        || el.getAttribute('data-disabled') === 'true'
+                        || el.closest('[disabled], [aria-disabled="true"], [data-disabled="true"]')) {
+                        return true;
+                    }
+                    // Keep this scoped to the current method card. A message
+                    // attached to the unavailable phone method must not
+                    // disable a separate Authenticator choice in the same list.
+                    var card = el.closest(
+                        '[data-challengetype], [role="listitem"], li, [role="button"]'
+                    );
+                    var content = textOf(card || el);
+                    return unavailablePhrases.some(function(phrase) {
+                        return content.indexOf(phrase) !== -1;
+                    });
+                }
+                var choices = Array.from(document.querySelectorAll(
+                    '[data-challengetype="6"], [data-challengetype], [role="button"], '
+                    + '[role="listitem"], li, button, a'
+                ));
+                var choice = choices.find(function(el) {
+                    var content = textOf(el);
+                    var isAuthenticator = el.getAttribute('data-challengetype') === '6'
+                        || content.indexOf('google authenticator') !== -1
+                        || content.indexOf('authenticator app') !== -1;
+                    return isAuthenticator && isVisible(el) && !unavailable(el);
                 });
-                if (found) { found.click(); return; }
-                // Broader: any leaf node containing "authenticator"
-                var broader = Array.from(document.querySelectorAll('*')).find(function(el) {
-                    return el.children.length === 0
-                        && el.innerText
-                        && el.innerText.toLowerCase().indexOf('authenticator') !== -1;
-                });
-                if (broader) broader.click();
-            """)
+                if (!choice) return false;
+                choice.click();
+                return true;
+            """))
         except Exception as _e:
             log(f"{email} — Authenticator option click error: {_e}")
+            return False
 
     def _wait_for_challenge_transition(previous_url: str, timeout: int = 18) -> tuple:
         """
@@ -3762,12 +3972,43 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
 
         if _authenticator_clicked:
             # The picker stayed visible or reappeared after one deliberate
-            # selection.  Never turn this into a repeated Authenticator loop.
-            log(f"{email} — Challenge selection persisted after Authenticator click; not clicking again")
+            # selection. Never turn this into a repeated Authenticator loop.
+            # Re-inspect first: Google may have disabled the selected method
+            # while leaving another method available.
+            _remaining_methods = _inspect_challenge_methods()
+            log(
+                f"{email} — Challenge selection persisted after Authenticator click; "
+                f"authSelectable={_remaining_methods['authenticatorSelectable']}, "
+                f"anySelectable={_remaining_methods['anySelectableMethod']}"
+            )
             shot = screenshot_b64()
+            if _remaining_methods["anySelectableMethod"] and not _remaining_methods["explicitBlock"]:
+                return {
+                    "status": "unknown",
+                    "reason": "Google kept the challenge selection page after choosing Google Authenticator; another verification method remains available",
+                    "totpCode": totp_code,
+                    "debugScreenshot": shot,
+                }
             return {
                 "status": "verification_required",
-                "reason": "Google challenge selection remained after choosing Google Authenticator",
+                "reason": "Google challenge selection remained after choosing Google Authenticator and no usable verification method remains",
+                "totpCode": totp_code,
+                "debugScreenshot": shot,
+            }
+
+        _available_methods = _inspect_challenge_methods()
+        if not _available_methods["authenticatorSelectable"]:
+            shot = screenshot_b64()
+            if _available_methods["anySelectableMethod"] and not _available_methods["explicitBlock"]:
+                return {
+                    "status": "2fa_required",
+                    "reason": "Google offers another verification method, but Google Authenticator is not currently selectable",
+                    "totpCode": totp_code,
+                    "debugScreenshot": shot,
+                }
+            return {
+                "status": "verification_required",
+                "reason": "Google challenge selection has no usable verification method available",
                 "totpCode": totp_code,
                 "debugScreenshot": shot,
             }
@@ -3784,7 +4025,13 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         log(f"{email} — Challenge selection page confirmed — clicking Google Authenticator once")
         debug_step("2FA")
         _selection_url = url
-        _click_authenticator_option()
+        _authenticator_clicked_now = _click_authenticator_option()
+        if not _authenticator_clicked_now:
+            # The page changed between inspection and click. Re-enter the
+            # selection loop once so its availability outcome is classified
+            # accurately instead of assuming that device verification is needed.
+            log(f"{email} — Google Authenticator was no longer selectable at click time")
+            continue
         _authenticator_clicked = True
         _pg4, url, text = _wait_for_challenge_transition(_selection_url, timeout=18)
         log(f"{email} — After Authenticator selection: page={_pg4}, url={url[:70]}")
@@ -3929,9 +4176,15 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             "not restarting login or submitting another TOTP"
         )
         return {
-            "status": "verification_required" if _final_type in (
-                "device_prompt", "challenge_selection", "password_bounce"
-            ) else "unknown",
+            "status": (
+                "verification_required"
+                if _final_type in ("device_prompt", "password_bounce")
+                or (
+                    _final_type == "challenge_selection"
+                    and not _inspect_challenge_methods()["anySelectableMethod"]
+                )
+                else "unknown"
+            ),
             "reason": f"Google final outcome after accepted TOTP: {_final_type} ({url[:120]})",
             "totpCode": totp_code,
             "debugScreenshot": shot,
