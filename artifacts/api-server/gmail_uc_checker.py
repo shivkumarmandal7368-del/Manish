@@ -2906,7 +2906,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 "totpCode": totp_code,
                 "debugScreenshot": screenshot_b64(),
             }
-        if (
+        if False and (
             "v3/signin" in url
             and "v3/signin/identifier" not in url
             and "challenge" not in url
@@ -3036,29 +3036,12 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             ))
         )
         if _is_might_not_safe:
-            log(f"{email} — 'This might not be safe' page detected in classify(), clicking Continue to sign in")
-            try:
-                _clicked = driver.execute_script("""
-                    var btns = Array.from(document.querySelectorAll(
-                        'button, a[role="button"], [role="button"]'));
-                    var found = btns.find(function(b) {
-                        var t = (b.innerText || b.textContent || '').toLowerCase().trim();
-                        return t.indexOf('continue to sign in') !== -1;
-                    });
-                    if (found) { found.click(); return true; }
-                    // Fallback: first button (Continue) not last (No, don't sign in)
-                    if (btns.length >= 1) { btns[0].click(); return 'fallback'; }
-                    return false;
-                """)
-                if _clicked:
-                    log(f"{email} — Clicked Continue to sign in (result={_clicked})")
-                    rand_sleep(1000, 1800)
-                    return None  # caller will re-check page state
-                else:
-                    log(f"{email} — Continue button not found on 'might not be safe' page")
-            except Exception as _e:
-                log(f"Continue to sign in click error: {_e}")
-            # Button click failed — fall through to verification_required below
+            return {
+                "status": "verification_required",
+                "reason": "Google displayed a sign-in security interstitial",
+                "totpCode": totp_code,
+                "debugScreenshot": screenshot_b64(),
+            }
 
         # "challenge/pwd" is the normal password page — do NOT flag it as verification
         # "challenge/dp"  is the device-protection / 2FA selection page — handle separately
@@ -3469,67 +3452,6 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         time.sleep(0.25)
     rand_sleep(300, 600)  # extra settle after URL change
 
-    url, text = page_state()
-    log(f"{email} — After password submit: {url[:70]}")
-
-    # ── Quick wrong-password check (before anything else) ─────────────────────
-    if any(x in text for x in [
-        "wrong password", "didn't recognize", "that password is incorrect",
-        "incorrect password", "password you entered"
-    ]) or any(x in url for x in ["WrongPassword", "wrongpassword"]):
-        return {"status": "wrong_password", "reason": "Wrong password", "totpCode": totp_code}
-
-    # ── "This might not be safe" right after password submit ─────────────────
-    # Google shows this when it detects unusual connection (proxy extension, new IP).
-    # Has "Continue to sign in" button — click it and continue the login flow.
-    _post_pw_text = text.lower()
-    if (
-        "might not be safe" in _post_pw_text
-        or ("noticed something unusual" in _post_pw_text and (
-            "continue to sign in" in _post_pw_text or "check the web address" in _post_pw_text
-        ))
-    ):
-        log(f"{email} — 'This might not be safe' after password submit, clicking Continue")
-        try:
-            _pp_clicked = driver.execute_script("""
-                var btns = Array.from(document.querySelectorAll(
-                    'button, a[role="button"], [role="button"]'));
-                var found = btns.find(function(b) {
-                    var t = (b.innerText || b.textContent || '').toLowerCase().trim();
-                    return t.indexOf('continue to sign in') !== -1;
-                });
-                if (found) { found.click(); return true; }
-                if (btns.length >= 1) { btns[0].click(); return 'fallback'; }
-                return false;
-            """)
-            log(f"{email} — Continue click result: {_pp_clicked}")
-            if _pp_clicked:
-                rand_sleep(1000, 1800)
-                url, text = page_state()
-                log(f"{email} — After Continue: {url[:70]}")
-        except Exception as _ppe:
-            log(f"Post-password Continue click error: {_ppe}")
-
-    # If Google returned us BACK to the password page WITHOUT an error message
-    # → this is automation detection, NOT a wrong password.
-    # Google silently reloads challenge/pwd when it suspects a bot.
-    # Classify as verification_required so auto-retry fires with fresh profile.
-    if "challenge/pwd" in url or "ServicePasswordChallenge" in url:
-        shot = screenshot_b64()
-        return {
-            "status": "verification_required",
-            "reason": (
-                "Google silently bounced back to password page (automation detected). "
-                "Profile wiped — auto-retrying with fresh fingerprint."
-            ),
-            "totpCode": totp_code,
-            "debugScreenshot": shot,
-        }
-
-    # ── Step 4: Post-password page-detection loop ─────────────────────────────
-    # Always detect the current page before acting — never follow a fixed sequence.
-    debug_step("TOTP")
-
     # Broad TOTP input selectors — covers all known Google Authenticator input variants.
     TOTP_SELECTORS = [
         'input[name="totpPin"]', 'input[name="Pin"]', 'input[id="totpPin"]',
@@ -3936,7 +3858,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             log(f"{email} — TOTP generation failed ({attempt_label})")
             return False
         secs_left = 30 - (int(time.time()) % 30)
-        if secs_left <= 4:
+        if fresh == totp_code or secs_left <= 4:
             log(f"{email} — TOTP window ending in {secs_left}s — waiting for next window ({attempt_label})")
             time.sleep(secs_left + 1)
             fresh = generate_totp(totp_secret)
@@ -3997,6 +3919,129 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             log(f"{email} — TOTP entry error ({attempt_label}): {_te}")
             return False
 
+    # ── Step 4: the only post-password login flow ─────────────────────────────
+    # The flow deliberately follows Google's URL states in one direction:
+    # /challenge/dp -> /challenge/selection -> /challenge/totp -> final result.
+    # Each navigation action is guarded so it can occur at most once.
+    debug_step("TOTP")
+    _login_deadline = time.time() + 180
+    _tried_another_way = False
+    _clicked_authenticator = False
+    _totp_attempt = 0
+
+    def _finalize_post_totp(reason: str) -> dict:
+        """Take the required final snapshot and classify without further navigation."""
+        time.sleep(2)
+        _final_url, _final_text = page_state()
+        _final_shot = screenshot_b64()
+        log(f"{email} — Final post-password page ({reason}): {_final_url[:120]}")
+        _final_result = classify(_final_url, _final_text)
+        if _final_result:
+            # Preserve the screenshot taken exactly at the terminal state.
+            _final_result["debugScreenshot"] = _final_shot or _final_result.get("debugScreenshot")
+            return _final_result
+        return {
+            "status": "unknown",
+            "reason": f"Google final authentication outcome: {reason} ({_final_url[:120]})",
+            "totpCode": totp_code,
+            "debugScreenshot": _final_shot,
+        }
+
+    while time.time() < _login_deadline:
+        url, text = page_state()
+        log(f"{email} — Post-password state: {url[:120]}")
+
+        # 1. Device prompt: click "Try another way" once, then only wait for a URL change.
+        if "/challenge/dp" in url:
+            if _tried_another_way:
+                return _finalize_post_totp("device prompt remained after one Try another way click")
+            _tried_another_way = True
+            _before_dp_url = url
+            debug_step("Try another way")
+            if not _click_try_another_way():
+                return _finalize_post_totp("'Try another way' was unavailable")
+            _dp_deadline = min(time.time() + 20, _login_deadline)
+            while time.time() < _dp_deadline:
+                url, text = page_state()
+                if url != _before_dp_url:
+                    break
+                time.sleep(0.25)
+            if url == _before_dp_url:
+                return _finalize_post_totp("device prompt URL did not change")
+            continue
+
+        # 2. Method selection: choose Authenticator once and wait specifically for TOTP.
+        if "/challenge/selection" in url:
+            if _clicked_authenticator:
+                return _finalize_post_totp("challenge selection reappeared after one Authenticator click")
+            if not totp_secret:
+                return {
+                    "status": "2fa_required",
+                    "reason": "2FA required — add TOTP secret as 3rd field: email:password:totp_secret",
+                    "totpCode": None,
+                    "debugScreenshot": screenshot_b64(),
+                }
+            _clicked_authenticator = True
+            debug_step("Authenticator")
+            if not _click_authenticator_option():
+                return _finalize_post_totp("Google Authenticator option was unavailable")
+            _totp_url_deadline = min(time.time() + 20, _login_deadline)
+            _selection_url = url
+            _left_selection = False
+            while time.time() < _totp_url_deadline:
+                url, text = page_state()
+                if "/challenge/totp" in url:
+                    break
+                if url != _selection_url:
+                    _left_selection = True
+                # The selection page must never be revisited or clicked again.
+                if _left_selection and ("/challenge/selection" in url or "/challenge/dp" in url):
+                    return _finalize_post_totp("Authenticator did not advance to TOTP")
+                time.sleep(0.25)
+            if "/challenge/totp" not in url:
+                return _finalize_post_totp("Authenticator did not reach TOTP")
+            continue
+
+        # 3/4. Submit new codes only while the active URL remains /challenge/totp.
+        if "/challenge/totp" in url:
+            if not totp_secret:
+                return {
+                    "status": "2fa_required",
+                    "reason": "2FA required — provide TOTP secret",
+                    "totpCode": None,
+                    "debugScreenshot": screenshot_b64(),
+                }
+            _totp_attempt += 1
+            debug_step("TOTP")
+            if not _enter_fresh_totp(f"attempt {_totp_attempt}"):
+                return _finalize_post_totp("TOTP submission could not be completed")
+            _submitted_totp_url = driver.current_url
+            _totp_result_deadline = min(time.time() + 35, _login_deadline)
+            while time.time() < _totp_result_deadline:
+                url, text = page_state()
+                # 5. The first non-TOTP URL ends the flow immediately.
+                if "/challenge/totp" not in url:
+                    return _finalize_post_totp("left TOTP challenge")
+                # A redirected/reappeared TOTP page is the only path to a new code.
+                if url != _submitted_totp_url:
+                    break
+                if any(_phrase in text for _phrase in (
+                    "wrong code", "that code didn't work", "code is incorrect",
+                    "enter the code again", "code expired", "try again",
+                    "didn't recognize that code",
+                )):
+                    break
+                time.sleep(0.3)
+            # Still on TOTP: generate a new code and submit again.
+            continue
+
+        # No supported challenge URL is active; classify this as the final page.
+        return _finalize_post_totp("post-password page did not require TOTP")
+
+    return _finalize_post_totp("post-password flow timed out")
+
+    # Legacy branching below is intentionally unreachable: the linear state
+    # machine above is the sole post-password authentication flow.
     # ── Classify the page immediately after password submit ───────────────────
     url, text = page_state()
     log(f"{email} — Step 4 start: url={url[:70]}")
