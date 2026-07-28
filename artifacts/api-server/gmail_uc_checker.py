@@ -1109,15 +1109,19 @@ _COUNTRY_LANG: dict[str, str] = {
     "IL": "he-IL",
 }
 
-_RANDOM_TIMEZONES = [
-    "America/New_York", "America/Chicago", "America/Los_Angeles",
-    "America/Denver", "America/Toronto", "America/Vancouver",
-    "Europe/London", "Europe/Paris", "Europe/Berlin", "Europe/Madrid",
-    "Europe/Rome", "Europe/Amsterdam", "Europe/Warsaw",
-    "Asia/Calcutta", "Asia/Tokyo", "Asia/Seoul", "Asia/Singapore",
-    "Asia/Dubai", "Asia/Bangkok", "Asia/Jakarta", "Asia/Hong_Kong",
-    "Australia/Sydney", "Australia/Melbourne",
-]
+# Browser-visible location is intentionally fixed for every account. Exit-IP
+# metadata is still recorded separately for diagnostics, but it must not
+# overwrite Chrome's locale, language, timezone, or navigator geolocation.
+_FIXED_BROWSER_GEO = {
+    "timezone": "America/New_York",
+    "language": "en-US",
+    "countryCode": "US",
+    "lat": 40.7128,
+    "lon": -74.0060,
+    "city": "New York",
+    "region": "New York",
+    "country": "United States",
+}
 
 
 def geo_lookup_proxy(proxy_url: str, _label: str = "", _retries: int = 3) -> dict | None:
@@ -1157,8 +1161,9 @@ def geo_lookup_proxy(proxy_url: str, _label: str = "", _retries: int = 3) -> dic
         log(f"{tag} Got IP {ip} — {city}, {cc} / {isp or org or 'unknown ISP'}")
         debug_ip("Proxy Exit IP", ip)
         return {
-            "timezone": tz or random.choice(_RANDOM_TIMEZONES),
-            "language": lg, "countryCode": cc,
+            "timezone": _FIXED_BROWSER_GEO["timezone"],
+            "language": _FIXED_BROWSER_GEO["language"],
+            "countryCode": _FIXED_BROWSER_GEO["countryCode"],
             "lat": float(lat or 39.8283), "lon": float(lon or -98.5795),
             "ip": ip, "city": city, "district": district, "zip": zip_,
             "region": region, "country": country,
@@ -1263,9 +1268,9 @@ def geo_lookup_ip(ip: str) -> dict | None:
             raise ValueError(data.get("message", "IP geo service did not return success"))
         country_code = data.get("countryCode", "US")
         return {
-            "timezone": data.get("timezone") or random.choice(_RANDOM_TIMEZONES),
-            "language": _COUNTRY_LANG.get(country_code, "en-US"),
-            "countryCode": country_code,
+            "timezone": _FIXED_BROWSER_GEO["timezone"],
+            "language": _FIXED_BROWSER_GEO["language"],
+            "countryCode": _FIXED_BROWSER_GEO["countryCode"],
             "lat": float(data.get("lat") or 39.8283),
             "lon": float(data.get("lon") or -98.5795),
             "ip": data.get("query") or ip,
@@ -1298,12 +1303,13 @@ def geo_lookup_ip(ip: str) -> dict | None:
 
 
 def apply_geo_to_fingerprint(fp: dict, geo: dict | None, profile_dir: str | None = None):
-    """Apply direct IP geolocation after Chrome has established the exit lock."""
+    """Store verified exit-IP metadata without changing the fixed browser locale."""
     if not geo:
         return
     for key, value in geo.items():
-        if value is not None:
+        if value is not None and key not in _FIXED_BROWSER_GEO:
             fp[key] = value
+    fp.update(_FIXED_BROWSER_GEO)
     fp["geoLocked"] = True
     if profile_dir:
         try:
@@ -1344,81 +1350,20 @@ def get_or_create_fingerprint(profile_dir: str, proxy: str | None = None) -> dic
             with open(fp_path, "r") as f:
                 existing = json.load(f)
             if all(k in existing for k in ("model", "screenW", "canvasSeed")):
-                # Detect proxy country mismatch — user switched from e.g. India proxy
-                # to US proxy but cached fingerprint still has Indian timezone.
-                _hint   = _proxy_country_hint(proxy) if proxy else ""
-                _cached = existing.get("countryCode", "")
-                _country_mismatch = bool(_hint and _cached and _hint != _cached)
-                if _country_mismatch:
-                    log(f"[fingerprint] Proxy country hint ({_hint}) ≠ cached countryCode ({_cached}) — forcing geo re-lock")
-
-                # If proxy is provided and geo hasn't been locked yet — OR geo was locked
-                # but ip field is missing (old fingerprint from before Session 29) —
-                # OR proxy country changed → re-lock now
-                _needs_geo = proxy and (
-                    not existing.get("geoLocked")
-                    or (existing.get("geoLocked") and not existing.get("ip"))
-                    or _country_mismatch
-                )
-                if _needs_geo:
-                    geo = geo_lookup_proxy(proxy, _label="fingerprint-update")
-                    if geo:
-                        existing["timezone"]    = geo["timezone"]
-                        existing["language"]    = geo["language"]
-                        existing["countryCode"] = geo["countryCode"]
-                        existing["geoLocked"]   = True
-                        for _k in ("ip","city","district","zip","region","country","continent","continentCode","isp","org","as","asname","reverse","currency","offset","mobile","proxy","hosting"):
-                            if geo.get(_k) is not None:
-                                existing[_k] = geo[_k]
-                        try:
-                            with open(fp_path, "w") as f:
-                                json.dump(existing, f, indent=2)
-                        except Exception:
-                            pass
+                existing.update(_FIXED_BROWSER_GEO)
+                try:
+                    with open(fp_path, "w") as f:
+                        json.dump(existing, f, indent=2)
+                except Exception:
+                    pass
                 return existing
         except Exception:
             pass
     fp = random.choice(PHONE_PROFILES).copy()
     fp["canvasSeed"]  = random.randint(1, 254)        # unique canvas XOR per account
     fp["audioNoise"]  = round(random.uniform(0.00001, 0.00009), 7)  # unique audio shift
-    # Timezone + language — from proxy exit IP if available, else random
-    if proxy:
-        geo = geo_lookup_proxy(proxy)
-    else:
-        geo = None
-    if geo:
-        fp["timezone"]    = geo["timezone"]
-        fp["language"]    = geo["language"]
-        fp["countryCode"] = geo["countryCode"]
-        fp["lat"]         = geo.get("lat", 39.8283)
-        fp["lon"]         = geo.get("lon", -98.5795)
-        fp["geoLocked"]   = True
-        for _k in ("ip","city","district","zip","region","country","continent","continentCode","isp","org","as","asname","reverse","currency","offset","mobile","proxy","hosting"):
-            if geo.get(_k) is not None:
-                fp[_k] = geo[_k]
-    else:
-        fp["geoLocked"] = False
-        fp["lat"]       = 37.7749   # San Francisco fallback
-        fp["lon"]       = -122.4194
-        # Session 46: If proxy has a US country hint, restrict fallback to US timezones
-        # so geo-lock failures don't produce obviously wrong non-American timestamps.
-        _hint_cc = _proxy_country_hint(proxy) if proxy else ""
-        if _hint_cc == "US":
-            fp["timezone"] = random.choice([
-                "America/New_York", "America/Chicago", "America/Los_Angeles",
-                "America/Denver", "America/Phoenix", "America/Anchorage",
-                "America/Toronto", "America/Vancouver",
-            ])
-            fp["language"] = random.choice(["en-US", "en-US", "en-US", "en-CA"])
-        else:
-            fp["timezone"] = random.choice(_RANDOM_TIMEZONES)
-            fp["language"] = random.choice([
-                "en-US", "en-US", "en-US", "en-US",  # weighted — most users are en-US
-                "en-GB", "en-CA", "en-AU", "en-IN",
-            ])
-    # Timezone + language come from geo_lookup_proxy (if proxy provided) or random fallback above.
-    # Do NOT override here — let the proxy exit IP determine the locale so Chrome fingerprint
-    # matches the IP location (US proxy → America/New_York + en-US, etc.).
+    fp.update(_FIXED_BROWSER_GEO)
+    fp["geoLocked"] = True
     # ── App-cloner style: every account has its own unique device identity ────
     # Battery — real phones vary; always discharging (mobile check, plugged-in is rare)
     fp["batteryLevel"]    = round(random.uniform(0.15, 0.94), 2)
@@ -2469,7 +2414,7 @@ def check_gmail(
     options.add_argument("--disable-setuid-sandbox")
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument(f"--window-size={fp['screenW']},{fp['screenH']}")
-    options.add_argument(f"--lang={fp['language']},en;q=0.9")
+    options.add_argument("--lang=en-US,en;q=0.9")
     options.add_argument("--disable-save-password-bubble")
     options.add_argument("--password-store=basic")
     options.add_argument("--no-first-run")
@@ -2596,7 +2541,7 @@ def check_gmail(
         driver.execute_cdp_cmd("Network.enable", {})
         driver.execute_cdp_cmd("Network.setUserAgentOverride", {
             "userAgent": MOBILE_UA,
-            "acceptLanguage": f"{fp['language']},en;q=0.9",
+            "acceptLanguage": "en-US,en;q=0.9",
             "platform": fp["platform"],
             "userAgentMetadata": {
                 "brands": [
@@ -2624,10 +2569,19 @@ def check_gmail(
     # This must be called BEFORE any page navigation so every request/Date reflects the proxy's locale.
     try:
         driver.execute_cdp_cmd("Emulation.setTimezoneOverride",
-                               {"timezoneId": fp.get("timezone", "America/New_York")})
+                               {"timezoneId": _FIXED_BROWSER_GEO["timezone"]})
         driver.execute_cdp_cmd("Emulation.setLocaleOverride",
-                               {"locale": fp.get("language", "en-US")})
-        log(f"CDP timezone/locale set → {fp.get('timezone', 'America/New_York')} / {fp.get('language', 'en-US')}")
+                               {"locale": _FIXED_BROWSER_GEO["language"]})
+        driver.execute_cdp_cmd("Emulation.setGeolocationOverride", {
+            "latitude": _FIXED_BROWSER_GEO["lat"],
+            "longitude": _FIXED_BROWSER_GEO["lon"],
+            "accuracy": 20,
+        })
+        log(
+            "CDP browser locale pinned → "
+            f"{_FIXED_BROWSER_GEO['timezone']} / {_FIXED_BROWSER_GEO['language']} / "
+            f"{_FIXED_BROWSER_GEO['city']}, {_FIXED_BROWSER_GEO['country']}"
+        )
     except Exception as e:
         log(f"CDP timezone/locale warning (non-fatal): {e}")
 
@@ -2657,26 +2611,15 @@ def check_gmail(
                 )
 
             # Geo is a direct lookup of the already verified IP, not another
-            # request through the proxy. The account proxy stays exclusive to
-            # Chrome from this point through final verification and logout.
+            # request through the proxy. It is retained for IP diagnostics only;
+            # browser-visible New York locale values remain pinned.
             _initial_geo = geo_lookup_ip(exit_ip)
             apply_geo_to_fingerprint(fp, _initial_geo, profile_dir)
             if _initial_geo:
-                try:
-                    driver.execute_cdp_cmd(
-                        "Emulation.setTimezoneOverride",
-                        {"timezoneId": fp["timezone"]},
-                    )
-                    driver.execute_cdp_cmd(
-                        "Emulation.setLocaleOverride",
-                        {"locale": fp["language"]},
-                    )
-                    log(
-                        "Verified-exit geo applied to Chrome → "
-                        f"{fp['timezone']} / {fp['language']}"
-                    )
-                except Exception as _geo_cdp_error:
-                    log(f"Verified-exit geo CDP update warning: {_geo_cdp_error}")
+                log(
+                    "Verified exit-IP metadata recorded; browser locale remains pinned → "
+                    f"{_FIXED_BROWSER_GEO['timezone']} / {_FIXED_BROWSER_GEO['language']}"
+                )
         except Exception as e:
             log(f"Chrome proxy verification failed: {e}")
             try:
