@@ -203,7 +203,7 @@ def start_proxy_continuity(session_id: str | None, sticky_mode: str | None):
 
 
 def observe_proxy_exit_ip(stage: str, ip: str | None) -> bool:
-    """Record one Chrome-observed exit IP and reject any in-account change."""
+    """Record one Chrome-observed exit IP; a change is diagnostic only."""
     global _proxy_continuity
     if not ip:
         return False
@@ -236,7 +236,7 @@ def observe_proxy_exit_ip(stage: str, ip: str | None) -> bool:
         debug_event(
             "proxy",
             _proxy_continuity["ipChangeReason"],
-            "error",
+            "warn",
             event="exit_ip_changed",
             sessionId=_proxy_session_id,
             ip=ip,
@@ -262,7 +262,7 @@ def proxy_continuity_result() -> dict:
         f"Final Exit IP={final or 'unavailable'} | "
         f"IP changed={'YES' if changed else 'NO'}"
         + (f" | reason={reason}" if reason else ""),
-        "error" if changed else "info",
+        "warn" if changed else "info",
         event="proxy_continuity_report",
         sessionId=_proxy_session_id,
         ip=final or chrome or initial,
@@ -2556,7 +2556,8 @@ def check_gmail(
 
     # Verify Chrome's own network path before entering the Gmail flow. This is
     # the FIRST permitted proxy request for the account and therefore locks the
-    # authoritative Initial Exit IP. Do not continue if Chrome cannot obtain it.
+    # authoritative Initial Exit IP. Fail only if Chrome cannot obtain an IP,
+    # which would indicate a proxy bypass or an unusable proxy.
     if proxy:
         try:
             debug_step("Proxy Verify")
@@ -2569,8 +2570,13 @@ def check_gmail(
             log("Chrome proxy exit IP verified")
             preflight_ip = exit_ip
             if observe_proxy_exit_ip("chrome", exit_ip):
-                raise ValueError(
-                    f"Sticky session broke before login: {proxy_continuity_result().get('ipChangeReason')}"
+                debug_event(
+                    "proxy",
+                    "IP continuity warning — continuing because Chrome is proxied and login remains authoritative",
+                    "warn",
+                    event="exit_ip_change_warning",
+                    sessionId=_proxy_session_id,
+                    ip=exit_ip,
                 )
 
             # Geo is a direct lookup of the already verified IP, not another
@@ -2621,7 +2627,7 @@ def check_gmail(
         debug_step("Google")
         _login_result = _do_login(driver, email, password, totp_code, totp_secret, fresh_profile)
 
-        # ── Final Chrome exit assertion, before browser cleanup/logout ─────────
+        # ── Final Chrome exit audit, before browser cleanup/logout ─────────────
         # This is deliberately in Chrome rather than requests: no second
         # process may open an upstream proxy connection for the active account.
         if proxy:
@@ -2633,7 +2639,14 @@ def check_gmail(
             if not _final_exit_ip:
                 raise ValueError("Final Chrome IP service returned no IP address")
             if observe_proxy_exit_ip("final", _final_exit_ip):
-                raise ValueError(proxy_continuity_result().get("ipChangeReason"))
+                debug_event(
+                    "proxy",
+                    "IP continuity warning — final exit differs but mailbox result is preserved",
+                    "warn",
+                    event="exit_ip_change_warning",
+                    sessionId=_proxy_session_id,
+                    ip=_final_exit_ip,
+                )
             exit_ip = _final_exit_ip
 
     except Exception as e:
