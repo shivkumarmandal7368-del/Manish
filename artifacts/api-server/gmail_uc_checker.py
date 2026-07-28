@@ -2823,7 +2823,13 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         except Exception:
             return ""
 
-    def classify(url: str, text: str) -> dict | None:
+    def classify(
+        url: str,
+        text: str,
+        final_screenshot: str | None = None,
+        allow_logout: bool = True,
+        final_only: bool = False,
+    ) -> dict | None:
         host = get_hostname(url)
         # Must literally BE at mail.google.com — not just have it in a ?continue= param
         at_mailbox = host == "mail.google.com" or host.endswith(".mail.google.com")
@@ -2848,12 +2854,12 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         # requires visible inbox or compose evidence from the rendered mailbox.
         if at_mailbox and (has_compose or has_inbox_text):
             rand_sleep(500, 800)
-            shot = screenshot_b64()
+            shot = final_screenshot or screenshot_b64()
             # ── Logout only on fresh_profile=True (profile gets wiped anyway) ──────
             # When fresh_profile=False we keep the session alive so Google sees a
             # returning known device on the next check — immediate login+logout on a
             # "new" device every run is what triggers account flags after 2-3 days.
-            if fresh_profile:
+            if fresh_profile and allow_logout:
                 try:
                     log("Mailbox opened — logging out (fresh profile mode)")
                     driver.get("https://accounts.google.com/Logout?continue=https://mail.google.com")
@@ -2861,6 +2867,8 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                     log("Logout complete")
                 except Exception as _le:
                     log(f"Logout warning (non-fatal): {_le}")
+            elif not allow_logout:
+                log("Mailbox opened — final post-password classification complete")
             else:
                 log("Mailbox opened — keeping session (same-device mode, no logout)")
             return {
@@ -2906,77 +2914,6 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 "totpCode": totp_code,
                 "debugScreenshot": screenshot_b64(),
             }
-        if False and (
-            "v3/signin" in url
-            and "v3/signin/identifier" not in url
-            and "challenge" not in url
-            and any(x in _low for x in [
-                "google authenticator",
-                "verification code from",
-                "authenticator app",
-                "verify that it's you",
-            ])
-        ):
-            log(f"{email} — v3/signin Google Authenticator page in classify() — attempting TOTP entry")
-            _totp_selectors_fb = [
-                'input[name="totpPin"]', 'input[name="Pin"]', 'input[id="totpPin"]',
-                'input[autocomplete="one-time-code"]', 'input[type="tel"]',
-                'input[aria-label*="code"]', 'input[aria-label*="Code"]',
-                'input[placeholder*="code"]', 'input[placeholder*="Code"]',
-                'input[type="number"]',
-            ]
-            if totp_secret:
-                _fb_field = wait_for_any(_totp_selectors_fb, timeout=8)
-                if _fb_field:
-                    # Regenerate TOTP — original code may be 60 s+ old
-                    _fb_code = generate_totp(totp_secret)
-                    if _fb_code:
-                        _secs_left = 30 - (int(time.time()) % 30)
-                        if _secs_left <= 4:
-                            log(f"{email} — TOTP window ending in {_secs_left}s, waiting for next window…")
-                            time.sleep(_secs_left + 1)
-                            _fb_code = generate_totp(totp_secret)
-                        log(f"{email} — Entering TOTP on second challenge page: {_fb_code}")
-                        try:
-                            touch_click(driver, _fb_field)
-                            rand_sleep(60, 120)
-                            _fb_field.clear()
-                            rand_sleep(40, 80)
-                            clipboard_type(driver, _fb_field, _fb_code)
-                            rand_sleep(100, 200)
-                            _fb_field.send_keys(Keys.ENTER)
-                            rand_sleep(700, 1200)
-                            # Wait up to 25 s for Gmail to load
-                            _fb_deadline = time.time() + 25
-                            while time.time() < _fb_deadline:
-                                _fb_url = driver.current_url
-                                if "mail.google.com" in _fb_url:
-                                    break
-                                time.sleep(0.5)
-                            _fb_url, _fb_text = page_state()
-                            log(f"{email} — After second TOTP submit: {_fb_url[:70]}")
-                            _fallback_result = classify(_fb_url, _fb_text)
-                            if _fallback_result:
-                                return _fallback_result
-                            shot = screenshot_b64()
-                            return {
-                                "status": "unknown",
-                                "reason": f"Google final outcome after TOTP: {_fb_url[:120]}",
-                                "totpCode": _fb_code,
-                                "debugScreenshot": shot,
-                            }
-                        except Exception as _fbe:
-                            log(f"{email} — Second TOTP entry error: {_fbe}")
-            # A TOTP page without a successful mailbox load is never Open.
-            log(f"{email} — v3/signin Authenticator page could not complete mailbox verification")
-            shot = screenshot_b64()
-            return {
-                "status": "2fa_required" if not totp_secret else "unknown",
-                "reason": "Google is requesting a TOTP code; Gmail mailbox was not verified",
-                "totpCode": totp_code,
-                "debugScreenshot": shot,
-            }
-
         # ── "This browser or app may not be secure" ──────────────────────────
         # Google blocks when it detects automation signals (UA-CH mismatch, etc.)
         # Clear the persistent profile so next attempt gets a fresh device identity.
@@ -3042,6 +2979,9 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 "totpCode": totp_code,
                 "debugScreenshot": screenshot_b64(),
             }
+
+        if final_only:
+            return None
 
         # "challenge/pwd" is the normal password page — do NOT flag it as verification
         # "challenge/dp"  is the device-protection / 2FA selection page — handle separately
@@ -3635,113 +3575,6 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             log(f"{email} — Challenge method availability inspection failed: {_method_inspect_error}")
         return empty
 
-    # ── Page-type classifier ──────────────────────────────────────────────────
-    def _classify_challenge_page(u: str, t: str) -> str:
-        """
-        Classify a post-password page into a stable type string used for
-        decision-making.  Returns one of:
-          'gmail'              — Gmail inbox reached
-          'wrong_password'     — Bad credentials signal
-          'password_bounce'    — Silently returned to pwd page (bot detection)
-          'device_prompt'      — "Check your phone" / "Tap Yes" device approval
-          'challenge_selection'— 2FA method picker (choose Authenticator / SMS …)
-          'totp_input'         — TOTP code entry field visible / on TOTP URL
-          'other'              — Anything else (fall through to classify())
-        """
-        _host = get_hostname(u)
-
-        # Gmail inbox
-        if _host == "mail.google.com" or _host.endswith(".mail.google.com"):
-            return "gmail"
-
-        # Wrong-password signals
-        if (any(x in t for x in [
-                "wrong password", "didn't recognize", "that password is incorrect",
-                "incorrect password", "password you entered"])
-                or any(x in u for x in ["WrongPassword", "wrongpassword"])):
-            return "wrong_password"
-
-        # Silently bounced back to password page (automation detected)
-        if "challenge/pwd" in u or "ServicePasswordChallenge" in u:
-            return "password_bounce"
-
-        # A visible code field is definitive and must win over every challenge
-        # selection rule. Do not inspect available methods on a TOTP input page.
-        if _has_visible_totp_input():
-            return classify_challenge_surface(
-                t, {}, has_visible_totp_input=True
-            )
-
-        # Standard code-entry URLs are also TOTP pages while their form is
-        # still rendering. This prevents Authenticator page copy from sending
-        # /challenge/totp through the method-selection branch.
-        if "challenge/totp" in u or "challenge/ipp" in u:
-            return "totp_input"
-
-        # Google can render a device prompt and a method picker with the same
-        # broad title and URL. Use per-method availability to preserve active
-        # device prompts while skipping a device method marked unavailable.
-        _method_state = _inspect_challenge_methods()
-        _surface = classify_challenge_surface(t, _method_state)
-        if _surface:
-            return _surface
-
-        # "verify it's you" in a device-notification context (no TOTP or code mention)
-        if ("verify it's you" in t
-                and any(x in t for x in ["phone", "notification", "tap yes", "approve"])
-                and "authenticator" not in t
-                and "verification code" not in t):
-            return "device_prompt"
-
-        # TOTP input — v3/signin/TL=... non-challenge variant
-        if ("v3/signin" in u
-                and "v3/signin/identifier" not in u
-                and "challenge" not in u):
-            if any(x in t for x in [
-                    "google authenticator", "verification code from",
-                    "authenticator app", "verify that it's you",
-                    "open your authenticator"]):
-                return "totp_input"
-
-        # Challenge / method-selection URL fallback.  Do not use the generic
-        # "2-step verification" title by itself — it is not a challenge option.
-        if ("challenge/dp" in u
-                or "challenge/selection" in u):
-            return "challenge_selection"
-
-        return "other"
-
-    # ── Helpers ───────────────────────────────────────────────────────────────
-
-    def _poll_for_page_type(target_types: list, timeout: int = 15) -> tuple:
-        """
-        Poll until _classify_challenge_page() returns a type in target_types.
-        Returns (page_type, url, body_text).
-        Uses page-detection instead of a fixed sleep.
-        """
-        _deadline = time.time() + timeout
-        while time.time() < _deadline:
-            _u = driver.current_url
-            _t = ""
-            try:
-                _t = driver.find_element(By.TAG_NAME, "body").text.lower()
-            except Exception:
-                pass
-            _pg = _classify_challenge_page(_u, _t)
-            if _pg in target_types:
-                debug_url(_u)
-                return _pg, _u, _t
-            time.sleep(0.2)
-        # Timeout — return whatever we have now
-        _u = driver.current_url
-        _t = ""
-        try:
-            _t = driver.find_element(By.TAG_NAME, "body").text.lower()
-        except Exception:
-            pass
-        debug_url(_u)
-        return _classify_challenge_page(_u, _t), _u, _t
-
     def _click_try_another_way() -> bool:
         """Click 'Try another way'. Returns True if a button was found and clicked."""
         try:
@@ -3824,24 +3657,6 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             log(f"{email} — Authenticator option click error: {_e}")
             return False
 
-    def _wait_for_challenge_transition(previous_url: str, timeout: int = 18) -> tuple:
-        """
-        Wait for Google to move away from a device prompt or method picker.
-        A still-visible selection page is not a transition: this prevents repeat
-        Authenticator clicks when Google has not actually changed the page.
-        """
-        _deadline = time.time() + timeout
-        while time.time() < _deadline:
-            _u, _t = page_state()
-            _pg = _classify_challenge_page(_u, _t)
-            if _pg in ("totp_input", "gmail", "wrong_password", "device_prompt"):
-                return _pg, _u, _t
-            if _pg == "challenge_selection" and _u != previous_url:
-                return _pg, _u, _t
-            time.sleep(0.2)
-        _u, _t = page_state()
-        return _classify_challenge_page(_u, _t), _u, _t
-
     def _enter_fresh_totp(attempt_label: str = "") -> bool:
         """
         Generate a completely fresh TOTP code (waiting for a clean window if the
@@ -3920,85 +3735,131 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             return False
 
     # ── Step 4: the only post-password login flow ─────────────────────────────
-    # The flow deliberately follows Google's URL states in one direction:
-    # /challenge/dp -> /challenge/selection -> /challenge/totp -> final result.
-    # Each navigation action is guarded so it can occur at most once.
+    # This is intentionally a URL-only, one-way state machine:
+    # /challenge/dp -> /challenge/selection -> /challenge/totp -> final page.
+    # Once the TOTP URL is left, no Google challenge action may run again.
     debug_step("TOTP")
     _login_deadline = time.time() + 180
     _tried_another_way = False
     _clicked_authenticator = False
     _totp_attempt = 0
 
-    def _finalize_post_totp(reason: str) -> dict:
-        """
-        Wait for the final Google page, navigate through simple interstitials
-        (signin/continue, uplevelingstep, gds.google.com) to reach Gmail, then
-        classify and return. No authentication actions are taken here — this is
-        purely post-auth navigation to the inbox.
-        """
-        # Poll up to 20 s for the URL to settle on mail.google.com or an
-        # interstitial we can dismiss with one direct navigation.
-        _settle_deadline = time.time() + 20
-        while time.time() < _settle_deadline:
-            _u = driver.current_url
-            _h = get_hostname(_u)
-            if "mail.google.com" in _h:
-                break
-            # Known post-auth interstitials → navigate straight to inbox
-            if any(x in _u for x in ("signin/continue", "uplevelingstep",
-                                      "gds.google.com", "/o/oauth2/auth")):
-                log(f"{email} — Post-auth interstitial ({_u[:70]}), navigating to inbox")
-                try:
-                    driver.get("https://mail.google.com/mail/u/0/#inbox")
-                except Exception:
-                    pass
-                rand_sleep(1500, 2500)
-                break
-            time.sleep(0.4)
+    def _wait_for_url_change(previous_url: str, timeout: int = 20) -> tuple[str, str]:
+        _deadline = min(time.time() + timeout, _login_deadline)
+        while time.time() < _deadline:
+            _url, _text = page_state()
+            if _url != previous_url:
+                return _url, _text
+            time.sleep(0.25)
+        return page_state()
 
-        # Final settle + screenshot exactly at the terminal state.
-        rand_sleep(800, 1200)
+    def _click_optional_page_action(labels: list[str]) -> bool:
+        try:
+            return bool(driver.execute_script("""
+                var labels = arguments[0];
+                var elements = Array.from(document.querySelectorAll(
+                    'button, a, [role="button"], [role="link"], input[type="submit"]'
+                ));
+                function labelFor(el) {
+                    return (el.innerText || el.value || el.textContent
+                        || el.getAttribute('aria-label') || '').trim().toLowerCase();
+                }
+                for (var label of labels) {
+                    var target = elements.find(function(el) {
+                        return labelFor(el) === label
+                            && !el.disabled
+                            && el.getAttribute('aria-disabled') !== 'true';
+                    });
+                    if (target) {
+                        target.click();
+                        return true;
+                    }
+                }
+                return false;
+            """, labels))
+        except Exception as _optional_click_error:
+            log(f"{email} — Optional Google page action failed: {_optional_click_error}")
+            return False
+
+    def _complete_post_password_flow(reason: str) -> dict:
+        """
+        Handle only the two documented optional Google pages, then capture and
+        classify the current page. This function never resumes authentication.
+        """
+        _optional_pages_seen: set[str] = set()
+        while True:
+            _optional_url, _optional_text = page_state()
+            _lower_optional_url = _optional_url.lower()
+            if (
+                "gds.google.com/web/recoveryoptions" in _lower_optional_url
+                and "recoveryoptions" not in _optional_pages_seen
+            ):
+                _optional_pages_seen.add("recoveryoptions")
+                if _click_optional_page_action(["skip", "not now", "continue", "next"]):
+                    _wait_for_url_change(_optional_url)
+                    continue
+                break
+            if (
+                "gds.google.com/web/homeaddress" in _lower_optional_url
+                and "homeaddress" not in _optional_pages_seen
+            ):
+                _optional_pages_seen.add("homeaddress")
+                if _click_optional_page_action(["skip", "cancel", "not now"]):
+                    _wait_for_url_change(_optional_url)
+                    continue
+                break
+            break
+
+        # The final state is observed exactly once. Do not inspect or act on
+        # challenge URLs after this point.
+        time.sleep(2)
         _final_url, _final_text = page_state()
-        _final_shot = screenshot_b64()
+        _final_screenshot = screenshot_b64()
         log(f"{email} — Final post-password page ({reason}): {_final_url[:120]}")
-        _final_result = classify(_final_url, _final_text)
+        _final_result = classify(
+            _final_url,
+            _final_text,
+            final_screenshot=_final_screenshot,
+            allow_logout=False,
+            final_only=True,
+        )
         if _final_result:
-            _final_result["debugScreenshot"] = _final_shot or _final_result.get("debugScreenshot")
+            _final_result["debugScreenshot"] = (
+                _final_screenshot or _final_result.get("debugScreenshot")
+            )
             return _final_result
         return {
             "status": "unknown",
             "reason": f"Google final authentication outcome: {reason} ({_final_url[:120]})",
             "totpCode": totp_code,
-            "debugScreenshot": _final_shot,
+            "debugScreenshot": _final_screenshot,
         }
 
     while time.time() < _login_deadline:
         url, text = page_state()
         log(f"{email} — Post-password state: {url[:120]}")
 
-        # 1. Device prompt: click "Try another way" once, then only wait for a URL change.
+        # Device prompt: one Try another way click, then wait only for a URL change.
         if "/challenge/dp" in url:
             if _tried_another_way:
-                return _finalize_post_totp("device prompt remained after one Try another way click")
+                return _complete_post_password_flow(
+                    "device prompt remained after one Try another way click"
+                )
             _tried_another_way = True
-            _before_dp_url = url
             debug_step("Try another way")
             if not _click_try_another_way():
-                return _finalize_post_totp("'Try another way' was unavailable")
-            _dp_deadline = min(time.time() + 20, _login_deadline)
-            while time.time() < _dp_deadline:
-                url, text = page_state()
-                if url != _before_dp_url:
-                    break
-                time.sleep(0.25)
-            if url == _before_dp_url:
-                return _finalize_post_totp("device prompt URL did not change")
+                return _complete_post_password_flow("'Try another way' was unavailable")
+            url, text = _wait_for_url_change(url)
+            if "/challenge/dp" in url:
+                return _complete_post_password_flow("device prompt URL did not change")
             continue
 
-        # 2. Method selection: choose Authenticator once and wait specifically for TOTP.
+        # Method selection: one Google Authenticator click, then wait only for TOTP.
         if "/challenge/selection" in url:
             if _clicked_authenticator:
-                return _finalize_post_totp("challenge selection reappeared after one Authenticator click")
+                return _complete_post_password_flow(
+                    "challenge selection reappeared after one Authenticator click"
+                )
             if not totp_secret:
                 return {
                     "status": "2fa_required",
@@ -4009,25 +3870,22 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             _clicked_authenticator = True
             debug_step("Authenticator")
             if not _click_authenticator_option():
-                return _finalize_post_totp("Google Authenticator option was unavailable")
-            _totp_url_deadline = min(time.time() + 20, _login_deadline)
-            _selection_url = url
-            _left_selection = False
-            while time.time() < _totp_url_deadline:
+                return _complete_post_password_flow(
+                    "Google Authenticator option was unavailable"
+                )
+            _totp_deadline = min(time.time() + 20, _login_deadline)
+            while time.time() < _totp_deadline:
                 url, text = page_state()
                 if "/challenge/totp" in url:
                     break
-                if url != _selection_url:
-                    _left_selection = True
-                # The selection page must never be revisited or clicked again.
-                if _left_selection and ("/challenge/selection" in url or "/challenge/dp" in url):
-                    return _finalize_post_totp("Authenticator did not advance to TOTP")
                 time.sleep(0.25)
             if "/challenge/totp" not in url:
-                return _finalize_post_totp("Authenticator did not reach TOTP")
+                return _complete_post_password_flow(
+                    "Google Authenticator did not reach TOTP"
+                )
             continue
 
-        # 3/4. Submit new codes only while the active URL remains /challenge/totp.
+        # Generate and submit a new code only while the URL remains /challenge/totp.
         if "/challenge/totp" in url:
             if not totp_secret:
                 return {
@@ -4037,630 +3895,22 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                     "debugScreenshot": screenshot_b64(),
                 }
             _totp_attempt += 1
-            debug_step("TOTP")
             if not _enter_fresh_totp(f"attempt {_totp_attempt}"):
-                return _finalize_post_totp("TOTP submission could not be completed")
-            _submitted_totp_url = driver.current_url
-            _totp_result_deadline = min(time.time() + 35, _login_deadline)
-            while time.time() < _totp_result_deadline:
+                return _complete_post_password_flow("TOTP submission could not be completed")
+            _totp_wait_deadline = min(time.time() + 35, _login_deadline)
+            while time.time() < _totp_wait_deadline:
                 url, text = page_state()
-                # 5. The first non-TOTP URL ends the flow immediately.
                 if "/challenge/totp" not in url:
-                    return _finalize_post_totp("left TOTP challenge")
-                # A redirected/reappeared TOTP page is the only path to a new code.
-                if url != _submitted_totp_url:
-                    break
-                if any(_phrase in text for _phrase in (
-                    "wrong code", "that code didn't work", "code is incorrect",
-                    "enter the code again", "code expired", "try again",
-                    "didn't recognize that code",
-                )):
-                    break
+                    return _complete_post_password_flow("left TOTP challenge")
                 time.sleep(0.3)
-            # Still on TOTP: generate a new code and submit again.
+            # Google is still displaying /challenge/totp, so the next iteration
+            # generates a new TOTP and submits it again.
             continue
 
-        # No supported challenge URL is active; classify this as the final page.
-        return _finalize_post_totp("post-password page did not require TOTP")
+        # Direct inboxes and every unsupported post-password URL finish here.
+        return _complete_post_password_flow("post-password page did not require TOTP")
 
-    return _finalize_post_totp("post-password flow timed out")
-
-    # Legacy branching below is intentionally unreachable: the linear state
-    # machine above is the sole post-password authentication flow.
-    # ── Classify the page immediately after password submit ───────────────────
-    url, text = page_state()
-    log(f"{email} — Step 4 start: url={url[:70]}")
-    _pg4 = _classify_challenge_page(url, text)
-    log(f"{email} — Post-password page type detected: {_pg4}")
-
-    # ── 4a: Gmail opened directly (no 2FA required) ───────────────────────────
-    if _pg4 == "gmail":
-        result = classify(url, text)
-        if result:
-            return result
-
-    # ── 4b: Wrong password ────────────────────────────────────────────────────
-    elif _pg4 == "wrong_password":
-        return {"status": "wrong_password", "reason": "Wrong password", "totpCode": totp_code}
-
-    # ── 4c: Silently bounced back to password page (automation detected) ───────
-    elif _pg4 == "password_bounce":
-        shot = screenshot_b64()
-        return {
-            "status": "verification_required",
-            "reason": (
-                "Google silently bounced back to password page (automation detected). "
-                "Profile wiped — auto-retrying with fresh fingerprint."
-            ),
-            "totpCode": totp_code,
-            "debugScreenshot": shot,
-        }
-
-    # ── 4d / 4e: Device prompt → selection → Authenticator state machine ─────
-    # A device prompt is never a method picker.  We can click Authenticator only
-    # after Google has actually rendered a challenge selection page.
-    _authenticator_clicked = False
-    for _challenge_transition in range(3):
-        if _pg4 == "device_prompt":
-            log(
-                f"{email} — Device approval page detected: '{text[:100].strip()}' — "
-                "clicking 'Try another way' immediately"
-            )
-            debug_step("DevicePrompt")
-            _taw_clicked = _click_try_another_way()
-            log(f"{email} — 'Try another way' clicked: {_taw_clicked}")
-            if not _taw_clicked:
-                shot = screenshot_b64()
-                return {
-                    "status": "verification_required",
-                    "reason": "Google device approval page detected, but 'Try another way' was unavailable",
-                    "totpCode": totp_code,
-                    "debugScreenshot": shot,
-                }
-            # Wait for Google to actually replace the device page.  Do not click
-            # Authenticator while the device prompt is still visible.
-            _pg4, url, text = _poll_for_page_type(
-                ["challenge_selection", "totp_input", "gmail", "wrong_password"],
-                timeout=15,
-            )
-            log(f"{email} — After 'Try another way': page={_pg4}, url={url[:70]}")
-            if _pg4 == "device_prompt":
-                shot = screenshot_b64()
-                return {
-                    "status": "verification_required",
-                    "reason": "Google device approval page remained after 'Try another way'",
-                    "totpCode": totp_code,
-                    "debugScreenshot": shot,
-                }
-            continue
-
-        if _pg4 != "challenge_selection":
-            break
-
-        if _authenticator_clicked:
-            # The picker stayed visible or reappeared after one deliberate
-            # selection. Never turn this into a repeated Authenticator loop.
-            # Re-inspect first: Google may have disabled the selected method
-            # while leaving another method available.
-            _remaining_methods = _inspect_challenge_methods()
-            log(
-                f"{email} — Challenge selection persisted after Authenticator click; "
-                f"authSelectable={_remaining_methods['authenticatorSelectable']}, "
-                f"anySelectable={_remaining_methods['anySelectableMethod']}"
-            )
-            shot = screenshot_b64()
-            if _remaining_methods["anySelectableMethod"] and not _remaining_methods["explicitBlock"]:
-                return {
-                    "status": "unknown",
-                    "reason": "Google kept the challenge selection page after choosing Google Authenticator; another verification method remains available",
-                    "totpCode": totp_code,
-                    "debugScreenshot": shot,
-                }
-            return {
-                "status": "verification_required",
-                "reason": "Google challenge selection remained after choosing Google Authenticator and no usable verification method remains",
-                "totpCode": totp_code,
-                "debugScreenshot": shot,
-            }
-
-        _available_methods = _inspect_challenge_methods()
-        if not _available_methods["authenticatorSelectable"]:
-            shot = screenshot_b64()
-            if _available_methods["anySelectableMethod"] and not _available_methods["explicitBlock"]:
-                return {
-                    "status": "2fa_required",
-                    "reason": "Google offers another verification method, but Google Authenticator is not currently selectable",
-                    "totpCode": totp_code,
-                    "debugScreenshot": shot,
-                }
-            return {
-                "status": "verification_required",
-                "reason": "Google challenge selection has no usable verification method available",
-                "totpCode": totp_code,
-                "debugScreenshot": shot,
-            }
-
-        if not totp_secret:
-            shot = screenshot_b64()
-            return {
-                "status": "2fa_required",
-                "reason": "2FA required — add TOTP secret as 3rd field: email:password:totp_secret",
-                "totpCode": None,
-                "debugScreenshot": shot,
-            }
-
-        log(f"{email} — Challenge selection page confirmed — clicking Google Authenticator once")
-        debug_step("2FA")
-        _selection_url = url
-        _authenticator_clicked_now = _click_authenticator_option()
-        if not _authenticator_clicked_now:
-            # The page changed between inspection and click. Re-enter the
-            # selection loop once so its availability outcome is classified
-            # accurately instead of assuming that device verification is needed.
-            log(f"{email} — Google Authenticator was no longer selectable at click time")
-            continue
-        _authenticator_clicked = True
-        _pg4, url, text = _wait_for_challenge_transition(_selection_url, timeout=18)
-        log(f"{email} — After Authenticator selection: page={_pg4}, url={url[:70]}")
-
-    if _pg4 == "device_prompt":
-        # Defensive guard: no Authenticator click is permitted while a device
-        # approval page remains the active page.
-        shot = screenshot_b64()
-        return {
-            "status": "verification_required",
-            "reason": "Google is still requesting device approval",
-            "totpCode": totp_code,
-            "debugScreenshot": shot,
-        }
-
-    # ── 4f: TOTP input page ───────────────────────────────────────────────────
-    # Immediately generate a fresh code and submit it.
-    # Loop: Google may occasionally ask for TOTP more than once — each loop
-    # iteration generates a completely fresh code (previous one was consumed).
-    totp_completed = False
-    if _pg4 == "totp_input":
-        if not totp_secret:
-            shot = screenshot_b64()
-            return {"status": "2fa_required", "reason": "2FA required — provide TOTP secret",
-                    "totpCode": None, "debugScreenshot": shot}
-
-        _wrong_totp_phrases = [
-            "wrong code", "that code didn't work", "code is incorrect",
-            "enter the code again", "code expired", "try again",
-            "didn't recognize that code",
-        ]
-        _MAX_TOTP_ATTEMPTS = 5  # safety guard against infinite loops
-        _pre_loop_url = driver.current_url
-
-        for _attempt_num in range(1, _MAX_TOTP_ATTEMPTS + 1):
-            _attempt_label = f"attempt {_attempt_num}"
-
-            if _attempt_num > 1:
-                # Ensure we're still on a TOTP page before trying again
-                url, text = page_state()
-                _pg_check = _classify_challenge_page(url, text)
-                log(f"{email} — TOTP loop check: page={_pg_check}, {_attempt_label}")
-                if _pg_check != "totp_input":
-                    log(f"{email} — No longer on TOTP page (page={_pg_check}), exiting TOTP loop")
-                    _pg4 = _pg_check
-                    break
-                # Previous TOTP code was consumed — wait for a completely fresh window
-                _secs_until_next = 30 - (int(time.time()) % 30)
-                if _secs_until_next > 1:
-                    log(f"{email} — Google requested another TOTP challenge ({_attempt_label}): "
-                        f"waiting {_secs_until_next}s for a fresh window (previous code consumed)")
-                    time.sleep(_secs_until_next + 0.5)
-                else:
-                    log(f"{email} — Google requested another TOTP challenge ({_attempt_label})")
-
-            _submitted = _enter_fresh_totp(_attempt_label)
-            if not _submitted:
-                log(f"{email} — TOTP submission failed ({_attempt_label}), stopping TOTP loop")
-                break
-
-            # ── Poll for page change after TOTP submission ─────────────────
-            # Use page-detection instead of a fixed sleep.
-            _pre_submit_url = driver.current_url
-            _submit_deadline = time.time() + 35
-            _post_pg = None
-
-            while time.time() < _submit_deadline:
-                _cu = driver.current_url
-                _ct = ""
-                try:
-                    _ct = driver.find_element(By.TAG_NAME, "body").text.lower()
-                except Exception:
-                    pass
-
-                # A wrong-code message is an explicit request for another TOTP
-                # on the current challenge.  Do not submit a second code inside
-                # this polling pass; hand off to the next outer-loop iteration,
-                # which verifies the TOTP page is still present and generates a
-                # fresh code in a new time window.
-                if any(x in _ct for x in _wrong_totp_phrases):
-                    log(f"{email} — Wrong TOTP detected ({_attempt_label}): {totp_code}")
-                    log(
-                        f"{email} — Google explicitly requested another TOTP "
-                        f"after a rejected code ({_attempt_label}); "
-                        "will verify the TOTP page and use a fresh window"
-                    )
-                    _post_pg = "totp_input"
-                    url, text = _cu, _ct
-                    break
-
-                _pg_now = _classify_challenge_page(_cu, _ct)
-
-                # The same TOTP form may remain visible while Google processes
-                # the submission.  Keep polling that *same* challenge only.
-                if _pg_now == "totp_input" and _cu == _pre_submit_url:
-                    time.sleep(0.3)
-                    continue
-
-                if _pg_now == "totp_input" and _cu != _pre_submit_url:
-                    # This is the sole condition that permits another code:
-                    # Google explicitly redirected to a new TOTP challenge.
-                    log(f"{email} — Google sent another TOTP challenge after {_attempt_label}")
-                    _post_pg = "totp_input"
-                    url, text = _cu, _ct
-                    break
-
-                # Any non-TOTP page is final.  Do not click through it, invoke
-                # fallback navigation, or generate another code.  The final
-                # classifier below reports Google's actual result.
-                log(
-                    f"{email} — Post-TOTP final Google page detected: "
-                    f"{_pg_now} ({_cu[:60]}) after {_attempt_label}; "
-                    "stopping TOTP loop"
-                )
-                _post_pg = _pg_now
-                url, text = _cu, _ct
-                break
-
-            if _post_pg != "totp_input":
-                # Reached a final page or timed out.  Only an explicit new
-                # TOTP challenge (above) reaches the next outer-loop iteration.
-                if _post_pg is not None:
-                    _pg4 = _post_pg
-                break  # done with TOTP loop
-
-        # ── Classify final page after TOTP loop ───────────────────────────────
-        url, text = page_state()
-        log(f"{email} — After TOTP loop final page: url={url[:70]}")
-        result = classify(url, text)
-        if result:
-            return result
-
-        # classify() intentionally returns None for unknown account pages.
-        # Whether the loop stopped on a final page or timed out while Google
-        # was processing the code, do not enter generic interstitial handling:
-        # it can select a new challenge path. Report this observed Google page
-        # as the final post-TOTP outcome instead.
-        shot = screenshot_b64()
-        _final_type = _classify_challenge_page(url, text)
-        log(
-            f"{email} — Final post-TOTP outcome is {_final_type}; "
-            "not restarting login or submitting another TOTP"
-        )
-        return {
-            "status": (
-                "verification_required"
-                if _final_type in ("device_prompt", "password_bounce")
-                or (
-                    _final_type == "challenge_selection"
-                    and not _inspect_challenge_methods()["anySelectableMethod"]
-                )
-                else "unknown"
-            ),
-            "reason": f"Google final outcome after accepted TOTP: {_final_type} ({url[:120]})",
-            "totpCode": totp_code,
-            "debugScreenshot": shot,
-        }
-
-    # ── Classify whatever page we're on ───────────────────────────────────────
-    result = classify(url, text)
-    if result:
-        return result
-
-    # ── Post-login interstitial handler ───────────────────────────────────────
-    # Google often shows recovery/address/terms screens before landing on Gmail.
-    # Strategy: try to dismiss nicely first; if still not at Gmail after a few
-    # attempts, force-navigate directly to the inbox.
-    for _attempt in range(8):
-        url, text = page_state()
-        host = get_hostname(url)
-
-        if "mail.google.com" in host:
-            break
-
-        # ── "This might not be safe" in interstitial loop — click Continue ──────
-        _ltext_il = text.lower()
-        _il_might_not_safe = (
-            "might not be safe" in _ltext_il
-            or ("noticed something unusual" in _ltext_il and (
-                "continue to sign in" in _ltext_il or "check the web address" in _ltext_il
-            ))
-        )
-        if _il_might_not_safe:
-            log(f"{email} — 'This might not be safe' in interstitial loop (attempt {_attempt+1}), clicking Continue")
-            try:
-                _il_clicked = driver.execute_script("""
-                    var btns = Array.from(document.querySelectorAll(
-                        'button, a[role="button"], [role="button"]'));
-                    var found = btns.find(function(b) {
-                        var t = (b.innerText || b.textContent || '').toLowerCase().trim();
-                        return t.indexOf('continue to sign in') !== -1;
-                    });
-                    if (found) { found.click(); return true; }
-                    if (btns.length >= 1) { btns[0].click(); return 'fallback'; }
-                    return false;
-                """)
-                log(f"{email} — Continue to sign in click: {_il_clicked}")
-                rand_sleep(1000, 1800)
-            except Exception as _ile:
-                log(f"Interstitial Continue click error: {_ile}")
-            continue  # re-check page state on next loop iteration
-
-        # ── Early exit: "Verify your info to continue" / phone/device check ──
-        # Detect immediately — no point looping or trying to dismiss
-        _is_verify_info_screen = any(x in text for x in [
-            "verify your info to continue",
-            "choose a way to verify",
-            "do a device check",
-            "verifying your phone number",
-        ])
-        _is_hard_challenge_url = (
-            (
-                "challenge" in url
-                and not any(x in url for x in (
-                    "challenge/pwd", "challenge/dp", "challenge/totp",
-                    "challenge/ipp", "challenge/selection", "challenge/sk",
-                ))
-                and "uplevelingstep" not in url
-            )
-            or "InterstitialConfirmation" in url
-        )
-        if _is_verify_info_screen or _is_hard_challenge_url:
-            log(f"{email} — 'Verify your info' screen detected immediately → verification_required")
-            shot = screenshot_b64()
-            return {
-                "status": "verification_required",
-                "reason": "Google requires phone or device verification (Verify your info to continue)",
-                "totpCode": totp_code,
-                "debugScreenshot": shot,
-            }
-
-        dismissed = False
-
-        # gds.google.com — recovery options, home address, etc.
-        # Click "Not now" / "Skip" / "Later" properly so the auth session finalises
-        if "gds.google.com" in host:
-            page_name = url[url.find('/web/'):url.find('?')] if '/web/' in url else url[:50]
-            log(f"{email} — gds interstitial ({page_name}), clicking dismiss")
-            try:
-                clicked = driver.execute_script("""
-                    var skip_texts = ['not now','skip','later','no thanks','dismiss',
-                                      'cancel','maybe later','remind me later'];
-                    var btns = Array.from(document.querySelectorAll('button, a[role="button"]'));
-                    for (var t of skip_texts) {
-                        var found = btns.find(function(b) {
-                            return b.innerText && b.innerText.trim().toLowerCase() === t;
-                        });
-                        if (found) { found.click(); return true; }
-                    }
-                    // Fallback: last button (usually the secondary/skip action)
-                    if (btns.length > 1) { btns[btns.length - 1].click(); return true; }
-                    return false;
-                """)
-                if not clicked:
-                    # Nothing to click — just navigate away
-                    driver.get("https://mail.google.com/mail/u/0/#inbox")
-            except Exception as e:
-                log(f"gds dismiss error: {e}")
-                try:
-                    driver.get("https://mail.google.com/mail/u/0/#inbox")
-                except Exception:
-                    pass
-            dismissed = True
-
-        # uplevelingstep — Google account security upgrade prompt
-        # BUT: uplevelingstep/selection can also be the phone/device verification screen.
-        # Detect immediately by page text — no point trying to dismiss a hard block.
-        elif "uplevelingstep" in url:
-            _uptext = text.lower()
-            _is_phone_verify = any(x in _uptext for x in [
-                "verify your info to continue",
-                "choose a way to verify",
-                "do a device check",
-                "verifying your phone number",
-            ])
-            if _is_phone_verify:
-                log(f"{email} — uplevelingstep is phone/device verification screen → immediate verification_required")
-                shot = screenshot_b64()
-                return {
-                    "status": "verification_required",
-                    "reason": "Google requires phone or device verification (cannot bypass automatically)",
-                    "totpCode": totp_code,
-                    "debugScreenshot": shot,
-                }
-            log(f"{email} — uplevelingstep interstitial (attempt {_attempt+1}), clicking dismiss")
-            if _attempt == 0:
-                # First attempt: look for "Not now" / "Skip" / etc.
-                # Include plain <a> tags — Google often renders "Not now" as a link, not a button
-                try:
-                    clicked = driver.execute_script("""
-                        var skip_texts = ['not now','skip','later','no thanks',
-                                          'dismiss','maybe later','remind me later','cancel'];
-                        var els = Array.from(document.querySelectorAll(
-                            'button, a, a[role="button"], [role="link"]'));
-                        for (var t of skip_texts) {
-                            var found = els.find(function(b) {
-                                return b.innerText && b.innerText.trim().toLowerCase() === t;
-                            });
-                            if (found) { found.click(); return 'clicked:' + t; }
-                        }
-                        // Partial match fallback ("not now" might be "Not Now" with capital)
-                        for (var t of skip_texts) {
-                            var found = els.find(function(b) {
-                                return b.innerText && b.innerText.trim().toLowerCase().indexOf(t) === 0;
-                            });
-                            if (found) { found.click(); return 'partial:' + t; }
-                        }
-                        return 'none';
-                    """)
-                    log(f"{email} — uplevelingstep dismiss result: {clicked}")
-                except Exception as e:
-                    log(f"uplevelingstep dismiss error: {e}")
-                dismissed = True
-            elif _attempt == 1:
-                # Second attempt: try Gmail HTML version — bypasses some interstitials
-                log(f"{email} — uplevelingstep: trying Gmail HTML version")
-                try:
-                    driver.get("https://mail.google.com/mail/h/?zy=e")
-                    rand_sleep(800, 1200)
-                    _html_url = driver.current_url
-                    log(f"{email} — Gmail HTML URL: {_html_url[:70]}")
-                    if "mail.google.com" in get_hostname(_html_url) and "uplevelingstep" not in _html_url:
-                        # HTML Gmail loaded — classify it
-                        _html_text = ""
-                        try:
-                            _html_text = driver.find_element(By.TAG_NAME, "body").text.lower()
-                        except Exception:
-                            pass
-                        # Any Gmail HTML page that has inbox content = opened
-                        if any(x in _html_text for x in ["inbox", "compose", "sent", "drafts"]):
-                            rand_sleep(400, 700)
-                            shot = screenshot_b64()
-                            if fresh_profile:
-                                try:
-                                    driver.get("https://accounts.google.com/Logout?continue=https://mail.google.com")
-                                    rand_sleep(800, 1200)
-                                except Exception:
-                                    pass
-                            else:
-                                log(f"{email} — HTML Gmail opened — keeping session (same-device mode)")
-                            return {
-                                "status": "opened",
-                                "reason": "Mailbox opened (HTML Gmail) ✅",
-                                "totpCode": totp_code,
-                                "debugScreenshot": shot,
-                            }
-                except Exception as e:
-                    log(f"Gmail HTML error: {e}")
-                dismissed = True
-            else:
-                # 3+ attempts: uplevelingstep persists — mandatory phone/QR verification
-                # Cannot bypass automatically regardless of whether TOTP was completed
-                log(f"{email} — uplevelingstep persists after multiple attempts → verification_required")
-                shot = screenshot_b64()
-                return {
-                    "status": "verification_required",
-                    "reason": "Google requires phone or device verification to continue (cannot bypass automatically)",
-                    "totpCode": totp_code,
-                    "debugScreenshot": shot,
-                }
-
-        # signin/continue redirect page
-        elif "signin/continue" in url:
-            log(f"{email} — signin/continue, navigating directly to Gmail")
-            try:
-                driver.get("https://mail.google.com/mail/u/0/#inbox")
-            except Exception:
-                pass
-            dismissed = True
-
-        # Authentication challenges are handled exclusively by the post-password
-        # state machine above.  Do not re-enter a TOTP flow or click Authenticator
-        # from this generic interstitial handler: a device prompt can share an
-        # ambiguous challenge URL, and repeated clicks are incorrect.
-        elif "accounts.google.com" in host and _classify_challenge_page(url, text) in (
-            "device_prompt", "challenge_selection", "totp_input"
-        ):
-            _challenge_type = _classify_challenge_page(url, text)
-            log(
-                f"{email} — { _challenge_type } encountered after login flow; "
-                "not re-entering authentication or clicking Authenticator"
-            )
-            shot = screenshot_b64()
-            return {
-                "status": "verification_required",
-                "reason": f"Google final authentication outcome: {_challenge_type}",
-                "totpCode": totp_code,
-                "debugScreenshot": shot,
-            }
-
-        # Any other accounts.google.com interstitial — try clicking primary CTA
-        elif "accounts.google.com" in host:
-            log(f"{email} — accounts interstitial ({url[:60]}), trying to proceed")
-            try:
-                driver.execute_script("""
-                    var btn = document.querySelector(
-                        'button[type="submit"], #confirm, [data-action="confirm"], button');
-                    if (btn) btn.click();
-                """)
-                dismissed = True
-            except Exception:
-                pass
-
-        else:
-            # Unknown domain — force navigate to Gmail
-            log(f"{email} — unknown page ({url[:60]}), forcing Gmail navigation")
-            try:
-                driver.get("https://mail.google.com/mail/u/0/#inbox")
-                dismissed = True
-            except Exception:
-                break
-
-        if dismissed:
-            rand_sleep(500, 800)
-        else:
-            break
-
-    # Wait for Gmail to fully load
-    deadline = time.time() + 12
-    while time.time() < deadline:
-        _cu = driver.current_url
-        if "mail.google.com" in get_hostname(_cu):
-            break
-        # Early exit: challenge/verification URL — no need to wait
-        if (
-            ("challenge" in _cu and not any(x in _cu for x in (
-                "challenge/pwd", "challenge/dp", "challenge/totp",
-                "challenge/ipp", "challenge/selection", "challenge/sk",
-            )))
-            or "InterstitialConfirmation" in _cu
-            or ("verify" in _cu and "mail" not in _cu)
-        ):
-            break
-        time.sleep(0.5)
-
-    rand_sleep(300, 600)
-    url, text = page_state()
-    log(f"{email} — Final page after interstitials: {url[:70]}")
-
-    result = classify(url, text)
-    if result:
-        return result
-
-    # ── True final fallback ───────────────────────────────────────────────────
-    # OPEN is reserved for classify() above, which verifies an actual Gmail
-    # mailbox.  A bare accounts.google.com page is an unresolved Google outcome,
-    # not evidence that the inbox loaded.
-    shot = screenshot_b64()
-    if get_hostname(url) == "accounts.google.com":
-        return {
-            "status": "unknown",
-            "reason": "Google sign-in did not reach a verified Gmail mailbox",
-            "totpCode": totp_code,
-            "debugScreenshot": shot,
-        }
-    return {
-        "status": "unknown",
-        "reason": f"Unexpected page: {url[:80]}",
-        "totpCode": totp_code,
-        "debugScreenshot": shot,
-    }
-
+    return _complete_post_password_flow("post-password flow timed out")
 
 if __name__ == "__main__":
     main()

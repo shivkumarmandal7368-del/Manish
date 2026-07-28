@@ -1,6 +1,7 @@
 """Deterministic policy checks for Google post-password challenge handling."""
 import importlib.util
 from pathlib import Path
+import re
 import unittest
 
 
@@ -26,6 +27,13 @@ def methods(**overrides):
 
 
 class ChallengeSurfaceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = MODULE_PATH.read_text()
+        start = cls.source.index("    # ── Step 4: the only post-password login flow")
+        end = cls.source.index('\n\nif __name__ == "__main__":', start)
+        cls.post_password_flow = cls.source[start:end]
+
     def test_visible_totp_input_always_wins_over_authenticator_selection_copy(self):
         page = (
             "Get a verification code from the Google Authenticator app. "
@@ -87,6 +95,44 @@ class ChallengeSurfaceTests(unittest.TestCase):
             ),
             "challenge_selection",
         )
+
+    def test_post_password_flow_only_uses_the_three_supported_challenge_urls(self):
+        self.assertIn('"/challenge/dp"', self.post_password_flow)
+        self.assertIn('"/challenge/selection"', self.post_password_flow)
+        self.assertIn('"/challenge/totp"', self.post_password_flow)
+        self.assertNotIn("challenge/ipp", self.post_password_flow)
+        self.assertNotIn("challenge/sk", self.post_password_flow)
+
+    def test_try_another_way_and_authenticator_are_each_single_click_actions(self):
+        self.assertEqual(
+            self.post_password_flow.count("_click_try_another_way()"),
+            1,
+        )
+        self.assertEqual(
+            self.post_password_flow.count("_click_authenticator_option()"),
+            1,
+        )
+        self.assertIn("if _tried_another_way:", self.post_password_flow)
+        self.assertIn("if _clicked_authenticator:", self.post_password_flow)
+
+    def test_totp_can_repeat_only_while_the_current_url_is_totp(self):
+        self.assertIn('if "/challenge/totp" in url:', self.post_password_flow)
+        self.assertEqual(
+            self.post_password_flow.count("_enter_fresh_totp("),
+            1,
+        )
+        self.assertIn('if "/challenge/totp" not in url:', self.post_password_flow)
+        self.assertIn('return _complete_post_password_flow("left TOTP challenge")', self.post_password_flow)
+
+    def test_finalization_handles_only_documented_optional_pages_then_waits_two_seconds(self):
+        self.assertIn("gds.google.com/web/recoveryoptions", self.post_password_flow)
+        self.assertIn("gds.google.com/web/homeaddress", self.post_password_flow)
+        self.assertNotRegex(
+            self.post_password_flow,
+            re.compile(r"driver\.get\([^)]*mail\.google\.com"),
+        )
+        self.assertIn("time.sleep(2)", self.post_password_flow)
+        self.assertIn("final_only=True", self.post_password_flow)
 
 
 if __name__ == "__main__":
