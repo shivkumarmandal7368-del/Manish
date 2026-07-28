@@ -3598,18 +3598,16 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
 
     def _click_authenticator_option() -> bool:
         """
-        Click a currently selectable Google Authenticator choice.
+        Click the visible Google Authenticator selection card exactly once.
 
-        Never click a disabled/unavailable option just because its text is still
-        rendered in the challenge list.
+        Google often puts the accessible text on a nested element while the
+        actual click target is its ancestor card. Resolve that card first and
+        use Selenium's native click as a fallback when JavaScript click alone
+        is not enough to advance the selection page.
         """
+        _authenticator_card = None
         try:
-            return bool(driver.execute_script("""
-                var unavailablePhrases = [
-                    'unavailable because', 'unavailable due to', 'not available',
-                    'try again later', 'too many attempts', 'too many tries',
-                    'temporarily unavailable', 'cannot use this method right now'
-                ];
+            _authenticator_card = driver.execute_script("""
                 function textOf(el) {
                     return ((el && (el.innerText || el.textContent)) || '')
                         .replace(/\\s+/g, ' ').trim().toLowerCase();
@@ -3621,41 +3619,54 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                     return style.display !== 'none' && style.visibility !== 'hidden'
                         && style.opacity !== '0' && rect.width > 0 && rect.height > 0;
                 }
-                function unavailable(el) {
-                    if (!el || el.disabled === true || el.getAttribute('aria-disabled') === 'true'
-                        || el.getAttribute('data-disabled') === 'true'
-                        || el.closest('[disabled], [aria-disabled="true"], [data-disabled="true"]')) {
-                        return true;
-                    }
-                    // Keep this scoped to the current method card. A message
-                    // attached to the unavailable phone method must not
-                    // disable a separate Authenticator choice in the same list.
-                    var card = el.closest(
-                        '[data-challengetype], [role="listitem"], li, [role="button"]'
-                    );
-                    var content = textOf(card || el);
-                    return unavailablePhrases.some(function(phrase) {
-                        return content.indexOf(phrase) !== -1;
-                    });
-                }
-                var choices = Array.from(document.querySelectorAll(
-                    '[data-challengetype="6"], [data-challengetype], [role="button"], '
-                    + '[role="listitem"], li, button, a'
-                ));
-                var choice = choices.find(function(el) {
+                var textNode = Array.from(document.querySelectorAll('body *')).find(function(el) {
                     var content = textOf(el);
-                    var isAuthenticator = el.getAttribute('data-challengetype') === '6'
-                        || content.indexOf('google authenticator') !== -1
-                        || content.indexOf('authenticator app') !== -1;
-                    return isAuthenticator && isVisible(el) && !unavailable(el);
+                    if (!content || (
+                        content.indexOf('get a verification code from the google authenticator app') === -1
+                        && content.indexOf('google authenticator') === -1
+                        && content.indexOf('authenticator app') === -1
+                    )) return false;
+                    return Array.from(el.children).every(function(child) {
+                        var childText = textOf(child);
+                        return childText.indexOf('google authenticator') === -1
+                            && childText.indexOf('authenticator app') === -1;
+                    });
                 });
-                if (!choice) return false;
-                choice.click();
-                return true;
-            """))
+                if (!textNode) return null;
+
+                var card = textNode.closest(
+                    '[data-challengetype], [role="button"], [role="listitem"], '
+                    + 'button, a, li'
+                ) || textNode;
+                if (!isVisible(card) || card.disabled === true
+                    || card.getAttribute('aria-disabled') === 'true'
+                    || card.closest('[disabled], [aria-disabled="true"]')) {
+                    return null;
+                }
+                return card;
+            """)
         except Exception as _e:
             log(f"{email} — Authenticator option click error: {_e}")
             return False
+        if not _authenticator_card:
+            log(f"{email} — Google Authenticator selection card was not found")
+            return False
+        try:
+            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", _authenticator_card)
+            touch_click(driver, _authenticator_card)
+            log(f"{email} — Google Authenticator selection card clicked")
+            return True
+        except Exception as _touch_error:
+            try:
+                _authenticator_card.click()
+                log(f"{email} — Google Authenticator selection card clicked with Selenium fallback")
+                return True
+            except Exception as _native_error:
+                log(
+                    f"{email} — Authenticator card click failed: "
+                    f"touch={_touch_error}; native={_native_error}"
+                )
+                return False
 
     def _enter_fresh_totp(attempt_label: str = "") -> bool:
         """
