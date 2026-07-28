@@ -26,6 +26,33 @@ _Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
 
 ---
 
+## Session 57 Changes (July 28, 2026) — Immediate TOTP Completion and Uplevel Delete Routing
+
+### Requirement
+
+After a TOTP code succeeds, Browser Check should complete without an unnecessary extra wait. When Google redirects to `uplevelingstep/selection` after TOTP, the account must appear in the DELETE section.
+
+### Fix Applied
+
+- Removed the fixed two-second pause before post-TOTP final-page classification. Once the TOTP URL changes, the final result is now evaluated immediately.
+- Added explicit handling for `uplevelingstep/selection`; it returns a verification result with the URL marker required by the stable browser category mapper.
+- Added that marker to the DELETE-category rules, so this outcome appears in the frontend’s DELETE list rather than Unknown or Not Open.
+
+### Verification
+
+- `python3 -m py_compile artifacts/api-server/gmail_uc_checker.py` passes.
+- `python3 -m unittest artifacts/api-server/tests/test_challenge_surface.py` passes (10 tests).
+- Direct category check returns `delete` for an `uplevelingstep/selection` post-TOTP outcome.
+- API workflow restarted and `/api/healthz` returns `{"status":"ok"}`.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `artifacts/api-server/tests/test_challenge_surface.py`
+- `HANDOFF.md`
+
+---
+
 ## Session 56 Changes (July 28, 2026) — Removed Browser Check Warmup
 
 ### Requirement
