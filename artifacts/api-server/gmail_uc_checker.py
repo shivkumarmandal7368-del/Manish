@@ -411,6 +411,7 @@ def browser_result_category(result: dict) -> str:
     is_delete_reason = any(marker in reason for marker in (
         "silently bounced back to password page (automation detected)",
         "google is asking for phone/device verification",
+        "uplevelingstep/selection",
     ))
     return "delete" if is_delete_reason else "not_open"
 
@@ -2923,6 +2924,17 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 "debugScreenshot": screenshot_b64(),
             }
 
+        # Google can redirect an account to this account-upgrade selection page
+        # immediately after accepting a TOTP code. In the browser checker this is
+        # a definitive delete-list outcome, not an unresolved verification page.
+        if "uplevelingstep/selection" in url.lower():
+            return {
+                "status": "verification_required",
+                "reason": "Google redirected to uplevelingstep/selection after TOTP",
+                "totpCode": totp_code,
+                "debugScreenshot": final_screenshot or screenshot_b64(),
+            }
+
         if final_only:
             return None
 
@@ -3766,9 +3778,8 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 break
             break
 
-        # The final state is observed exactly once. Do not inspect or act on
-        # challenge URLs after this point.
-        time.sleep(2)
+        # The final state is observed exactly once as soon as the TOTP page is
+        # left. Do not add a fixed delay or inspect/act on challenge URLs again.
         _final_url, _final_text = page_state()
         _final_screenshot = screenshot_b64()
         log(f"{email} — Final post-password page ({reason}): {_final_url[:120]}")

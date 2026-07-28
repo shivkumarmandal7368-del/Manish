@@ -131,14 +131,27 @@ class ChallengeSurfaceTests(unittest.TestCase):
         self.assertIn('if "/challenge/totp" not in url:', self.post_password_flow)
         self.assertIn('return _complete_post_password_flow("left TOTP challenge")', self.post_password_flow)
 
-    def test_finalization_handles_only_documented_optional_pages_then_waits_two_seconds(self):
+    def test_totp_uplevel_selection_is_sent_to_delete_category(self):
+        self.assertEqual(
+            CHECKER.browser_result_category({
+                "status": "verification_required",
+                "reason": "Google redirected to uplevelingstep/selection after TOTP",
+            }),
+            "delete",
+        )
+        self.assertIn(
+            'if "uplevelingstep/selection" in url.lower():',
+            self.source,
+        )
+
+    def test_finalization_handles_only_documented_optional_pages_without_fixed_wait(self):
         self.assertIn("gds.google.com/web/recoveryoptions", self.post_password_flow)
         self.assertIn("gds.google.com/web/homeaddress", self.post_password_flow)
         self.assertNotRegex(
             self.post_password_flow,
             re.compile(r"driver\.get\([^)]*mail\.google\.com"),
         )
-        self.assertIn("time.sleep(2)", self.post_password_flow)
+        self.assertNotIn("time.sleep(2)", self.post_password_flow)
         self.assertIn("final_only=True", self.post_password_flow)
 
 
