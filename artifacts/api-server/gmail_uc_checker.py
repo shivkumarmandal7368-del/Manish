@@ -2767,7 +2767,9 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 or ("primary" in text and at_mailbox)
             )
 
-        if at_mailbox and (has_compose or has_inbox_text or "mail/u/" in url or "mail/mu/" in url or "/mail/mp/" in url):
+        # A Gmail-looking URL alone is not proof that the mailbox loaded.  OPEN
+        # requires visible inbox or compose evidence from the rendered mailbox.
+        if at_mailbox and (has_compose or has_inbox_text):
             rand_sleep(500, 800)
             shot = screenshot_b64()
             # ── Logout only on fresh_profile=True (profile gets wiped anyway) ──────
@@ -2801,6 +2803,32 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         # but if it falls through here attempt to enter the TOTP, reach the inbox,
         # then logout cleanly before returning opened.
         _low = text.lower()
+        # A Google Prompt device-approval page can use the same broad v3/signin
+        # URL family as Authenticator. Never attempt TOTP entry from it: the
+        # post-password state machine owns this route and must click
+        # "Try another way" before a method can be selected.
+        _device_prompt_text = [
+            "check your phone",
+            "check the phone",
+            "tap yes",
+            "google sent a notification",
+            "sent a notification to",
+            "notification was sent",
+            "approve sign-in",
+            "approve the sign-in",
+            "is it you trying to sign in",
+            "open your google app",
+            "use your phone to sign in",
+            "confirm on your phone",
+        ]
+        if any(x in _low for x in _device_prompt_text):
+            log(f"{email} — Device approval page seen in fallback classifier; not attempting TOTP")
+            return {
+                "status": "verification_required",
+                "reason": "Google is requesting device approval",
+                "totpCode": totp_code,
+                "debugScreenshot": screenshot_b64(),
+            }
         if (
             "v3/signin" in url
             and "v3/signin/identifier" not in url
@@ -2850,32 +2878,24 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                                 time.sleep(0.5)
                             _fb_url, _fb_text = page_state()
                             log(f"{email} — After second TOTP submit: {_fb_url[:70]}")
+                            _fallback_result = classify(_fb_url, _fb_text)
+                            if _fallback_result:
+                                return _fallback_result
                             shot = screenshot_b64()
-                            if get_hostname(_fb_url) == "mail.google.com" or "mail.google.com" in _fb_url:
-                                if fresh_profile:
-                                    try:
-                                        log(f"{email} — Gmail reached after second TOTP — logging out (fresh profile mode)")
-                                        driver.get("https://accounts.google.com/Logout?continue=https://mail.google.com")
-                                        rand_sleep(700, 1200)
-                                        log(f"{email} — Logout complete")
-                                    except Exception as _fble:
-                                        log(f"Logout warning (non-fatal): {_fble}")
-                                else:
-                                    log(f"{email} — Gmail reached after second TOTP — keeping session (same-device mode)")
                             return {
-                                "status": "opened",
-                                "reason": "Mailbox opened successfully ✅",
+                                "status": "unknown",
+                                "reason": f"Google final outcome after TOTP: {_fb_url[:120]}",
                                 "totpCode": _fb_code,
                                 "debugScreenshot": shot,
                             }
                         except Exception as _fbe:
                             log(f"{email} — Second TOTP entry error: {_fbe}")
-            # Fallback: no secret, no field, or entry error — still opened per user rule
-            log(f"{email} — v3/signin Google Authenticator page in classify() → opened (account confirmed accessible)")
+            # A TOTP page without a successful mailbox load is never Open.
+            log(f"{email} — v3/signin Authenticator page could not complete mailbox verification")
             shot = screenshot_b64()
             return {
-                "status": "opened",
-                "reason": "Mailbox opened successfully ✅",
+                "status": "2fa_required" if not totp_secret else "unknown",
+                "reason": "Google is requesting a TOTP code; Gmail mailbox was not verified",
                 "totpCode": totp_code,
                 "debugScreenshot": shot,
             }
@@ -3472,6 +3492,33 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         if "challenge/pwd" in u or "ServicePasswordChallenge" in u:
             return "password_bounce"
 
+        # Device approval page — "Check your phone" / "Tap Yes" etc.
+        # This MUST run before any URL-based TOTP or selection classification:
+        # Google can serve a device prompt from ambiguous challenge and v3/signin
+        # URL patterns that otherwise look like another 2FA screen.
+        _device_phrases = [
+            "check your phone",
+            "check the phone",
+            "tap yes",
+            "google sent a notification",
+            "sent a notification to",
+            "notification was sent",
+            "approve sign-in",
+            "approve the sign-in",
+            "is it you trying to sign in",
+            "open your google app",
+            "use your phone to sign in",
+            "confirm on your phone",
+        ]
+        if any(x in t for x in _device_phrases):
+            return "device_prompt"
+        # "verify it's you" in a device-notification context (no TOTP or code mention)
+        if ("verify it's you" in t
+                and any(x in t for x in ["phone", "notification", "tap yes", "approve"])
+                and "authenticator" not in t
+                and "verification code" not in t):
+            return "device_prompt"
+
         # TOTP input — standard URL patterns (challenge/totp, challenge/ipp)
         if "challenge/totp" in u or "challenge/ipp" in u:
             return "totp_input"
@@ -3485,28 +3532,6 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                     "authenticator app", "verify that it's you",
                     "open your authenticator"]):
                 return "totp_input"
-
-        # Device approval page — "Check your phone" / "Tap Yes" etc.
-        # These are DISTINCT from the challenge selection page: Google is asking
-        # the user to approve on another device, not to enter a code here.
-        _device_phrases = [
-            "check your phone",
-            "tap yes",
-            "google sent a notification",
-            "sent a notification to",
-            "approve sign-in",
-            "approve the sign-in",
-            "is it you trying to sign in",
-            "open your google app",
-        ]
-        if any(x in t for x in _device_phrases):
-            return "device_prompt"
-        # "verify it's you" in a device-notification context (no TOTP or code mention)
-        if ("verify it's you" in t
-                and any(x in t for x in ["phone", "notification", "tap yes", "approve"])
-                and "authenticator" not in t
-                and "verification code" not in t):
-            return "device_prompt"
 
         # Challenge / method-selection page (2FA method picker)
         if ("challenge/dp" in u
@@ -3599,6 +3624,24 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         except Exception as _e:
             log(f"{email} — Authenticator option click error: {_e}")
 
+    def _wait_for_challenge_transition(previous_url: str, timeout: int = 18) -> tuple:
+        """
+        Wait for Google to move away from a device prompt or method picker.
+        A still-visible selection page is not a transition: this prevents repeat
+        Authenticator clicks when Google has not actually changed the page.
+        """
+        _deadline = time.time() + timeout
+        while time.time() < _deadline:
+            _u, _t = page_state()
+            _pg = _classify_challenge_page(_u, _t)
+            if _pg in ("totp_input", "gmail", "wrong_password", "device_prompt"):
+                return _pg, _u, _t
+            if _pg == "challenge_selection" and _u != previous_url:
+                return _pg, _u, _t
+            time.sleep(0.2)
+        _u, _t = page_state()
+        return _classify_challenge_page(_u, _t), _u, _t
+
     def _enter_fresh_totp(attempt_label: str = "") -> bool:
         """
         Generate a completely fresh TOTP code (waiting for a clean window if the
@@ -3669,27 +3712,59 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             "debugScreenshot": shot,
         }
 
-    # ── 4d: Device approval page ──────────────────────────────────────────────
-    # "Check your phone" / "Tap Yes" / "Google sent a notification" etc.
-    # Do NOT wait — immediately click "Try another way" to get to the method picker.
-    if _pg4 == "device_prompt":
-        log(f"{email} — Device approval page detected: '{text[:100].strip()}' — clicking 'Try another way' immediately")
-        debug_step("DevicePrompt")
-        _taw_clicked = _click_try_another_way()
-        log(f"{email} — 'Try another way' clicked: {_taw_clicked}")
-        # Page-detect: poll for challenge selection (or TOTP input) to appear
-        _pg4, url, text = _poll_for_page_type(
-            ["challenge_selection", "totp_input", "gmail", "wrong_password"],
-            timeout=15,
-        )
-        log(f"{email} — After 'Try another way': page={_pg4}, url={url[:70]}")
+    # ── 4d / 4e: Device prompt → selection → Authenticator state machine ─────
+    # A device prompt is never a method picker.  We can click Authenticator only
+    # after Google has actually rendered a challenge selection page.
+    _authenticator_clicked = False
+    for _challenge_transition in range(3):
+        if _pg4 == "device_prompt":
+            log(
+                f"{email} — Device approval page detected: '{text[:100].strip()}' — "
+                "clicking 'Try another way' immediately"
+            )
+            debug_step("DevicePrompt")
+            _taw_clicked = _click_try_another_way()
+            log(f"{email} — 'Try another way' clicked: {_taw_clicked}")
+            if not _taw_clicked:
+                shot = screenshot_b64()
+                return {
+                    "status": "verification_required",
+                    "reason": "Google device approval page detected, but 'Try another way' was unavailable",
+                    "totpCode": totp_code,
+                    "debugScreenshot": shot,
+                }
+            # Wait for Google to actually replace the device page.  Do not click
+            # Authenticator while the device prompt is still visible.
+            _pg4, url, text = _poll_for_page_type(
+                ["challenge_selection", "totp_input", "gmail", "wrong_password"],
+                timeout=15,
+            )
+            log(f"{email} — After 'Try another way': page={_pg4}, url={url[:70]}")
+            if _pg4 == "device_prompt":
+                shot = screenshot_b64()
+                return {
+                    "status": "verification_required",
+                    "reason": "Google device approval page remained after 'Try another way'",
+                    "totpCode": totp_code,
+                    "debugScreenshot": shot,
+                }
+            continue
 
-    # ── 4e: Challenge selection page ──────────────────────────────────────────
-    # Method picker is already showing — do NOT click "Try another way".
-    # Immediately select "Get a verification code from the Google Authenticator app".
-    if _pg4 == "challenge_selection":
-        log(f"{email} — Challenge selection page — clicking Google Authenticator immediately")
-        debug_step("2FA")
+        if _pg4 != "challenge_selection":
+            break
+
+        if _authenticator_clicked:
+            # The picker stayed visible or reappeared after one deliberate
+            # selection.  Never turn this into a repeated Authenticator loop.
+            log(f"{email} — Challenge selection persisted after Authenticator click; not clicking again")
+            shot = screenshot_b64()
+            return {
+                "status": "verification_required",
+                "reason": "Google challenge selection remained after choosing Google Authenticator",
+                "totpCode": totp_code,
+                "debugScreenshot": shot,
+            }
+
         if not totp_secret:
             shot = screenshot_b64()
             return {
@@ -3698,28 +3773,25 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 "totpCode": None,
                 "debugScreenshot": shot,
             }
+
+        log(f"{email} — Challenge selection page confirmed — clicking Google Authenticator once")
+        debug_step("2FA")
+        _selection_url = url
         _click_authenticator_option()
-        # Page-detect: wait for TOTP input field to appear (no fixed sleep)
-        _totp_field_early = wait_for_any(TOTP_SELECTORS, timeout=18)
-        if _totp_field_early is not None:
-            log(f"{email} — TOTP input field appeared after clicking Authenticator")
-            _pg4 = "totp_input"
-            url, text = driver.current_url, text
-        else:
-            _pg4, url, text = _poll_for_page_type(
-                ["totp_input", "challenge_selection", "gmail"], timeout=8)
-            log(f"{email} — After Authenticator click: page={_pg4}, url={url[:70]}")
-            if _pg4 == "challenge_selection":
-                # Retry Authenticator click once
-                log(f"{email} — Still on selection page — retrying Authenticator click")
-                _click_authenticator_option()
-                _totp_field_early = wait_for_any(TOTP_SELECTORS, timeout=12)
-                if _totp_field_early is not None:
-                    _pg4 = "totp_input"
-                else:
-                    _pg4, url, text = _poll_for_page_type(
-                        ["totp_input", "gmail", "wrong_password"], timeout=8)
-                log(f"{email} — After second Authenticator click: page={_pg4}, url={url[:70]}")
+        _authenticator_clicked = True
+        _pg4, url, text = _wait_for_challenge_transition(_selection_url, timeout=18)
+        log(f"{email} — After Authenticator selection: page={_pg4}, url={url[:70]}")
+
+    if _pg4 == "device_prompt":
+        # Defensive guard: no Authenticator click is permitted while a device
+        # approval page remains the active page.
+        shot = screenshot_b64()
+        return {
+            "status": "verification_required",
+            "reason": "Google is still requesting device approval",
+            "totpCode": totp_code,
+            "debugScreenshot": shot,
+        }
 
     # ── 4f: TOTP input page ───────────────────────────────────────────────────
     # Immediately generate a fresh code and submit it.
@@ -3729,11 +3801,6 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
     if _pg4 == "totp_input":
         if not totp_secret:
             shot = screenshot_b64()
-            # v3/signin/TL=... page: password was accepted, no secret → opened per rule
-            if "v3/signin" in url and "challenge" not in url:
-                log(f"{email} — TOTP page, no secret → opened per user rule (password accepted)")
-                return {"status": "opened", "reason": "Mailbox opened successfully ✅",
-                        "totpCode": None, "debugScreenshot": shot}
             return {"status": "2fa_required", "reason": "2FA required — provide TOTP secret",
                     "totpCode": None, "debugScreenshot": shot}
 
@@ -4075,105 +4142,25 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 pass
             dismissed = True
 
-        # TOTP page reappeared — enter a fresh code and continue
-        elif "challenge/totp" in url or "challenge/selection" in url:
-            log(f"{email} — TOTP/selection page reappeared in interstitial loop, re-entering")
-            if totp_secret:
-                # Previous TOTP code was already consumed/rejected — same code
-                # will always fail because TOTP codes are one-time-use per 30s window.
-                # Always wait for the next window before generating a fresh code.
-                _secs_until_next = 30 - (int(time.time()) % 30)
-                if _secs_until_next > 1:
-                    log(f"{email} — Waiting {_secs_until_next}s for next TOTP window (previous code consumed)…")
-                    time.sleep(_secs_until_next + 0.5)
-                fresh_code = generate_totp(totp_secret)
-                log(f"{email} — Fresh TOTP code generated for a new window")
-                try:
-                    # On selection page, click authenticator first
-                    if "challenge/selection" in url:
-                        driver.execute_script("""
-                            var byType = document.querySelector('[data-challengetype="6"]');
-                            if (byType) { byType.click(); return; }
-                            var all = Array.from(document.querySelectorAll('*'));
-                            var found = all.find(function(el) {
-                                return el.children.length === 0 && el.innerText &&
-                                       el.innerText.toLowerCase().indexOf('authenticator') !== -1;
-                            });
-                            if (found) found.click();
-                        """)
-                        rand_sleep(700, 1200)
-                    tf = wait_for_any([
-                        'input[name="totpPin"]', 'input[name="Pin"]',
-                        'input[autocomplete="one-time-code"]', 'input[type="tel"]',
-                        'input[aria-label*="code"]',
-                    ], timeout=8)
-                    if tf:
-                        tf.clear()
-                        rand_sleep(50, 100)
-                        human_type(tf, fresh_code)
-                        rand_sleep(150, 300)
-                        tf.send_keys(Keys.ENTER)
-                        rand_sleep(800, 1500)
-                        dismissed = True
-                except Exception as e:
-                    log(f"Re-TOTP error: {e}")
-            if not dismissed:
-                # No TOTP secret or field not found — skip to Gmail
-                try:
-                    driver.get("https://mail.google.com/mail/u/0/#inbox")
-                    dismissed = True
-                except Exception:
-                    break
-
-        # challenge/dp or challenge/selection in interstitial loop
-        # = 2FA page that wasn't caught by Step 4 (safety net).
-        # Click Authenticator option instead of a generic submit button.
-        elif "accounts.google.com" in host and (
-            "challenge/dp" in url or "challenge/selection" in url
+        # Authentication challenges are handled exclusively by the post-password
+        # state machine above.  Do not re-enter a TOTP flow or click Authenticator
+        # from this generic interstitial handler: a device prompt can share an
+        # ambiguous challenge URL, and repeated clicks are incorrect.
+        elif "accounts.google.com" in host and _classify_challenge_page(url, text) in (
+            "device_prompt", "challenge_selection", "totp_input"
         ):
-            log(f"{email} — 2FA page in interstitial loop ({url[:60]}), clicking Authenticator")
-            try:
-                driver.execute_script("""
-                    var byType = document.querySelector('[data-challengetype="6"]');
-                    if (byType) { byType.click(); return; }
-                    var allEls = Array.from(document.querySelectorAll(
-                        'li, div[role="listitem"], [data-challengetype]'));
-                    var found = allEls.find(function(el) {
-                        return el.innerText && el.innerText.toLowerCase().indexOf('authenticator') !== -1;
-                    });
-                    if (found) { found.click(); return; }
-                    var broader = Array.from(document.querySelectorAll('*')).find(function(el) {
-                        return el.children.length === 0
-                            && el.innerText
-                            && el.innerText.toLowerCase().indexOf('authenticator') !== -1;
-                    });
-                    if (broader) broader.click();
-                """)
-                rand_sleep(700, 1200)
-                # Check if TOTP field appeared — if yes, enter code and submit
-                if totp_secret or totp_code:
-                    fresh_code = generate_totp(totp_secret) if totp_secret else totp_code
-                    if fresh_code:
-                        secs_left = 30 - (int(time.time()) % 30)
-                        if secs_left <= 4:
-                            time.sleep(secs_left + 1)
-                            fresh_code = generate_totp(totp_secret) if totp_secret else totp_code
-                    tf = wait_for_any([
-                        'input[name="totpPin"]', 'input[name="Pin"]',
-                        'input[autocomplete="one-time-code"]', 'input[type="tel"]',
-                        'input[aria-label*="code"]', 'input[type="number"]',
-                    ], timeout=12)
-                    if tf and fresh_code:
-                        log(f"{email} — Entering TOTP in interstitial: {fresh_code}")
-                        tf.clear()
-                        rand_sleep(50, 100)
-                        human_type(tf, fresh_code)
-                        rand_sleep(150, 300)
-                        tf.send_keys(Keys.ENTER)
-                        rand_sleep(800, 1500)
-            except Exception as e:
-                log(f"2FA interstitial click error: {e}")
-            dismissed = True
+            _challenge_type = _classify_challenge_page(url, text)
+            log(
+                f"{email} — { _challenge_type } encountered after login flow; "
+                "not re-entering authentication or clicking Authenticator"
+            )
+            shot = screenshot_b64()
+            return {
+                "status": "verification_required",
+                "reason": f"Google final authentication outcome: {_challenge_type}",
+                "totpCode": totp_code,
+                "debugScreenshot": shot,
+            }
 
         # Any other accounts.google.com interstitial — try clicking primary CTA
         elif "accounts.google.com" in host:
@@ -4229,14 +4216,14 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         return result
 
     # ── True final fallback ───────────────────────────────────────────────────
+    # OPEN is reserved for classify() above, which verifies an actual Gmail
+    # mailbox.  A bare accounts.google.com page is an unresolved Google outcome,
+    # not evidence that the inbox loaded.
     shot = screenshot_b64()
-    # Google sometimes leaves the browser on the bare accounts host after a
-    # successful sign-in/interstitial. Per the checker rules, this unexpected
-    # page is an Open result rather than a verification failure.
     if get_hostname(url) == "accounts.google.com":
         return {
-            "status": "opened",
-            "reason": "Unexpected page: https://accounts.google.com — classified as Open",
+            "status": "unknown",
+            "reason": "Google sign-in did not reach a verified Gmail mailbox",
             "totpCode": totp_code,
             "debugScreenshot": shot,
         }
