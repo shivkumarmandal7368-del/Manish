@@ -17,4 +17,14 @@ export interface BrowserLoginResult {
   reason: string;
   /** @nullable */
   totpCode?: string | null;
+  /** The final exit IP observed from inside Chrome. */
+  exitIp?: string;
+  /** The first exit IP observed from inside Chrome after the account proxy session was locked. */
+  initialExitIp?: string;
+  /** The final exit IP observed from inside Chrome immediately before cleanup. */
+  finalExitIp?: string;
+  /** Whether any Chrome-observed exit IP differed from the locked initial exit IP. */
+  ipChanged?: boolean;
+  /** Provider-side continuity failure reason when ipChanged is true. */
+  ipChangeReason?: string;
 }

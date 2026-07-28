@@ -854,9 +854,10 @@ function BrowserChecker() {
     const credentials = parseCredentials(inputText);
     if (credentials.length === 0) return;
 
-    // ── Proxy pre-flight check ──────────────────────────────────────────────
-    // Run BEFORE starting the job so fake sessions are never created when
-    // the proxy is dead.  Blocks the check and shows the real error to the user.
+    // ── Proxy readiness check ───────────────────────────────────────────────
+    // This only verifies that a proxy can be reached before starting a job. It
+    // is NOT the account's initial exit IP: each account locks and verifies its
+    // own Chrome exit IP after its sticky session is assigned.
     const proxies = parseProxies(proxyText);
     if (proxies.length > 0) {
       setProxyCheckState("checking");
@@ -886,7 +887,7 @@ function BrowserChecker() {
         return; // ← BLOCK
       }
     }
-    // ── End proxy pre-flight ────────────────────────────────────────────────
+    // ── End proxy readiness check ───────────────────────────────────────────
 
     // Build and persist credential map so exports survive page refresh
     const newCredsMap: Record<string, { password: string; totpSecret?: string }> = {};

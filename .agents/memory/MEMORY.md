@@ -5,3 +5,4 @@
 - [Proxy scheme normalization](proxy-scheme-normalization.md) — residential proxy dashboards often show https:// gateway URLs that are actually HTTP CONNECT proxies; normalize before use.
 - [Proxy preflight exact match](proxy-preflight-exact-match.md) — preflight a session-scoped upstream (e.g. sticky proxy) with the literal connection string used later, not a base/decoupled one.
 - [Proxy provider opaque username](proxy-provider-username-opaque-token.md) — some gateways reject any suffix mutation of their issued username; use exact passthrough, fixed in both initial-assign and retry paths.
+- [HTTP CONNECT sticky-session limits](http-connect-sticky-session-limits.md) — a local forward proxy cannot force one exit when a provider rotates on each upstream CONNECT.

@@ -93,6 +93,9 @@ _debug_step_started_at = None
 _debug_current_url = None
 _debug_last_ip = None
 _debug_proxy_retries = 0
+_proxy_session_id = None
+_proxy_sticky_mode = None
+_proxy_continuity = None
 
 
 def _sanitize_debug_value(value):
@@ -179,6 +182,99 @@ def debug_ip(label: str, ip: str | None):
     _debug_last_ip = ip
 
 
+def start_proxy_continuity(session_id: str | None, sticky_mode: str | None):
+    """Start one immutable exit-IP record for one account execution."""
+    global _proxy_session_id, _proxy_sticky_mode, _proxy_continuity
+    _proxy_session_id = session_id
+    _proxy_sticky_mode = sticky_mode
+    _proxy_continuity = {
+        "initialExitIp": None,
+        "chromeExitIp": None,
+        "finalExitIp": None,
+        "ipChanged": False,
+        "ipChangeReason": None,
+    }
+    debug_event(
+        "proxy",
+        f"Sticky proxy session locked for this account: {session_id or 'provider-managed'}",
+        event="sticky_session_locked",
+        sessionId=session_id,
+    )
+
+
+def observe_proxy_exit_ip(stage: str, ip: str | None) -> bool:
+    """Record one Chrome-observed exit IP and reject any in-account change."""
+    global _proxy_continuity
+    if not ip:
+        return False
+    if _proxy_continuity is None:
+        start_proxy_continuity(_proxy_session_id, _proxy_sticky_mode)
+
+    if _proxy_continuity["initialExitIp"] is None:
+        _proxy_continuity["initialExitIp"] = ip
+        debug_event(
+            "proxy",
+            f"Initial Exit IP locked at {ip} ({stage})",
+            event="initial_exit_ip",
+            sessionId=_proxy_session_id,
+            ip=ip,
+        )
+    elif _proxy_continuity["initialExitIp"] != ip:
+        _proxy_continuity["ipChanged"] = True
+        _proxy_continuity["ipChangeReason"] = (
+            f"Provider returned a different exit IP on the {stage} Chrome proxy "
+            f"connection while sticky session {_proxy_session_id or 'provider-managed'} was active"
+        )
+
+    if stage == "chrome":
+        _proxy_continuity["chromeExitIp"] = ip
+    elif stage == "final":
+        _proxy_continuity["finalExitIp"] = ip
+
+    debug_ip(f"{stage.title()} Exit IP", ip)
+    if _proxy_continuity["ipChanged"]:
+        debug_event(
+            "proxy",
+            _proxy_continuity["ipChangeReason"],
+            "error",
+            event="exit_ip_changed",
+            sessionId=_proxy_session_id,
+            ip=ip,
+            previousIp=_proxy_continuity["initialExitIp"],
+        )
+    return bool(_proxy_continuity["ipChanged"])
+
+
+def proxy_continuity_result() -> dict:
+    """Return the audit fields persisted with the account result."""
+    continuity = _proxy_continuity or {}
+    initial = continuity.get("initialExitIp")
+    chrome = continuity.get("chromeExitIp")
+    final = continuity.get("finalExitIp")
+    changed = bool(continuity.get("ipChanged"))
+    reason = continuity.get("ipChangeReason")
+    debug_event(
+        "proxy",
+        "Proxy continuity report — "
+        f"sticky session={_proxy_session_id or 'provider-managed'} | "
+        f"Initial Exit IP={initial or 'unavailable'} | "
+        f"Chrome Exit IP={chrome or 'unavailable'} | "
+        f"Final Exit IP={final or 'unavailable'} | "
+        f"IP changed={'YES' if changed else 'NO'}"
+        + (f" | reason={reason}" if reason else ""),
+        "error" if changed else "info",
+        event="proxy_continuity_report",
+        sessionId=_proxy_session_id,
+        ip=final or chrome or initial,
+    )
+    return {
+        "initialExitIp": initial,
+        "finalExitIp": final,
+        "ipChanged": changed,
+        "ipChangeReason": reason,
+    }
+
+
 def debug_proxy_details(proxy_url: str | None):
     """Expose the assigned proxy user/session while permanently masking password."""
     if not proxy_url:
@@ -210,7 +306,13 @@ def debug_server_ip():
 
         response = _requests.get("https://api.ipify.org?format=json", timeout=8)
         response.raise_for_status()
-        debug_ip("Server IP", response.json().get("ip"))
+        server_ip = response.json().get("ip")
+        debug_event(
+            "network",
+            f"Server direct IP: {server_ip}",
+            event="server_ip",
+            ip=server_ip,
+        )
     except Exception as error:
         debug_event("network", f"Server IP lookup failed: {error}", "warn", event="server_ip_unavailable")
 
@@ -1065,6 +1167,73 @@ def geo_lookup_proxy(proxy_url: str, _label: str = "", _retries: int = 3) -> dic
 
     log(f"{tag} ⚠️ GEO LOCK FAILED after {_retries} attempts (all 3 services) — timezone/language mismatch risk!")
     return None
+
+
+def geo_lookup_ip(ip: str) -> dict | None:
+    """Look up the already Chrome-verified exit IP without opening a proxy connection."""
+    import requests as req
+
+    try:
+        r = req.get(
+            "http://ip-api.com/json/"
+            f"{ip}?fields=status,query,country,countryCode,continent,continentCode,"
+            "regionName,city,district,zip,isp,org,as,mobile,proxy,hosting,reverse,"
+            "currency,offset,timezone,lat,lon",
+            timeout=12,
+        )
+        data = r.json()
+        if data.get("status") != "success":
+            raise ValueError(data.get("message", "IP geo service did not return success"))
+        country_code = data.get("countryCode", "US")
+        return {
+            "timezone": data.get("timezone") or random.choice(_RANDOM_TIMEZONES),
+            "language": _COUNTRY_LANG.get(country_code, "en-US"),
+            "countryCode": country_code,
+            "lat": float(data.get("lat") or 39.8283),
+            "lon": float(data.get("lon") or -98.5795),
+            "ip": data.get("query") or ip,
+            "city": data.get("city"),
+            "district": data.get("district"),
+            "zip": data.get("zip"),
+            "region": data.get("regionName"),
+            "country": data.get("country"),
+            "continent": data.get("continent"),
+            "continentCode": data.get("continentCode"),
+            "isp": data.get("isp"),
+            "org": data.get("org"),
+            "as": data.get("as"),
+            "reverse": data.get("reverse"),
+            "currency": data.get("currency"),
+            "offset": data.get("offset"),
+            "mobile": data.get("mobile"),
+            "proxy": data.get("proxy"),
+            "hosting": data.get("hosting"),
+        }
+    except Exception as error:
+        debug_event(
+            "network",
+            f"Direct geo lookup for verified exit IP failed: {error}",
+            "warn",
+            event="geo_lookup_unavailable",
+            ip=ip,
+        )
+        return None
+
+
+def apply_geo_to_fingerprint(fp: dict, geo: dict | None, profile_dir: str | None = None):
+    """Apply direct IP geolocation after Chrome has established the exit lock."""
+    if not geo:
+        return
+    for key, value in geo.items():
+        if value is not None:
+            fp[key] = value
+    fp["geoLocked"] = True
+    if profile_dir:
+        try:
+            with open(os.path.join(profile_dir, "fingerprint.json"), "w") as fpf:
+                json.dump(fp, fpf, indent=2)
+        except Exception as error:
+            log(f"Geo fingerprint save failed: {error}")
 
 
 def _proxy_country_hint(proxy_url: str) -> str:
@@ -2055,14 +2224,16 @@ def main():
     password          = data.get("password", "")
     totp_secret       = data.get("totp")
     proxy             = data.get("proxy")
-    # The Node runner sends the exact URL assigned to Chrome. Keep the
-    # pre-flight and browser paths identical so a passing pre-flight proves
-    # that the browser will use a reachable proxy.
+    # The Node runner sends the exact URL assigned to this account's Chrome
+    # session. Chrome is the only in-account proxy consumer.
     proxy_for_ip_check = data.get("proxyForIpCheck") or proxy
-    require_stable_proxy_ip = bool(data.get("requireStableProxyIp", False))
+    require_stable_proxy_ip = bool(data.get("requireStableProxyIp", True))
+    proxy_session_id  = data.get("proxySessionId")
+    proxy_sticky_mode = data.get("proxyStickyMode")
     fresh_profile     = bool(data.get("freshProfile", False))
 
     _t0 = time.time()
+    start_proxy_continuity(proxy_session_id, proxy_sticky_mode)
     debug_event("account", "Account browser check initialized", event="account_initialized")
     debug_server_ip()
     debug_proxy_details(proxy)
@@ -2072,71 +2243,9 @@ def main():
         proxy_for_ip_check, require_stable_proxy_ip,
     )
 
-    # Auto-retry up to 3 times if Google blocked automation detection.
-    # Generic sticky-session proxies get a fresh ID on retries. Providers
-    # whose credentials do not include a session tag keep their issued URL
-    # unchanged rather than mutating an unsupported username format.
-    import re as _re
-    def _new_session_proxy(proxy_url: str | None) -> str | None:
-        """Replace -session-XXXX in proxy username with a fresh random ID."""
-        if not proxy_url:
-            return proxy_url
-        try:
-            from urllib.parse import urlparse
-            if urlparse(proxy_url).hostname == "rp.scrapegw.com":
-                return proxy_url
-        except Exception:
-            pass
-        new_id = ''.join(random.choices('abcdefghijklmnopqrstuvwxyz0123456789', k=8))
-        replaced = _re.sub(r'-session-[a-z0-9]+', f'-session-{new_id}', proxy_url)
-        if replaced == proxy_url:
-            # No existing session tag — try to inject before the colon separator
-            replaced = _re.sub(r'^(https?://[^:]+)', r'\1-session-' + new_id, proxy_url)
-        return replaced
-
-    _blocked_reason = result.get("reason", "")
-
-    def _is_retriable(res: dict) -> bool:
-        """Return True if the result is something we should auto-retry with a fresh proxy IP."""
-        st  = res.get("status", "")
-        rsn = res.get("reason", "").lower()
-        # Automation blocks
-        if st == "verification_required" and any(x in rsn for x in [
-            "automation detected", "couldn't sign you in", "blocked this browser",
-            "not be secure", "blocked", "rejected",
-        ]):
-            return True
-        # Chrome crash / OOM / spawn failure — retry may succeed with fresh launch slot
-        if st == "unknown" and any(x in rsn for x in [
-            "chrome launch failed", "oom", "signal", "killed",
-            "failed to spawn", "exit code", "timed out",
-        ]):
-            return True
-        return False
-
-    for _retry_n in range(3):
-        if not _is_retriable(result):
-            break
-        _retry_proxy = _new_session_proxy(proxy)
-        _debug_proxy_retries += 1
-        debug_event(
-            "proxy",
-            f"Browser retry {_retry_n + 1}/3 after retriable result: {result.get('reason', 'unknown')}",
-            "warn",
-            event="browser_retry",
-            retry=_retry_n + 1,
-            retries=3,
-        )
-        debug_proxy_details(_retry_proxy)
-        log(f"{email} — retriable result ({result.get('status')}) on attempt {_retry_n+1}/3, retrying with fresh profile + new proxy IP…")
-        result = check_gmail(
-            email, password, totp_secret, _retry_proxy, True,
-            _retry_proxy, require_stable_proxy_ip,
-        )
-        _blocked_reason = result.get("reason", "")
-
     result["category"] = browser_result_category(result)
     result["durationMs"] = int((time.time() - _t0) * 1000)
+    result.update(proxy_continuity_result())
     debug_step("Result")
     debug_event(
         "result",
@@ -2174,26 +2283,19 @@ def check_gmail(
             "totpCode": totp_code,
         }
 
-    # ── Proxy preflight — MUST succeed before Xvfb/Chrome are ever started ───
-    # Verifies the EXACT sticky proxy URL Chrome will use below (same string
-    # passed to the auth extension) is alive and returns an exit IP. A dead
-    # or misconfigured proxy is now caught here — before Xvfb/Chrome/locks are
-    # allocated — instead of only after a full (wasted) Chrome launch.
+    # ── Do not preflight through requests ────────────────────────────────────
+    # A requests preflight opens its own upstream HTTP CONNECT connection. Some
+    # residential gateways choose an exit per CONNECT, so doing that before
+    # Chrome can rotate the account before its first browser request. Chrome
+    # therefore establishes the initial exit identity itself below; no separate
+    # process is allowed to touch the account proxy while it is running.
     preflight_ip: str | None = None
     if proxy:
         debug_step("Proxy Verify")
-        log("Proxy preflight — connecting through the exact assigned proxy before Chrome starts…")
-        _pf = preflight_proxy(proxy)
-        if not _pf["ok"]:
-            log(f"Proxy preflight FAILED — Chrome will NOT be launched: {_pf['error']}")
-            return {
-                "status": "unknown",
-                "reason": f"Proxy preflight failed — proxy connect nahi hua: {_pf['error']}",
-                "totpCode": totp_code,
-            }
-        preflight_ip = _pf["ip"]
-        debug_ip("Proxy Exit IP", preflight_ip)
-        log("Proxy preflight OK — launching Chrome through the assigned proxy")
+        log(
+            "Proxy Verify is reserved for Chrome's first authenticated request; "
+            "skipping external proxy preflight to avoid a second upstream connection"
+        )
 
     debug_step("Open Chrome")
     display = ensure_xvfb()
@@ -2235,7 +2337,10 @@ def check_gmail(
     log(f"Chrome profile prepared (fresh={fresh_profile})")
 
     # ── Load or generate unique fingerprint (fresh_profile → always new) ──────
-    fp = get_or_create_fingerprint(profile_dir, proxy=proxy)
+    # Geo is applied only after Chrome has locked the initial exit IP. Calling
+    # get_or_create_fingerprint(..., proxy=proxy) would run requests through the
+    # gateway and create another upstream connection before Chrome starts.
+    fp = get_or_create_fingerprint(profile_dir, proxy=None)
     fp_summary = (f"{fp['model']} | {fp['webglRenderer']} | "
                   f"{fp['screenW']}x{fp['screenH']} dpr={fp['dpr']} | canvas={fp['canvasSeed']}")
     geo_info = (f"tz={fp.get('timezone','?')} lang={fp.get('language','?')} "
@@ -2271,8 +2376,8 @@ def check_gmail(
                 log(f"Proxy auth extension configured (headless={headless})")
                 debug_event(
                     "proxy",
-                    "Local proxy auth extension started",
-                    event="local_proxy_start",
+                    "Chrome proxy auth extension configured",
+                    event="chrome_proxy_auth_start",
                 )
             else:
                 options.add_argument(
@@ -2331,7 +2436,7 @@ def check_gmail(
             )
             os.environ["DISPLAY"] = f":{_disp_num}"
             log(f"Private Xvfb on :{_disp_num} (pid={_xvfb_proc.pid})")
-            debug_event("proxy", f"LocalProxy display started on :{_disp_num}", event="local_proxy_start")
+            debug_event("browser", f"Private Xvfb display started on :{_disp_num}", event="xvfb_start")
         except Exception as _xvfb_err:
             log(f"Private Xvfb failed (:{_disp_num}): {_xvfb_err} — using shared display")
             _xvfb_proc = None
@@ -2449,12 +2554,12 @@ def check_gmail(
     except Exception as e:
         log(f"CDP timezone/locale warning (non-fatal): {e}")
 
-    # Verify Chrome's own network path before entering the Gmail flow.  The
-    # pre-flight API check uses Python requests, which cannot prove Chrome is
-    # proxied.  Do not continue with a direct Replit connection if the browser
-    # fails to obtain an exit IP through its configured proxy.
+    # Verify Chrome's own network path before entering the Gmail flow. This is
+    # the FIRST permitted proxy request for the account and therefore locks the
+    # authoritative Initial Exit IP. Do not continue if Chrome cannot obtain it.
     if proxy:
         try:
+            debug_step("Proxy Verify")
             driver.get("https://api.ipify.org/?format=json")
             time.sleep(0.5)
             _exit_payload = json.loads(driver.find_element(By.TAG_NAME, "body").text)
@@ -2462,16 +2567,33 @@ def check_gmail(
             if not exit_ip:
                 raise ValueError("IP service returned no IP address")
             log("Chrome proxy exit IP verified")
-            debug_ip("Chrome Exit IP", exit_ip)
-            if preflight_ip and exit_ip != preflight_ip:
-                if require_stable_proxy_ip:
-                    raise ValueError(
-                        f"Sticky session broke — preflight IP {preflight_ip} != Chrome IP {exit_ip}"
-                    )
-                log(
-                    "Provider rotates exit IP between connections; Chrome proxy "
-                    "was verified and will continue without a sticky-IP equality check"
+            preflight_ip = exit_ip
+            if observe_proxy_exit_ip("chrome", exit_ip):
+                raise ValueError(
+                    f"Sticky session broke before login: {proxy_continuity_result().get('ipChangeReason')}"
                 )
+
+            # Geo is a direct lookup of the already verified IP, not another
+            # request through the proxy. The account proxy stays exclusive to
+            # Chrome from this point through final verification and logout.
+            _initial_geo = geo_lookup_ip(exit_ip)
+            apply_geo_to_fingerprint(fp, _initial_geo, profile_dir)
+            if _initial_geo:
+                try:
+                    driver.execute_cdp_cmd(
+                        "Emulation.setTimezoneOverride",
+                        {"timezoneId": fp["timezone"]},
+                    )
+                    driver.execute_cdp_cmd(
+                        "Emulation.setLocaleOverride",
+                        {"locale": fp["language"]},
+                    )
+                    log(
+                        "Verified-exit geo applied to Chrome → "
+                        f"{fp['timezone']} / {fp['language']}"
+                    )
+                except Exception as _geo_cdp_error:
+                    log(f"Verified-exit geo CDP update warning: {_geo_cdp_error}")
         except Exception as e:
             log(f"Chrome proxy verification failed: {e}")
             try:
@@ -2499,39 +2621,20 @@ def check_gmail(
         debug_step("Google")
         _login_result = _do_login(driver, email, password, totp_code, totp_secret, fresh_profile)
 
-        # ── Post-login geo fallback (driver still open here!) ──────────────────
-        # If geo lookup failed at fingerprint time (fp has no "ip"), try now —
-        # Chrome just proved the proxy works. Driver is still open so CDP re-injection
-        # actually takes effect for this session (not after quit like before).
-        # Use _retries=1: one round tries all 3 services — no need for more.
-        if not fp.get("ip") and (proxy_for_ip_check or proxy):
-            _fb_proxy = proxy_for_ip_check or proxy
-            log("Post-login geo fallback: fingerprint has no IP, retrying geo lookup now…")
-            _fallback_geo = geo_lookup_proxy(_fb_proxy, _label="post-login", _retries=1)
-            if _fallback_geo:
-                for _k, _v in _fallback_geo.items():
-                    if _v is not None:
-                        fp[_k] = _v
-                fp["geoLocked"] = True
-                # Persist so next check reads cached geo instantly
-                _fp_path = os.path.join(profile_dir, "fingerprint.json")
-                try:
-                    with open(_fp_path, "w") as _fpf:
-                        json.dump(fp, _fpf, indent=2)
-                    log(f"Post-login geo saved → {fp.get('ip')} | {fp.get('city')}, {fp.get('countryCode')}")
-                except Exception as _fpe:
-                    log(f"Post-login geo fingerprint save failed: {_fpe}")
-                # Re-inject correct timezone + language into the STILL-OPEN Chrome via CDP
-                try:
-                    driver.execute_cdp_cmd("Emulation.setTimezoneOverride",
-                                           {"timezoneId": fp["timezone"]})
-                    driver.execute_cdp_cmd("Emulation.setLocaleOverride",
-                                           {"locale": fp["language"]})
-                    log(f"Post-login CDP tz/lang re-applied → {fp['timezone']} / {fp['language']}")
-                except Exception as _cdp_tz:
-                    log(f"Post-login CDP re-apply skipped (non-fatal): {_cdp_tz}")
-            else:
-                log("⚠️ Post-login geo fallback also failed — fingerprint timezone may not match exit IP.")
+        # ── Final Chrome exit assertion, before browser cleanup/logout ─────────
+        # This is deliberately in Chrome rather than requests: no second
+        # process may open an upstream proxy connection for the active account.
+        if proxy:
+            debug_step("Final Exit")
+            driver.get("https://api.ipify.org/?format=json")
+            time.sleep(0.5)
+            _final_payload = json.loads(driver.find_element(By.TAG_NAME, "body").text)
+            _final_exit_ip = _final_payload.get("ip")
+            if not _final_exit_ip:
+                raise ValueError("Final Chrome IP service returned no IP address")
+            if observe_proxy_exit_ip("final", _final_exit_ip):
+                raise ValueError(proxy_continuity_result().get("ipChangeReason"))
+            exit_ip = _final_exit_ip
 
     except Exception as e:
         log(f"Login exception: {e}")
@@ -2543,7 +2646,7 @@ def check_gmail(
             pass
         _cleanup(proxy_ext_path, _xvfb_proc)
         if proxy_ext_path:
-            debug_event("proxy", "Local proxy auth extension stopped", event="local_proxy_stop")
+            debug_event("proxy", "Chrome proxy auth extension stopped", event="chrome_proxy_auth_stop")
         # Release Chrome session slot — next queued account can now start its Chrome
         try:
             fcntl.flock(_session_lock_fd, fcntl.LOCK_UN)
@@ -2553,9 +2656,10 @@ def check_gmail(
             pass
 
     _login_result["exitIp"] = exit_ip
+    _login_result.update(proxy_continuity_result())
     _login_result["fingerprint"] = fp_summary
-    # Build fingerprintData AFTER post-login geo fallback so it shows the updated
-    # timezone + geoLocked=True (not the stale random values from before fallback)
+    # Build fingerprintData after applying the direct lookup of Chrome's verified
+    # exit IP so it reflects the IP-bound timezone and locale.
     _FP_DISPLAY_KEYS = (
         "model", "androidVersion", "chromeVersion", "platform",
         "screenW", "screenH", "dpr",
@@ -2568,13 +2672,13 @@ def check_gmail(
     )
     _login_result["fingerprintData"] = {k: fp[k] for k in _FP_DISPLAY_KEYS if k in fp}
 
-    # Full IP details from fingerprint (includes post-login fallback result if applicable)
+    # Full IP details come from the direct lookup of Chrome's verified exit IP.
     if fp.get("ip"):
         _login_result["ipInfo"] = {k: fp.get(k) for k in ("ip","city","district","zip","region","country","continent","continentCode","countryCode","isp","org","as","asname","reverse","currency","offset","mobile","proxy","hosting") if fp.get(k) is not None}
         log(f"Exit IP: {fp.get('ip')} | {fp.get('city')}, {fp.get('countryCode')} | {fp.get('isp')}")
     else:
         _login_result["ipInfo"] = None
-        log("Exit IP: unavailable (geo lookup failed at fingerprint time and post-login fallback)")
+        log("Exit IP: unavailable (direct geo lookup of Chrome exit IP failed)")
     return _login_result
 
 

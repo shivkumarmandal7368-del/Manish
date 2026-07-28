@@ -79,10 +79,14 @@ export interface BrowserLoginResult {
   totpCode: string | null;
   debugScreenshot?: string;
   exitIp?: string;
+  initialExitIp?: string;
+  finalExitIp?: string;
+  ipChanged?: boolean;
+  ipChangeReason?: string;
   ipInfo?: IpInfo;
   fingerprint?: string;
   fingerprintData?: FingerprintData;
-  proxySession?: string;   // unique sticky-session ID → proof of different IP per account
+  proxySession?: string;   // account-scoped sticky session/trace ID
   durationMs?: number;     // how long this account took end-to-end (ms)
 }
 
@@ -138,13 +142,21 @@ function getPython3(): string {
  */
 function prepareAccountProxy(proxyUrl: string, sessionId: string): {
   proxyUrl: string;
-  sessionId?: string;
+  sessionId: string;
+  stickyMode: "provider-session" | "provider-managed";
   requiresStableExitIp: boolean;
 } {
   try {
     const u = new URL(proxyUrl);
     if (!u.username) {
-      return { proxyUrl, requiresStableExitIp: false };
+      return {
+        proxyUrl,
+        sessionId,
+        stickyMode: "provider-managed",
+        // The URL has no username to decorate, but matching IPs remain a hard
+        // account-level requirement and the Python runner will fail closed.
+        requiresStableExitIp: true,
+      };
     }
 
     // This gateway accepts the provider-issued credential string exactly as
@@ -153,7 +165,15 @@ function prepareAccountProxy(proxyUrl: string, sessionId: string): {
     // suffix. Preserve the working URL byte-for-byte instead of assuming this
     // provider supports the generic sticky-session convention.
     if (u.hostname.toLowerCase() === "rp.scrapegw.com") {
-      return { proxyUrl, requiresStableExitIp: false };
+      return {
+        proxyUrl,
+        sessionId,
+        stickyMode: "provider-managed",
+        // This provider's credential is opaque. It must itself keep one exit
+        // stable; any observed change is a failed account, never an allowed
+        // rotation.
+        requiresStableExitIp: true,
+      };
     }
 
     const username = decodeURIComponent(u.username);
@@ -161,11 +181,17 @@ function prepareAccountProxy(proxyUrl: string, sessionId: string): {
     return {
       proxyUrl: u.toString(),
       sessionId,
+      stickyMode: "provider-session",
       requiresStableExitIp: true,
     };
   } catch {}
   // Fallback: plain  host:port:user:pass  or unrecognised format — return as-is
-  return { proxyUrl, requiresStableExitIp: false };
+  return {
+    proxyUrl,
+    sessionId,
+    stickyMode: "provider-managed",
+    requiresStableExitIp: true,
+  };
 }
 
 function randomSessionId(): string {
@@ -190,9 +216,11 @@ async function checkOneAccount(
   email: string,
   password: string,
   totpSecret?: string,
-  proxy?: string,           // exact proxy URL — used by Chrome and pre-flight checks
+  proxy?: string,           // exact account-scoped proxy URL used by Chrome
   freshProfile = false,
   requiresStableExitIp = false,
+  proxySessionId?: string,
+  proxyStickyMode?: "provider-session" | "provider-managed",
   killSet?: Set<ChildProcess>, // shared set — caller kills all procs on abort
   onDebug?: (event: BrowserDebugEvent) => void,
 ): Promise<BrowserLoginResult> {
@@ -207,11 +235,13 @@ async function checkOneAccount(
     password,
     totp: totpSecret ?? null,
     proxy: proxy ?? null,
-    // The Python runner must use the exact same URL for its inexpensive
-    // pre-flight and Chrome itself. A base/sticky split can validate one exit
-    // node then launch the browser against a different or invalid one.
+    // Retained for the Python input contract. IP verification is performed in
+    // Chrome only so no separate process can open an upstream proxy connection
+    // before or during the account session.
     proxyForIpCheck: proxy ?? null,
     requireStableProxyIp: requiresStableExitIp,
+    proxySessionId: proxySessionId ?? null,
+    proxyStickyMode: proxyStickyMode ?? null,
     freshProfile,
   });
 
@@ -330,6 +360,10 @@ async function checkOneAccount(
           totpCode: parsed.totpCode ?? totpCode,
           debugScreenshot: parsed.debugScreenshot ?? undefined,
           exitIp: parsed.exitIp ?? undefined,
+          initialExitIp: parsed.initialExitIp ?? undefined,
+          finalExitIp: parsed.finalExitIp ?? undefined,
+          ipChanged: typeof parsed.ipChanged === "boolean" ? parsed.ipChanged : undefined,
+          ipChangeReason: parsed.ipChangeReason ?? undefined,
           ipInfo: parsed.ipInfo ?? undefined,
           fingerprint: parsed.fingerprint ?? undefined,
           fingerprintData: parsed.fingerprintData ?? undefined,
@@ -440,7 +474,7 @@ export async function browserLoginCheck(
       console.log(
         `[BROWSER] Account → proxy slot ${
           proxies && proxies.length > 0 ? (idx % proxies.length) + 1 : "single"
-        } | sticky=${preparedProxy?.sessionId ? "enabled" : "provider-managed"} | fresh=${freshProfile}`,
+        } | sticky=${preparedProxy?.stickyMode ?? "none"} | session=${preparedProxy?.sessionId ?? "none"} | fresh=${freshProfile}`,
       );
       // Notify frontend that this account is now actively being checked
       const proxyDescription = describeProxy(assignedProxy);
@@ -463,6 +497,8 @@ export async function browserLoginCheck(
         cred.email, cred.password, cred.totp,
         assignedProxy, freshProfile,
         preparedProxy?.requiresStableExitIp,
+        preparedProxy?.sessionId,
+        preparedProxy?.stickyMode,
         killSet,  // pass kill-set so proc is registered for immediate SIGKILL on abort
         onDebug,
       ).catch(

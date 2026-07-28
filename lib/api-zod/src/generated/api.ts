@@ -69,7 +69,12 @@ export const BrowserCheckEmailsResponse = zod.object({
   "status": zod.enum(['opened', 'verification_required', 'wrong_password', '2fa_required', 'unknown']).describe('opened = mailbox opened; verification_required = phone\/device verify needed; wrong_password = bad credentials; 2fa_required = 2FA code needed but not provided; unknown = error'),
   "category": zod.enum(['open', 'not_open', 'delete', 'unknown']).optional().describe('Stable UI category: open, not_open, delete, or unknown'),
   "reason": zod.string(),
-  "totpCode": zod.string().nullish()
+  "totpCode": zod.string().nullish(),
+  "exitIp": zod.string().optional().describe('The final exit IP observed from inside Chrome.'),
+  "initialExitIp": zod.string().optional().describe('The first exit IP observed from inside Chrome after the account proxy session was locked.'),
+  "finalExitIp": zod.string().optional().describe('The final exit IP observed from inside Chrome immediately before cleanup.'),
+  "ipChanged": zod.boolean().optional().describe('Whether any Chrome-observed exit IP differed from the locked initial exit IP.'),
+  "ipChangeReason": zod.string().optional().describe('Provider-side continuity failure reason when ipChanged is true.')
 })),
   "total": zod.number(),
   "opened": zod.number(),

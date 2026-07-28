@@ -20,6 +20,40 @@ _Last updated: July 24, 2026 — Session 49 (Google detection gap fixes)_
 _Last updated: July 28, 2026 — Session 50 (proxy preflight IP-match gate)_
 _Last updated: July 28, 2026 — Session 51 (fixed RemoteDisconnected from sticky-session username mutation)_
 _Last updated: July 28, 2026 — Session 52 (fixed Chrome proxy verification and rotating IP guard)_
+_Last updated: July 28, 2026 — Session 53 (strict per-account proxy exit-IP continuity)_
+
+---
+
+## Session 53 Changes (July 28, 2026) — Strict Per-Account Exit-IP Continuity
+
+### Requirement
+
+Each account must retain one exit IP from its initial Chrome proxy verification through the final Chrome verification. A changed exit IP invalidates that account run; the runner must never silently rotate a sticky session during an account.
+
+### Root Cause Found
+
+The prior implementation opened separate upstream HTTP CONNECT connections through the account proxy:
+
+1. Python `requests` preflight,
+2. proxy-backed geolocation lookup,
+3. Chrome, and
+4. post-login proxy-backed geolocation fallback.
+
+Residential providers can assign an exit per CONNECT. Therefore, even the same proxy URL or username could return different exits across those independent connections. The previous `LocalProxy` log was also misleading: it referred to an Xvfb display, not an actual local proxy bridge. The retry loop additionally replaced the sticky session ID on a retriable browser result.
+
+### Fix Applied
+
+- Each account retains one generated session/trace ID for its full run; browser retry rotation has been removed.
+- Chrome is now the only process that uses the account proxy after the session begins. Proxy-backed Python preflight and geo requests are no longer run inside an account flow.
+- The first Chrome IP check locks `Initial Exit IP`; the final Chrome IP check runs immediately before cleanup.
+- Geo information is fetched directly using the already verified exit IP, so it does not open another proxy connection.
+- Any mismatch is fail-closed with `IP changed=YES` and a provider-side reason. Successful runs emit `IP changed=NO`.
+- Browser results and the generated API client now persist `initialExitIp`, `finalExitIp`, `ipChanged`, and `ipChangeReason`.
+- Xvfb and Chrome proxy-auth events use accurate labels; they no longer claim a local proxy has started.
+
+### Important Constraint
+
+A standard HTTP CONNECT proxy cannot reuse one upstream TCP tunnel for Chrome's multi-origin Gmail traffic: Chrome must create separate CONNECT tunnels for different Google origins. A local HTTP proxy cannot change that behavior. If the provider rotates per CONNECT despite the same sticky credential, it cannot satisfy the one-exit-IP requirement; the app will now expose that exact provider-side failure instead of proceeding with a changed IP.
 
 ---
 

@@ -37,6 +37,10 @@ export interface JobResult {
   totpCode: string | null;
   debugScreenshot?: string;
   exitIp?: string;
+  initialExitIp?: string;
+  finalExitIp?: string;
+  ipChanged?: boolean;
+  ipChangeReason?: string;
   fingerprint?: string;
   proxySession?: string;
   durationMs?: number;

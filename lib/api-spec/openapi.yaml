@@ -271,6 +271,21 @@ components:
           type: string
         totpCode:
           type: ["string", "null"]
+        exitIp:
+          type: string
+          description: "The final exit IP observed from inside Chrome."
+        initialExitIp:
+          type: string
+          description: "The first exit IP observed from inside Chrome after the account proxy session was locked."
+        finalExitIp:
+          type: string
+          description: "The final exit IP observed from inside Chrome immediately before cleanup."
+        ipChanged:
+          type: boolean
+          description: "Whether any Chrome-observed exit IP differed from the locked initial exit IP."
+        ipChangeReason:
+          type: string
+          description: "Provider-side continuity failure reason when ipChanged is true."
 
     BrowserCheckResponse:
       type: object
