@@ -3930,14 +3930,39 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
     _totp_attempt = 0
 
     def _finalize_post_totp(reason: str) -> dict:
-        """Take the required final snapshot and classify without further navigation."""
-        time.sleep(2)
+        """
+        Wait for the final Google page, navigate through simple interstitials
+        (signin/continue, uplevelingstep, gds.google.com) to reach Gmail, then
+        classify and return. No authentication actions are taken here — this is
+        purely post-auth navigation to the inbox.
+        """
+        # Poll up to 20 s for the URL to settle on mail.google.com or an
+        # interstitial we can dismiss with one direct navigation.
+        _settle_deadline = time.time() + 20
+        while time.time() < _settle_deadline:
+            _u = driver.current_url
+            _h = get_hostname(_u)
+            if "mail.google.com" in _h:
+                break
+            # Known post-auth interstitials → navigate straight to inbox
+            if any(x in _u for x in ("signin/continue", "uplevelingstep",
+                                      "gds.google.com", "/o/oauth2/auth")):
+                log(f"{email} — Post-auth interstitial ({_u[:70]}), navigating to inbox")
+                try:
+                    driver.get("https://mail.google.com/mail/u/0/#inbox")
+                except Exception:
+                    pass
+                rand_sleep(1500, 2500)
+                break
+            time.sleep(0.4)
+
+        # Final settle + screenshot exactly at the terminal state.
+        rand_sleep(800, 1200)
         _final_url, _final_text = page_state()
         _final_shot = screenshot_b64()
         log(f"{email} — Final post-password page ({reason}): {_final_url[:120]}")
         _final_result = classify(_final_url, _final_text)
         if _final_result:
-            # Preserve the screenshot taken exactly at the terminal state.
             _final_result["debugScreenshot"] = _final_shot or _final_result.get("debugScreenshot")
             return _final_result
         return {
