@@ -115,6 +115,13 @@ class ChallengeSurfaceTests(unittest.TestCase):
         self.assertIn("if _tried_another_way:", self.post_password_flow)
         self.assertIn("if _clicked_authenticator:", self.post_password_flow)
 
+    def test_selection_waits_for_the_authenticator_card_before_its_one_click(self):
+        wait_call = self.post_password_flow.index("_wait_for_authenticator_option()")
+        click_call = self.post_password_flow.index("_click_authenticator_option()")
+        self.assertLess(wait_call, click_call)
+        self.assertIn("data-challengetype", self.source)
+        self.assertIn("Google updates the URL before asynchronously mounting its", self.source)
+
     def test_totp_can_repeat_only_while_the_current_url_is_totp(self):
         self.assertIn('if "/challenge/totp" in url:', self.post_password_flow)
         self.assertEqual(

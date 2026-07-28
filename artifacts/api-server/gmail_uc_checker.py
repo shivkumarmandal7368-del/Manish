@@ -3694,6 +3694,45 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 )
                 return False
 
+    def _wait_for_authenticator_option(timeout: int = 12) -> bool:
+        """
+        Wait for the Authenticator card to finish rendering after the selection
+        URL appears. Google updates the URL before asynchronously mounting its
+        methods, so an immediate click lookup races the DOM.
+        """
+        _deadline = min(time.time() + timeout, _login_deadline)
+        while time.time() < _deadline:
+            try:
+                _has_card = bool(driver.execute_script("""
+                    function visible(el) {
+                        if (!el) return false;
+                        var style = window.getComputedStyle(el);
+                        var rect = el.getBoundingClientRect();
+                        return style.display !== 'none' && style.visibility !== 'hidden'
+                            && style.opacity !== '0' && rect.width > 0 && rect.height > 0;
+                    }
+                    return Array.from(document.querySelectorAll(
+                        '[data-challengetype="6"], [data-challengetype], '
+                        + '[role="button"], [role="listitem"], button, a, div'
+                    )).some(function(el) {
+                        var text = ((el.innerText || el.textContent || '') + '')
+                            .replace(/\\s+/g, ' ').trim().toLowerCase();
+                        return visible(el) && (
+                            el.getAttribute('data-challengetype') === '6'
+                            || text.indexOf('get a verification code from the') !== -1
+                            || text.indexOf('google authenticator') !== -1
+                            || text.indexOf('authenticator app') !== -1
+                        );
+                    });
+                """))
+                if _has_card:
+                    return True
+            except Exception as _render_wait_error:
+                log(f"{email} — Authenticator render wait inspection failed: {_render_wait_error}")
+                break
+            time.sleep(0.25)
+        return False
+
     def _enter_fresh_totp(attempt_label: str = "") -> bool:
         """
         Generate a completely fresh TOTP code (waiting for a clean window if the
@@ -3906,6 +3945,10 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 }
             _clicked_authenticator = True
             debug_step("Authenticator")
+            if not _wait_for_authenticator_option():
+                return _complete_post_password_flow(
+                    "Google Authenticator option did not render on the selection page"
+                )
             if not _click_authenticator_option():
                 return _complete_post_password_flow(
                     "Google Authenticator option was unavailable"
