@@ -2775,6 +2775,31 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         except Exception:
             return ""
 
+    def is_mobile_gmail_url(url: str) -> bool:
+        """Return whether this is Gmail's mobile HTML mailbox route."""
+        try:
+            from urllib.parse import urlparse
+            parsed = urlparse(url)
+            host = parsed.hostname or ""
+            return (
+                (host == "mail.google.com" or host.endswith(".mail.google.com"))
+                and parsed.path.lower().startswith("/mail/mu")
+            )
+        except Exception:
+            return False
+
+    def has_mobile_gmail_mailbox_content(text: str) -> bool:
+        """
+        Gmail's /mail/mu route does not expose the desktop Compose selectors.
+        Require mobile mailbox navigation/content before treating the URL as open.
+        """
+        low = text.lower()
+        if "sign in" in low or "create an account" in low:
+            return False
+        return any(marker in low for marker in (
+            "inbox", "compose", "starred", "sent", "drafts",
+        ))
+
     def classify(
         url: str,
         text: str,
@@ -2785,9 +2810,10 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         host = get_hostname(url)
         # Must literally BE at mail.google.com — not just have it in a ?continue= param
         at_mailbox = host == "mail.google.com" or host.endswith(".mail.google.com")
+        is_mobile_mailbox = is_mobile_gmail_url(url)
 
         has_compose = False
-        if at_mailbox:
+        if at_mailbox and not is_mobile_mailbox:
             try:
                 has_compose = len(driver.find_elements(By.CSS_SELECTOR,
                     '[gh="cm"],[data-tooltip="Compose"],[aria-label="Compose"]')) > 0
@@ -2802,9 +2828,13 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 or ("primary" in text and at_mailbox)
             )
 
-        # A Gmail-looking URL alone is not proof that the mailbox loaded.  OPEN
-        # requires visible inbox or compose evidence from the rendered mailbox.
-        if at_mailbox and (has_compose or has_inbox_text):
+        has_mobile_mailbox = (
+            is_mobile_mailbox and has_mobile_gmail_mailbox_content(text)
+        )
+
+        # A Gmail-looking URL alone is not proof that the mailbox loaded. OPEN
+        # requires rendered desktop inbox/compose or mobile mailbox content.
+        if at_mailbox and (has_compose or has_inbox_text or has_mobile_mailbox):
             rand_sleep(500, 800)
             shot = final_screenshot or screenshot_b64()
             # ── Logout only on fresh_profile=True (profile gets wiped anyway) ──────
@@ -3771,6 +3801,37 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             time.sleep(0.25)
         return page_state()
 
+    def _wait_for_mobile_gmail_mailbox(
+        current_url: str, current_text: str, timeout: int = 20
+    ) -> tuple[str, str]:
+        """
+        /mail/mu is Gmail's mobile mailbox. Wait for its inbox UI to render
+        before taking a final screenshot or marking the account as opened.
+        """
+        if not is_mobile_gmail_url(current_url):
+            return current_url, current_text
+
+        log(f"{email} — Mobile Gmail URL reached; waiting for mailbox to render")
+        _deadline = min(time.time() + timeout, _login_deadline)
+        _latest_url, _latest_text = current_url, current_text
+        while time.time() < _deadline:
+            _latest_url, _latest_text = page_state()
+            if not is_mobile_gmail_url(_latest_url):
+                return _latest_url, _latest_text
+
+            if has_mobile_gmail_mailbox_content(_latest_text):
+                try:
+                    _ready_state = driver.execute_script("return document.readyState")
+                except Exception:
+                    _ready_state = ""
+                if _ready_state == "complete":
+                    log(f"{email} — Mobile Gmail mailbox rendered")
+                    return _latest_url, _latest_text
+            time.sleep(0.25)
+
+        log(f"{email} — Mobile Gmail mailbox render wait ended without a settled inbox")
+        return _latest_url, _latest_text
+
     def _click_optional_page_action(labels: list[str]) -> bool:
         try:
             return bool(driver.execute_script("""
@@ -3832,6 +3893,9 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         # left. Do not add a fixed delay or inspect/act on challenge URLs again.
         _final_url, _final_text = page_state()
         _final_url, _final_text = _wait_for_signin_continue_redirect(
+            _final_url, _final_text
+        )
+        _final_url, _final_text = _wait_for_mobile_gmail_mailbox(
             _final_url, _final_text
         )
         _final_screenshot = screenshot_b64()

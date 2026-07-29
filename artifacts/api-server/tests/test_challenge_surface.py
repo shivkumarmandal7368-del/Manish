@@ -179,6 +179,21 @@ class ChallengeSurfaceTests(unittest.TestCase):
             self.source,
         )
 
+    def test_mobile_gmail_url_waits_for_render_before_final_screenshot(self):
+        self.assertIn("def is_mobile_gmail_url(url: str) -> bool:", self.source)
+        self.assertIn('parsed.path.lower().startswith("/mail/mu")', self.source)
+        self.assertIn("def has_mobile_gmail_mailbox_content(text: str) -> bool:", self.source)
+        self.assertIn("def _wait_for_mobile_gmail_mailbox(", self.post_password_flow)
+        self.assertIn(
+            "_final_url, _final_text = _wait_for_mobile_gmail_mailbox(",
+            self.post_password_flow,
+        )
+        mobile_wait = self.post_password_flow.index(
+            "_final_url, _final_text = _wait_for_mobile_gmail_mailbox("
+        )
+        screenshot = self.post_password_flow.index("_final_screenshot = screenshot_b64()")
+        self.assertLess(mobile_wait, screenshot)
+
 
 if __name__ == "__main__":
     unittest.main()

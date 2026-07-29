@@ -26,6 +26,32 @@ _Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
 
 ---
 
+## Session 60 Changes (July 29, 2026) — Mobile Gmail Mailbox Completion
+
+### Requirement
+
+When Google sends the browser to Gmail’s mobile HTML route (`mail.google.com/mail/mu...`), Browser Check must wait for the mobile mailbox UI to render before taking the final screenshot, then report the account as OPEN.
+
+### Fix Applied
+
+- Added explicit detection for the `/mail/mu` mobile Gmail route.
+- Added a bounded render wait for visible mobile mailbox content and a complete document state before final screenshot capture.
+- Mobile Gmail uses mailbox navigation/content evidence instead of desktop-only Compose selectors, then returns the normal `opened` status.
+
+### Verification
+
+- `python3 -m py_compile artifacts/api-server/gmail_uc_checker.py` passes.
+- `python3 -m unittest artifacts/api-server/tests/test_challenge_surface.py` passes (14 tests).
+- API workflow restarted and `/api/healthz` returns `{"status":"ok"}`.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `artifacts/api-server/tests/test_challenge_surface.py`
+- `HANDOFF.md`
+
+---
+
 ## Session 59 Changes (July 28, 2026) — Bound Slow Direct Google Sign-In Navigation
 
 ### Problem
