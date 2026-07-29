@@ -122,14 +122,31 @@ class ChallengeSurfaceTests(unittest.TestCase):
         self.assertIn("data-challengetype", self.source)
         self.assertIn("Google updates the URL before asynchronously mounting its", self.source)
 
-    def test_totp_can_repeat_only_while_the_current_url_is_totp(self):
+    def test_totp_can_repeat_while_on_challenge_or_after_a_step_up_bounce_back(self):
         self.assertIn("if _is_totp_challenge_url(url):", self.post_password_flow)
+        # Two call sites: the original in-loop retry (while still on the
+        # challenge) and the post-settle recovery path below, which fires
+        # only if Google bounces back to a brand new TOTP challenge (a
+        # step-up re-verification, e.g. a spreauth continue URL) after
+        # briefly showing the mailbox.
         self.assertEqual(
             self.post_password_flow.count("_enter_fresh_totp("),
-            1,
+            2,
         )
         self.assertIn("if not _is_totp_challenge_url(url):", self.post_password_flow)
         self.assertIn('return _complete_post_password_flow("left TOTP challenge")', self.post_password_flow)
+
+    def test_step_up_totp_bounce_back_reuses_the_shared_attempt_budget(self):
+        # The recovery path must gate on the SAME _totp_attempt /
+        # _max_totp_attempts counters as the in-loop retry, so a genuinely
+        # stuck account (wrong secret, permanent block) still terminates
+        # instead of looping forever.
+        self.assertIn("nonlocal _totp_attempt", self.post_password_flow)
+        self.assertIn("_is_totp_challenge_url(_final_url)", self.post_password_flow)
+        self.assertIn("_totp_attempt < _max_totp_attempts", self.post_password_flow)
+        bounce_check = self.post_password_flow.index("_is_totp_challenge_url(_final_url)")
+        second_totp_call = self.post_password_flow.index("_enter_fresh_totp(", bounce_check)
+        self.assertGreater(second_totp_call, bounce_check)
 
     def test_totp_retries_no_more_than_three_times_before_unknown(self):
         self.assertIn("_max_totp_attempts = 3", self.post_password_flow)

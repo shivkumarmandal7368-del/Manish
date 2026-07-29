@@ -23,6 +23,39 @@ _Last updated: July 28, 2026 — Session 52 (fixed Chrome proxy verification and
 _Last updated: July 28, 2026 — Session 53 (strict per-account proxy exit-IP continuity)_
 _Last updated: July 28, 2026 — Session 54 (skip unavailable Google challenge methods)_
 _Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
+_Last updated: July 29, 2026 — Session 62 (step-up TOTP bounce-back handling)_
+
+---
+
+## Session 62 Changes (July 29, 2026) — Step-Up TOTP Bounce-Back Handling (regression fix)
+
+### Problem
+
+User reported (with debug logs) that after a TOTP code was accepted, the browser briefly reached `mail.google.com/mail/mu/...` and then, ~20s later, Google sent it back to a **brand new** `/challenge/totp` page (different `TL=` token, plus `cid`, `rart`, `dsh`, and a `continue=...spreauth` marker — a step-up re-verification, not a reload of the first challenge). The checker recorded this as a final `unknown` ("Google final authentication outcome: left TOTP challenge …") instead of submitting a fresh code.
+
+### Root Cause — this was a regression
+
+Session 17 Part 3 (July 22) originally handled exactly this case ("Second TOTP request handling" — confirmed by the user at the time as normal/expected behavior for these accounts). Session 58's rewrite ("TOTP Retry Limit and Redirect Completion", July 28) replaced that state machine with a strict one-way design: `_complete_post_password_flow()` is called the moment the URL leaves `/challenge/totp`, and never resumes authentication after that — it just settles and classifies whatever is on screen. That call site is also reached from three other branches (device prompt / method selection bail-outs, and the generic post-password fallback), so it's the single terminal point for the whole flow. Session 58 didn't account for Google bouncing back to a *second* TOTP challenge after that point, so `classify()` had no case for "final URL is itself a totp challenge" and fell through to generic `unknown`. A test (`test_totp_can_repeat_only_while_the_current_url_is_totp`) explicitly locked in "exactly one `_enter_fresh_totp(` call site" as policy, which is what made the gap durable across sessions.
+
+### Fix Applied (`gmail_uc_checker.py`)
+
+- `_complete_post_password_flow()` now loops: after its existing settle sequence (skip optional cards → wait for `signin/continue` → 3-4s settle → skip cards again → refetch), if the settled URL is again a TOTP challenge (`_is_totp_challenge_url`) and attempts remain, it submits another fresh code via `_enter_fresh_totp()` and re-runs the settle sequence before classifying.
+- Reuses the existing shared `_totp_attempt` / `_max_totp_attempts` (3) budget via `nonlocal`, so this is not a separate uncapped retry loop — a genuinely stuck account (wrong secret, permanent block) still terminates in `unknown` after 3 total codes across both the in-loop and post-settle paths.
+- No fixed extra wait was added — the existing 3-4s settle window (Session 61) is reused as-is.
+
+### Verification
+
+- Reconstructed the exact reported timeline from the raw `VBC_DEBUG` log lines (`/tmp/logs/...API_Server...log`), confirming: TOTP submitted → 31s with zero URL-change events (Google's own server-side processing, not our code's wait) → briefly `mail/mu` → 20s later a *new* `/challenge/totp` URL with `spreauth`/`rart`/`dsh` params → final `unknown`.
+- Updated `tests/test_challenge_surface.py`: replaced the stale one-call-site policy test with `test_totp_can_repeat_while_on_challenge_or_after_a_step_up_bounce_back` (expects 2 call sites) and added `test_step_up_totp_bounce_back_reuses_the_shared_attempt_budget` (asserts the recovery path shares `_totp_attempt`/`_max_totp_attempts`, not a new uncapped loop).
+- `python3 -m py_compile gmail_uc_checker.py tests/test_challenge_surface.py` passes.
+- `python3 -m unittest tests/test_challenge_surface.py` passes (17 tests).
+- API workflow restarted cleanly.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `artifacts/api-server/tests/test_challenge_surface.py`
+- `HANDOFF.md`
 
 ---
 

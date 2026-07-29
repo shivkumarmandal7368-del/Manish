@@ -7,3 +7,5 @@
 - [Proxy provider opaque username](proxy-provider-username-opaque-token.md) — some gateways reject any suffix mutation of their issued username; use exact passthrough, fixed in both initial-assign and retry paths.
 - [HTTP CONNECT sticky-session limits](http-connect-sticky-session-limits.md) — a local forward proxy cannot force one exit when a provider rotates on each upstream CONNECT.
 - [Google device prompt priority](google-device-prompt-priority.md) — device-approval text takes precedence over ambiguous Google challenge URLs; only a verified mailbox is Open.
+- [Google TOTP step-up re-auth](google-totp-stepup-reauth.md) — Google can grant mailbox access then demand a second, brand-new TOTP challenge; must submit a fresh code, not treat first departure as final.
+- [Policy tests can fossilize regressions](policy-tests-fossilize-regressions.md) — a test asserting code shape (exact call-site counts) can lock in a bug as if it were intentional design.

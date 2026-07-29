@@ -3878,36 +3878,70 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
     def _complete_post_password_flow(reason: str) -> dict:
         """
         Skip any optional Google cards, settle, then capture and classify
-        the current page. This function never resumes authentication.
+        the current page. If Google bounces back to a brand new TOTP
+        challenge after briefly showing the mailbox (a step-up
+        re-verification — its own challenge token, e.g. a `spreauth`
+        continue URL — not a reload of the first challenge), submit
+        another fresh code and re-settle instead of recording that
+        challenge page as a final outcome. Bounded by the shared
+        _max_totp_attempts budget, so a genuinely stuck account still
+        terminates instead of looping forever.
         """
+        nonlocal _totp_attempt
         _optional_pages_seen: set[str] = set()
 
-        # First pass — handle cards/landing before the settle
-        _skip_optional_google_cards(_optional_pages_seen)
+        while True:
+            # First pass — handle cards/landing before the settle
+            _skip_optional_google_cards(_optional_pages_seen)
 
-        # After leaving TOTP, wait for Google's final route to settle before
-        # recording any outcome. The screenshot and classification must describe
-        # the current browser URL after redirects finish, never the first target
-        # URL observed immediately after submitting the code.
-        _final_url, _final_text = page_state()
-        _final_url, _final_text = _wait_for_signin_continue_redirect(
-            _final_url, _final_text
-        )
+            # After leaving TOTP, wait for Google's final route to settle before
+            # recording any outcome. The screenshot and classification must describe
+            # the current browser URL after redirects finish, never the first target
+            # URL observed immediately after submitting the code.
+            _final_url, _final_text = page_state()
+            _final_url, _final_text = _wait_for_signin_continue_redirect(
+                _final_url, _final_text
+            )
 
-        # Every post-TOTP route gets the same 3–4 second settle window.
-        # Then refresh state before capturing evidence from the URL that is
-        # actually on screen at that moment.
-        rand_sleep(3000, 4000)
-        _final_url, _final_text = page_state()
-        _final_url, _final_text = _wait_for_signin_continue_redirect(
-            _final_url, _final_text
-        )
+            # Every post-TOTP route gets the same 3–4 second settle window.
+            # Then refresh state before capturing evidence from the URL that is
+            # actually on screen at that moment.
+            rand_sleep(3000, 4000)
+            _final_url, _final_text = page_state()
+            _final_url, _final_text = _wait_for_signin_continue_redirect(
+                _final_url, _final_text
+            )
 
-        # Second pass — settle may have brought us to a card (e.g. landing
-        # resolved after the first pass). Skip again before classifying.
-        _skip_optional_google_cards(_optional_pages_seen)
+            # Second pass — settle may have brought us to a card (e.g. landing
+            # resolved after the first pass). Skip again before classifying.
+            _skip_optional_google_cards(_optional_pages_seen)
 
-        _final_url, _final_text = page_state()
+            _final_url, _final_text = page_state()
+
+            if (
+                _is_totp_challenge_url(_final_url)
+                and totp_secret
+                and _totp_attempt < _max_totp_attempts
+            ):
+                _totp_attempt += 1
+                log(
+                    f"{email} — Google requested another TOTP challenge after "
+                    f"{reason}; submitting a fresh code (attempt {_totp_attempt})"
+                )
+                if not _enter_fresh_totp(f"attempt {_totp_attempt} (post-settle)"):
+                    break
+                _totp_wait_deadline = min(time.time() + 15, _login_deadline)
+                while time.time() < _totp_wait_deadline:
+                    _final_url, _final_text = page_state()
+                    if not _is_totp_challenge_url(_final_url):
+                        break
+                    if _has_totp_rejection_message(_final_text):
+                        break
+                    time.sleep(0.3)
+                continue
+
+            break
+
         _final_screenshot = screenshot_b64()
         log(f"{email} — Final post-password page ({reason}): {_final_url[:120]}")
         _final_result = classify(
