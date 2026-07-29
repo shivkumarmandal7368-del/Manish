@@ -3834,37 +3834,56 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             log(f"{email} — Optional Google page action failed: {_optional_click_error}")
             return False
 
+    def _skip_optional_google_cards(seen: set[str]) -> None:
+        """
+        Skip Recovery Options and Home Address cards that Google shows
+        after a successful TOTP. Handles gds.google.com/web/landing as
+        an intermediate redirect that resolves to one of those cards.
+        Each card is dismissed at most once to prevent infinite loops.
+        """
+        _deadline = min(time.time() + 20, _login_deadline)
+        while time.time() < _deadline:
+            _opt_url, _ = page_state()
+            _opt_low = _opt_url.lower()
+
+            # Intermediate redirect page — wait for it to navigate away
+            if "gds.google.com/web/landing" in _opt_low:
+                log(f"{email} — gds.google.com/web/landing (intermediate); waiting to resolve")
+                time.sleep(0.2)
+                continue
+
+            if (
+                "gds.google.com/web/recoveryoptions" in _opt_low
+                and "recoveryoptions" not in seen
+            ):
+                seen.add("recoveryoptions")
+                log(f"{email} — Recovery Options card; clicking Skip/Not now")
+                if _click_optional_page_action(["skip", "not now", "continue", "next"]):
+                    _wait_for_url_change(_opt_url, timeout=6)
+                continue
+
+            if (
+                "gds.google.com/web/homeaddress" in _opt_low
+                and "homeaddress" not in seen
+            ):
+                seen.add("homeaddress")
+                log(f"{email} — Home Address card; clicking Skip/Cancel")
+                if _click_optional_page_action(["skip", "cancel", "not now"]):
+                    _wait_for_url_change(_opt_url, timeout=6)
+                continue
+
+            # Not an optional card — done
+            break
+
     def _complete_post_password_flow(reason: str) -> dict:
         """
-        Handle only the two documented optional Google pages, then capture and
-        classify the current page. This function never resumes authentication.
+        Skip any optional Google cards, settle, then capture and classify
+        the current page. This function never resumes authentication.
         """
         _optional_pages_seen: set[str] = set()
-        while True:
-            _optional_url, _optional_text = page_state()
-            _lower_optional_url = _optional_url.lower()
-            if (
-                "gds.google.com/web/recoveryoptions" in _lower_optional_url
-                and "recoveryoptions" not in _optional_pages_seen
-            ):
-                _optional_pages_seen.add("recoveryoptions")
-                if _click_optional_page_action(["skip", "not now", "continue", "next"]):
-                    # These optional cards should never consume the generic
-                    # 20-second navigation wait. Click immediately and allow a
-                    # short, fast-polled transition to the next Google page.
-                    _wait_for_url_change(_optional_url, timeout=6)
-                    continue
-                break
-            if (
-                "gds.google.com/web/homeaddress" in _lower_optional_url
-                and "homeaddress" not in _optional_pages_seen
-            ):
-                _optional_pages_seen.add("homeaddress")
-                if _click_optional_page_action(["skip", "cancel", "not now"]):
-                    _wait_for_url_change(_optional_url, timeout=6)
-                    continue
-                break
-            break
+
+        # First pass — handle cards/landing before the settle
+        _skip_optional_google_cards(_optional_pages_seen)
 
         # After leaving TOTP, wait for Google's final route to settle before
         # recording any outcome. The screenshot and classification must describe
@@ -3875,8 +3894,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             _final_url, _final_text
         )
 
-        # Every post-TOTP route, including /mail/mu and
-        # uplevelingstep/selection, gets the same 3–4 second settle window.
+        # Every post-TOTP route gets the same 3–4 second settle window.
         # Then refresh state before capturing evidence from the URL that is
         # actually on screen at that moment.
         rand_sleep(3000, 4000)
@@ -3884,6 +3902,12 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         _final_url, _final_text = _wait_for_signin_continue_redirect(
             _final_url, _final_text
         )
+
+        # Second pass — settle may have brought us to a card (e.g. landing
+        # resolved after the first pass). Skip again before classifying.
+        _skip_optional_google_cards(_optional_pages_seen)
+
+        _final_url, _final_text = page_state()
         _final_screenshot = screenshot_b64()
         log(f"{email} — Final post-password page ({reason}): {_final_url[:120]}")
         _final_result = classify(

@@ -166,14 +166,17 @@ class ChallengeSurfaceTests(unittest.TestCase):
         )
 
     def test_finalization_handles_only_documented_optional_pages_without_fixed_wait(self):
+        # Both cards handled inside _skip_optional_google_cards
         self.assertIn("gds.google.com/web/recoveryoptions", self.post_password_flow)
         self.assertIn("gds.google.com/web/homeaddress", self.post_password_flow)
-        self.assertEqual(
-            self.post_password_flow.count(
-                "_wait_for_url_change(_optional_url, timeout=6)"
-            ),
-            2,
-        )
+        # landing page treated as intermediate redirect inside the same helper
+        self.assertIn("gds.google.com/web/landing", self.post_password_flow)
+        # helper called twice (before settle + after settle); definition in source
+        self.assertGreaterEqual(self.source.count("_skip_optional_google_cards("), 3)
+        # inside _complete_post_password_flow specifically: called twice
+        self.assertEqual(self.post_password_flow.count("_skip_optional_google_cards(_optional_pages_seen)"), 2)
+        # fast per-card URL-change wait still used
+        self.assertIn("_wait_for_url_change(_opt_url, timeout=6)", self.post_password_flow)
         self.assertNotRegex(
             self.post_password_flow,
             re.compile(r"driver\.get\([^)]*mail\.google\.com"),
