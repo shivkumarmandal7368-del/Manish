@@ -26,24 +26,6 @@ _Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
 
 ---
 
-## Session 61 Changes (July 29, 2026) — Stale Retry Screenshot Prevention
-
-### Issue
-
-When an account was retried, the UI retained the older terminal result while the new browser check was running. Its old screenshot could remain visible until the new result event arrived.
-
-### Fix Applied
-
-- A `checking` stream event now replaces any existing row for that account with a clean in-progress state.
-- The prior status, reason, and screenshot are cleared immediately; the UI only shows a screenshot from the newly completed result event.
-
-### Files Changed
-
-- `artifacts/gmail-checker/src/pages/home.tsx`
-- `HANDOFF.md`
-
----
-
 ## Session 60 Changes (July 29, 2026) — Mobile Gmail Mailbox Completion
 
 ### Requirement

@@ -798,22 +798,8 @@ function BrowserChecker() {
         return next.length > 1500 ? next.slice(-1500) : next;
       });
     } else if (evt.type === "checking") {
-      // A retry can reuse an existing email row. Replace that prior terminal
-      // result immediately so its screenshot cannot appear while this account
-      // is being checked again. The next result event carries the matching shot.
-      setResults(prev => {
-        const idx = prev.findIndex(r => r.email === evt.email);
-        const checkingResult: ExtBrowserResult = {
-          email: evt.email,
-          status: "checking",
-          reason: "Browser running…",
-          totpCode: null,
-        };
-        if (idx === -1) return [...prev, checkingResult];
-        const next = [...prev];
-        next[idx] = checkingResult;
-        return next;
-      });
+      setResults(prev => prev.some(r => r.email === evt.email) ? prev :
+        [...prev, { email: evt.email, status: "checking" as const, reason: "Browser running…", totpCode: null }]);
     } else if (evt.type === "result") {
       const { type: _t, ...result } = evt;
       const cred = credsMapRef.current[result.email];
