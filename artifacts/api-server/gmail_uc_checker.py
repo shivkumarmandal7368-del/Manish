@@ -2807,6 +2807,14 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         allow_logout: bool = True,
         final_only: bool = False,
     ) -> dict | None:
+        if "challenge/recaptcha" in url.lower():
+            return {
+                "status": "unknown",
+                "reason": "Google presented a reCAPTCHA challenge",
+                "totpCode": totp_code,
+                "debugScreenshot": final_screenshot or screenshot_b64(),
+            }
+
         host = get_hostname(url)
         # Must literally BE at mail.google.com — not just have it in a ?continue= param
         at_mailbox = host == "mail.google.com" or host.endswith(".mail.google.com")
@@ -3891,6 +3899,17 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
 
         # The final state is observed exactly once as soon as the TOTP page is
         # left. Do not add a fixed delay or inspect/act on challenge URLs again.
+        _final_url, _final_text = page_state()
+        _final_url, _final_text = _wait_for_signin_continue_redirect(
+            _final_url, _final_text
+        )
+        _final_url, _final_text = _wait_for_mobile_gmail_mailbox(
+            _final_url, _final_text
+        )
+        # The final URL can still paint late after the last redirect. Keep a
+        # short human-like settle before capturing the evidence screenshot, then
+        # refresh state so the result and screenshot always describe the same page.
+        rand_sleep(2000, 3000)
         _final_url, _final_text = page_state()
         _final_url, _final_text = _wait_for_signin_continue_redirect(
             _final_url, _final_text

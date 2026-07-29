@@ -194,6 +194,20 @@ class ChallengeSurfaceTests(unittest.TestCase):
         screenshot = self.post_password_flow.index("_final_screenshot = screenshot_b64()")
         self.assertLess(mobile_wait, screenshot)
 
+    def test_recaptcha_url_is_unknown(self):
+        self.assertIn('if "challenge/recaptcha" in url.lower():', self.source)
+        self.assertIn('"reason": "Google presented a reCAPTCHA challenge"', self.source)
+
+    def test_final_screenshot_waits_for_url_to_settle(self):
+        self.assertIn("rand_sleep(2000, 3000)", self.post_password_flow)
+        settle_wait = self.post_password_flow.index("rand_sleep(2000, 3000)")
+        final_state_refresh = self.post_password_flow.index(
+            "_final_url, _final_text = page_state()", settle_wait
+        )
+        screenshot = self.post_password_flow.index("_final_screenshot = screenshot_b64()")
+        self.assertLess(settle_wait, final_state_refresh)
+        self.assertLess(final_state_refresh, screenshot)
+
 
 if __name__ == "__main__":
     unittest.main()
