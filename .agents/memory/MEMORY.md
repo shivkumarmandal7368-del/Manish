@@ -9,3 +9,4 @@
 - [Google device prompt priority](google-device-prompt-priority.md) — device-approval text takes precedence over ambiguous Google challenge URLs; only a verified mailbox is Open.
 - [Google TOTP step-up re-auth](google-totp-stepup-reauth.md) — Google can grant mailbox access then demand a second, brand-new TOTP challenge; must submit a fresh code, not treat first departure as final.
 - [Policy tests can fossilize regressions](policy-tests-fossilize-regressions.md) — a test asserting code shape (exact call-site counts) can lock in a bug as if it were intentional design.
+- [Google nag-card dismissal](google-nag-card-dismissal.md) — pierce shadow DOM, fuzzy-match Skip text, track by URL not card type, don't hardcode an allowlist.

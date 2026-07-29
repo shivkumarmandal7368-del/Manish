@@ -3806,26 +3806,64 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             time.sleep(0.25)
         return page_state()
 
+    # Priority-ordered dismiss labels for gds.google.com "complete your
+    # profile" nag cards (recovery phone/email, home address, etc.). Matching
+    # is substring-based (see _click_optional_page_action) so wording
+    # variants like "Skip for now" still match the plain "skip" entry — but
+    # every entry here is a distinctive multi-character phrase so it can't
+    # accidentally match unrelated page text (e.g. bare "no" would match
+    # "Norway"). Generic "continue"/"next" are last-resort since some skip
+    # flows funnel through a "Continue without adding" style button.
+    _OPTIONAL_CARD_SKIP_LABELS = [
+        "skip for now", "skip", "not now", "no thanks", "not right now",
+        "maybe later", "remind me later", "i'll do this later",
+        "do this later", "cancel", "dismiss", "later",
+        "continue without", "not interested", "continue", "next",
+    ]
+
     def _click_optional_page_action(labels: list[str]) -> bool:
         try:
             return bool(driver.execute_script("""
                 var labels = arguments[0];
-                var elements = Array.from(document.querySelectorAll(
-                    'button, a, [role="button"], [role="link"], input[type="submit"]'
-                ));
+
+                // Google's account UI wraps many buttons in Web Components
+                // (Material Design custom elements) whose markup lives in a
+                // shadow root. document.querySelectorAll alone can't see
+                // inside those — walk every element and recurse into any
+                // shadowRoot so Skip/Cancel buttons are found either way.
+                function collectClickable(root, out) {
+                    var nodes = root.querySelectorAll(
+                        'button, a, [role="button"], [role="link"], ' +
+                        'input[type="submit"], input[type="button"]'
+                    );
+                    for (var i = 0; i < nodes.length; i++) out.push(nodes[i]);
+                    var all = root.querySelectorAll('*');
+                    for (var i = 0; i < all.length; i++) {
+                        if (all[i].shadowRoot) collectClickable(all[i].shadowRoot, out);
+                    }
+                }
+
                 function labelFor(el) {
                     return (el.innerText || el.value || el.textContent
                         || el.getAttribute('aria-label') || '').trim().toLowerCase();
                 }
-                for (var label of labels) {
-                    var target = elements.find(function(el) {
-                        return labelFor(el) === label
-                            && !el.disabled
-                            && el.getAttribute('aria-disabled') !== 'true';
-                    });
-                    if (target) {
-                        target.click();
-                        return true;
+
+                var elements = [];
+                collectClickable(document, elements);
+
+                for (var li = 0; li < labels.length; li++) {
+                    var label = labels[li];
+                    for (var i = 0; i < elements.length; i++) {
+                        var el = elements[i];
+                        if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+                        var text = labelFor(el);
+                        // Guard against matching a long paragraph that merely
+                        // contains the word somewhere inside it.
+                        if (!text || text.length > 40) continue;
+                        if (text === label || text.indexOf(label) !== -1) {
+                            el.click();
+                            return true;
+                        }
                     }
                 }
                 return false;
@@ -3836,43 +3874,46 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
 
     def _skip_optional_google_cards(seen: set[str]) -> None:
         """
-        Skip Recovery Options and Home Address cards that Google shows
-        after a successful TOTP. Handles gds.google.com/web/landing as
-        an intermediate redirect that resolves to one of those cards.
-        Each card is dismissed at most once to prevent infinite loops.
+        Dismiss any optional "complete your profile" nag card Google shows
+        after a successful TOTP — recovery phone/email, home address, or any
+        other prompt served from gds.google.com/web/* (landing excepted,
+        which is a pure intermediate redirect hub, not a card itself). These
+        are never a real authentication outcome, so always skip/cancel them
+        to reach the actual destination as fast as possible.
+
+        Tracked by *exact URL* rather than card type: a click that has no
+        effect is only attempted once per URL (preventing an infinite loop
+        on a truly stuck page), but a multi-step sequence of distinct cards
+        (e.g. cardIndex=0 -> 1 -> 2) still gets a fresh click on each one.
+        The overall deadline below is the final safety net either way.
         """
-        _deadline = min(time.time() + 20, _login_deadline)
+        _deadline = min(time.time() + 25, _login_deadline)
         while time.time() < _deadline:
             _opt_url, _ = page_state()
             _opt_low = _opt_url.lower()
 
-            # Intermediate redirect page — wait for it to navigate away
+            # Intermediate redirect hub — wait for it to resolve to a card
             if "gds.google.com/web/landing" in _opt_low:
                 log(f"{email} — gds.google.com/web/landing (intermediate); waiting to resolve")
                 time.sleep(0.2)
                 continue
 
-            if (
-                "gds.google.com/web/recoveryoptions" in _opt_low
-                and "recoveryoptions" not in seen
-            ):
-                seen.add("recoveryoptions")
-                log(f"{email} — Recovery Options card; clicking Skip/Not now")
-                if _click_optional_page_action(["skip", "not now", "continue", "next"]):
-                    _wait_for_url_change(_opt_url, timeout=6)
+            if "gds.google.com/web/" in _opt_low and _opt_url not in seen:
+                seen.add(_opt_url)
+                _card_name = (
+                    _opt_low.split("gds.google.com/web/", 1)[-1].split("?", 1)[0]
+                    or "card"
+                )
+                log(f"{email} — Optional Google '{_card_name}' card; clicking Skip/Cancel/Not now")
+                if _click_optional_page_action(_OPTIONAL_CARD_SKIP_LABELS):
+                    _new_url, _ = _wait_for_url_change(_opt_url, timeout=8)
+                    if _new_url == _opt_url:
+                        log(f"{email} — '{_card_name}' card click had no effect after 8s")
+                else:
+                    log(f"{email} — '{_card_name}' card had no matching Skip/Cancel control")
                 continue
 
-            if (
-                "gds.google.com/web/homeaddress" in _opt_low
-                and "homeaddress" not in seen
-            ):
-                seen.add("homeaddress")
-                log(f"{email} — Home Address card; clicking Skip/Cancel")
-                if _click_optional_page_action(["skip", "cancel", "not now"]):
-                    _wait_for_url_change(_opt_url, timeout=6)
-                continue
-
-            # Not an optional card — done
+            # Not an optional card (or already attempted with no effect) — done
             break
 
     def _complete_post_password_flow(reason: str) -> dict:

@@ -24,6 +24,41 @@ _Last updated: July 28, 2026 — Session 53 (strict per-account proxy exit-IP co
 _Last updated: July 28, 2026 — Session 54 (skip unavailable Google challenge methods)_
 _Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
 _Last updated: July 29, 2026 — Session 62 (step-up TOTP bounce-back handling)_
+_Last updated: July 29, 2026 — Session 63 (generic gds.google.com nag-card skipping)_
+
+---
+
+## Session 63 Changes (July 29, 2026) — Generic gds.google.com Nag-Card Skipping (recoveryoptions/homeaddress stuck cards)
+
+### Problem
+
+User reported (with debug logs) that some accounts get stuck after a correct TOTP on a `gds.google.com/web/recoveryoptions?cardIndex=0...` page — the "Recovery Options card; clicking Skip/Not now" log line fires, but the very next state capture shows the **exact same URL**, and the account is recorded as `unknown` ("Google final authentication outcome: left TOTP challenge (...recoveryoptions...)"). The user also flagged that a `homeaddress?` card can follow it, and asked for **any** such Skip/Cancel nag card to be dismissed quickly, not just the two hardcoded ones.
+
+### Root Cause
+
+`_skip_optional_google_cards()` only recognized two literal URL substrings (`gds.google.com/web/recoveryoptions`, `gds.google.com/web/homeaddress`) and marked each **card type** as `seen` after a single click attempt, so a second card of the same type (e.g. a paginated `cardIndex=1`) would never get a follow-up click. Separately, `_click_optional_page_action()` searched for a button whose trimmed, lowercased text was **exactly equal** to a short candidate ("skip", "not now", "cancel", ...) using plain `document.querySelectorAll` — which misses two common real-world cases: (1) Google's redesigned account UI frequently wraps buttons in Web Components whose markup lives in a `shadowRoot`, invisible to a top-level `querySelectorAll`; (2) the actual button wording can be a variant like "Skip for now" rather than the bare word, which fails strict equality. Either failure mode leaves the click a no-op, and since the URL never changes, the account is stuck on that card until the shared 20s deadline expires.
+
+### Fix Applied (`gmail_uc_checker.py`)
+
+- `_skip_optional_google_cards()` now treats **any** `gds.google.com/web/*` URL (other than `/landing`, the intermediate redirect hub) as a skippable nag card — not just the two previously hardcoded names. This covers `recoveryoptions`, `homeaddress`, and any other "complete your profile" prompt Google adds later.
+- Tracking moved from *card type* to **exact URL** (`seen.add(_opt_url)` / `_opt_url not in seen`): a click that has no effect is only attempted once per unique URL (still bounded, no infinite loop), but a multi-step sequence of distinct cards (`cardIndex=0` → `1` → `2`) each still gets a fresh click attempt.
+- `_click_optional_page_action()` now recursively walks into every element's `shadowRoot` when collecting clickable candidates, so buttons rendered inside Web Components are found.
+- Label matching changed from strict equality to substring matching (`text === label || text.indexOf(label) !== -1`), with a length guard (skip text longer than 40 chars) so a long paragraph that happens to mention "skip" is never mistaken for the button. The candidate label list was expanded and ordered most-specific-first: `skip for now`, `skip`, `not now`, `no thanks`, `not right now`, `maybe later`, `remind me later`, `i'll do this later`, `do this later`, `cancel`, `dismiss`, `later`, `continue without`, `not interested`, `continue`, `next`.
+- Raised the per-card `_wait_for_url_change` timeout from 6s to 8s and the overall `_skip_optional_google_cards` deadline from 20s to 25s, to leave enough room for a short multi-card sequence.
+
+### Verification
+
+- `python3 -m py_compile gmail_uc_checker.py tests/test_challenge_surface.py` passes.
+- Extracted the exact `_click_optional_page_action` JS via regex and ran it in a standalone Node harness against mock DOM trees: confirmed it (a) clicks a "Skip for now" button nested inside a `shadowRoot` while ignoring a disabled top-level "Skip" duplicate and a long paragraph that merely mentions "skip"; (b) matches a plain whitespace-padded "Cancel" button; (c) returns `false` without throwing when nothing matches; (d) matches an icon-only button identified only by `aria-label`.
+- Rewrote the stale policy test (`test_finalization_handles_only_documented_optional_pages_without_fixed_wait`, which asserted the literal `recoveryoptions`/`homeaddress` substrings) into `test_optional_google_nag_cards_are_dismissed_generically_and_fast`, asserting the new generic/URL-tracked/shadow-DOM/substring-match shape instead — the old assertions would otherwise fossilize the exact bug just fixed.
+- `python3 -m unittest tests/test_challenge_surface.py` passes (17 tests).
+- API workflow restarted cleanly.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `artifacts/api-server/tests/test_challenge_surface.py`
+- `HANDOFF.md`
 
 ---
 

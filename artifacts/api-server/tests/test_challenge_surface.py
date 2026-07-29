@@ -182,18 +182,36 @@ class ChallengeSurfaceTests(unittest.TestCase):
             self.post_password_flow,
         )
 
-    def test_finalization_handles_only_documented_optional_pages_without_fixed_wait(self):
-        # Both cards handled inside _skip_optional_google_cards
-        self.assertIn("gds.google.com/web/recoveryoptions", self.post_password_flow)
-        self.assertIn("gds.google.com/web/homeaddress", self.post_password_flow)
-        # landing page treated as intermediate redirect inside the same helper
+    def test_optional_google_nag_cards_are_dismissed_generically_and_fast(self):
+        # Regression: hardcoding "recoveryoptions" and "homeaddress" as the
+        # only two skippable cards left real accounts stuck (reported as
+        # unknown) whenever the exact click target wasn't found on that one
+        # card — e.g. a Skip button rendered inside a shadow root, or worded
+        # "Skip for now" instead of "Skip". Any gds.google.com/web/* nag
+        # (other than the /landing redirect hub) must be treated as
+        # skippable, tracked by exact URL so a multi-step sequence of cards
+        # each still gets a fresh click instead of being ignored after the
+        # first card of that type was seen.
+        self.assertIn('"gds.google.com/web/" in _opt_low', self.post_password_flow)
+        self.assertNotIn("gds.google.com/web/recoveryoptions", self.post_password_flow)
+        self.assertNotIn("gds.google.com/web/homeaddress", self.post_password_flow)
+        # landing page still treated as an intermediate redirect, not a card
         self.assertIn("gds.google.com/web/landing", self.post_password_flow)
+        # tracked by exact URL (supports multi-card sequences), not card type
+        self.assertIn("seen.add(_opt_url)", self.post_password_flow)
+        self.assertIn("_opt_url not in seen", self.post_password_flow)
+        # click search pierces shadow DOM (Google's Material Web Components
+        # wrap many buttons in a shadow root that querySelectorAll can't see)
+        self.assertIn("shadowRoot", self.post_password_flow)
+        # label matching is substring-based, not exact-only, so wording
+        # variants ("Skip for now") still match a shorter candidate ("skip")
+        self.assertIn("text.indexOf(label)", self.post_password_flow)
         # helper called twice (before settle + after settle); definition in source
         self.assertGreaterEqual(self.source.count("_skip_optional_google_cards("), 3)
         # inside _complete_post_password_flow specifically: called twice
         self.assertEqual(self.post_password_flow.count("_skip_optional_google_cards(_optional_pages_seen)"), 2)
-        # fast per-card URL-change wait still used
-        self.assertIn("_wait_for_url_change(_opt_url, timeout=6)", self.post_password_flow)
+        # fast per-card URL-change wait still used (bounded, not a fixed sleep)
+        self.assertIn("_wait_for_url_change(_opt_url, timeout=8)", self.post_password_flow)
         self.assertNotRegex(
             self.post_password_flow,
             re.compile(r"driver\.get\([^)]*mail\.google\.com"),
