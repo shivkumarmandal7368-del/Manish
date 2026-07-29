@@ -179,32 +179,46 @@ class ChallengeSurfaceTests(unittest.TestCase):
             self.source,
         )
 
-    def test_mobile_gmail_url_waits_for_render_before_final_screenshot(self):
+    def test_mobile_gmail_url_is_opened_and_captured_immediately(self):
         self.assertIn("def is_mobile_gmail_url(url: str) -> bool:", self.source)
         self.assertIn('parsed.path.lower().startswith("/mail/mu")', self.source)
-        self.assertIn("def has_mobile_gmail_mailbox_content(text: str) -> bool:", self.source)
-        self.assertIn("def _wait_for_mobile_gmail_mailbox(", self.post_password_flow)
         self.assertIn(
-            "_final_url, _final_text = _wait_for_mobile_gmail_mailbox(",
+            "if is_mobile_gmail_url(_final_url):",
             self.post_password_flow,
         )
-        mobile_wait = self.post_password_flow.index(
-            "_final_url, _final_text = _wait_for_mobile_gmail_mailbox("
+        self.assertIn(
+            "/mail/mu reached; marking mailbox open and capturing current URL",
+            self.post_password_flow,
         )
-        screenshot = self.post_password_flow.index("_final_screenshot = screenshot_b64()")
-        self.assertLess(mobile_wait, screenshot)
+        self.assertIn(
+            '"reason": "Gmail mobile mailbox opened successfully ✅"',
+            self.post_password_flow,
+        )
+        mobile_success = self.post_password_flow.index(
+            "if is_mobile_gmail_url(_final_url):"
+        )
+        screenshot = self.post_password_flow.index(
+            "_final_screenshot = screenshot_b64()", mobile_success
+        )
+        settle_wait = self.post_password_flow.index(
+            "rand_sleep(2000, 3000)", mobile_success
+        )
+        self.assertLess(mobile_success, screenshot)
+        self.assertLess(screenshot, settle_wait)
 
     def test_recaptcha_url_is_unknown(self):
         self.assertIn('if "challenge/recaptcha" in url.lower():', self.source)
         self.assertIn('"reason": "Google presented a reCAPTCHA challenge"', self.source)
 
-    def test_final_screenshot_waits_for_url_to_settle(self):
+    def test_non_mobile_final_screenshot_waits_for_url_to_settle(self):
         self.assertIn("rand_sleep(2000, 3000)", self.post_password_flow)
         settle_wait = self.post_password_flow.index("rand_sleep(2000, 3000)")
         final_state_refresh = self.post_password_flow.index(
             "_final_url, _final_text = page_state()", settle_wait
         )
-        screenshot = self.post_password_flow.index("_final_screenshot = screenshot_b64()")
+        screenshot = self.post_password_flow.index(
+            "_final_screenshot = screenshot_b64()", final_state_refresh
+        )
         self.assertLess(settle_wait, final_state_refresh)
         self.assertLess(final_state_refresh, screenshot)
 

@@ -26,6 +26,25 @@ _Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
 
 ---
 
+## Session 61 Changes (July 29, 2026) — Immediate Mobile Gmail Success
+
+### Requirement
+
+After a valid TOTP submission, treat a direct `mail.google.com/mail/mu...` URL as OPEN immediately and retain the screenshot from that exact browser state.
+
+### Fix Applied
+
+- `/mail/mu` is now the definitive mobile Gmail success signal; it no longer waits for Inbox text, a complete document state, or a generic final-page delay.
+- The browser captures the screenshot as soon as that route is observed and returns `opened` immediately.
+- Non-mobile outcomes keep the short final-page settle before their screenshot/classification.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `HANDOFF.md`
+
+---
+
 ## Session 60 Changes (July 29, 2026) — Mobile Gmail Mailbox Completion
 
 ### Requirement

@@ -2791,7 +2791,8 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
     def has_mobile_gmail_mailbox_content(text: str) -> bool:
         """
         Gmail's /mail/mu route does not expose the desktop Compose selectors.
-        Require mobile mailbox navigation/content before treating the URL as open.
+        This helper remains available for diagnostics, but the route itself is
+        the definitive success signal after Google completes authentication.
         """
         low = text.lower()
         if "sign in" in low or "create an account" in low:
@@ -2836,14 +2837,10 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 or ("primary" in text and at_mailbox)
             )
 
-        has_mobile_mailbox = (
-            is_mobile_mailbox and has_mobile_gmail_mailbox_content(text)
-        )
-
-        # A Gmail-looking URL alone is not proof that the mailbox loaded. OPEN
-        # requires rendered desktop inbox/compose or mobile mailbox content.
-        if at_mailbox and (has_compose or has_inbox_text or has_mobile_mailbox):
-            rand_sleep(500, 800)
+        # /mail/mu is Gmail's authenticated mobile mailbox route. It can arrive
+        # before Inbox text has painted, so do not wait for those DOM markers
+        # after TOTP — capture the browser exactly as this successful URL lands.
+        if at_mailbox and (is_mobile_mailbox or has_compose or has_inbox_text):
             shot = final_screenshot or screenshot_b64()
             # ── Logout only on fresh_profile=True (profile gets wiped anyway) ──────
             # When fresh_profile=False we keep the session alive so Google sees a
@@ -3809,37 +3806,6 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             time.sleep(0.25)
         return page_state()
 
-    def _wait_for_mobile_gmail_mailbox(
-        current_url: str, current_text: str, timeout: int = 20
-    ) -> tuple[str, str]:
-        """
-        /mail/mu is Gmail's mobile mailbox. Wait for its inbox UI to render
-        before taking a final screenshot or marking the account as opened.
-        """
-        if not is_mobile_gmail_url(current_url):
-            return current_url, current_text
-
-        log(f"{email} — Mobile Gmail URL reached; waiting for mailbox to render")
-        _deadline = min(time.time() + timeout, _login_deadline)
-        _latest_url, _latest_text = current_url, current_text
-        while time.time() < _deadline:
-            _latest_url, _latest_text = page_state()
-            if not is_mobile_gmail_url(_latest_url):
-                return _latest_url, _latest_text
-
-            if has_mobile_gmail_mailbox_content(_latest_text):
-                try:
-                    _ready_state = driver.execute_script("return document.readyState")
-                except Exception:
-                    _ready_state = ""
-                if _ready_state == "complete":
-                    log(f"{email} — Mobile Gmail mailbox rendered")
-                    return _latest_url, _latest_text
-            time.sleep(0.25)
-
-        log(f"{email} — Mobile Gmail mailbox render wait ended without a settled inbox")
-        return _latest_url, _latest_text
-
     def _click_optional_page_action(labels: list[str]) -> bool:
         try:
             return bool(driver.execute_script("""
@@ -3897,18 +3863,28 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 break
             break
 
-        # The final state is observed exactly once as soon as the TOTP page is
-        # left. Do not add a fixed delay or inspect/act on challenge URLs again.
+        # The final state is observed as soon as the TOTP page is left.
         _final_url, _final_text = page_state()
         _final_url, _final_text = _wait_for_signin_continue_redirect(
             _final_url, _final_text
         )
-        _final_url, _final_text = _wait_for_mobile_gmail_mailbox(
-            _final_url, _final_text
-        )
-        # The final URL can still paint late after the last redirect. Keep a
-        # short human-like settle before capturing the evidence screenshot, then
-        # refresh state so the result and screenshot always describe the same page.
+
+        # A direct /mail/mu redirect is Gmail's authenticated mobile mailbox
+        # endpoint. It is the success signal the user needs, even while its
+        # inbox DOM is still painting. Save evidence from this exact URL now;
+        # waiting for rendered content or a generic settle delay can lose it.
+        if is_mobile_gmail_url(_final_url):
+            log(f"{email} — /mail/mu reached; marking mailbox open and capturing current URL")
+            _final_screenshot = screenshot_b64()
+            return {
+                "status": "opened",
+                "reason": "Gmail mobile mailbox opened successfully ✅",
+                "totpCode": totp_code,
+                "debugScreenshot": _final_screenshot,
+            }
+
+        # For all non-mobile-mailbox outcomes, allow the final page to settle
+        # briefly before capturing a screenshot that matches its classification.
         rand_sleep(2000, 3000)
         _final_url, _final_text = page_state()
         _final_url, _final_text = _wait_for_signin_continue_redirect(
