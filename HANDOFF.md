@@ -36,6 +36,7 @@ After a valid TOTP submission, treat a direct `mail.google.com/mail/mu...` URL a
 
 - `/mail/mu` is now the definitive mobile Gmail success signal; it no longer waits for Inbox text, a complete document state, or a generic final-page delay.
 - The browser captures the screenshot as soon as that route is observed and returns `opened` immediately.
+- `uplevelingstep/selection` now also returns its established Deleted outcome immediately after TOTP, with a screenshot from that exact URL.
 - Non-mobile outcomes keep the short final-page settle before their screenshot/classification.
 
 ### Files Changed

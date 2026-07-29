@@ -3883,6 +3883,20 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 "debugScreenshot": _final_screenshot,
             }
 
+        # Google can route an account to its upgrade/selection screen directly
+        # after accepting TOTP. This is a definitive Delete outcome, not a
+        # page that needs to settle first. Preserve evidence from the exact URL
+        # which triggered the result, matching the immediate /mail/mu handling.
+        if "uplevelingstep/selection" in _final_url.lower():
+            log(f"{email} — uplevelingstep/selection reached; marking account deleted immediately")
+            _final_screenshot = screenshot_b64()
+            return {
+                "status": "verification_required",
+                "reason": "Google redirected to uplevelingstep/selection after TOTP",
+                "totpCode": totp_code,
+                "debugScreenshot": _final_screenshot,
+            }
+
         # For all non-mobile-mailbox outcomes, allow the final page to settle
         # briefly before capturing a screenshot that matches its classification.
         rand_sleep(2000, 3000)

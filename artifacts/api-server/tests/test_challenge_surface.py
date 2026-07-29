@@ -160,6 +160,21 @@ class ChallengeSurfaceTests(unittest.TestCase):
             'if "uplevelingstep/selection" in url.lower():',
             self.source,
         )
+        self.assertIn(
+            'if "uplevelingstep/selection" in _final_url.lower():',
+            self.post_password_flow,
+        )
+        immediate_delete = self.post_password_flow.index(
+            'if "uplevelingstep/selection" in _final_url.lower():'
+        )
+        delete_screenshot = self.post_password_flow.index(
+            "_final_screenshot = screenshot_b64()", immediate_delete
+        )
+        settle_wait = self.post_password_flow.index(
+            "rand_sleep(2000, 3000)", immediate_delete
+        )
+        self.assertLess(immediate_delete, delete_screenshot)
+        self.assertLess(delete_screenshot, settle_wait)
 
     def test_finalization_handles_only_documented_optional_pages_without_fixed_wait(self):
         self.assertIn("gds.google.com/web/recoveryoptions", self.post_password_flow)
