@@ -26,18 +26,17 @@ _Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
 
 ---
 
-## Session 61 Changes (July 29, 2026) — Immediate Mobile Gmail Success
+## Session 61 Changes (July 29, 2026) — Settled Post-TOTP Final Screenshots
 
 ### Requirement
 
-After a valid TOTP submission, treat a direct `mail.google.com/mail/mu...` URL as OPEN immediately and retain the screenshot from that exact browser state.
+After a valid TOTP submission, wait 3–4 seconds before recording any final result, then save the screenshot from the browser's current final URL.
 
 ### Fix Applied
 
-- `/mail/mu` is now the definitive mobile Gmail success signal; it no longer waits for Inbox text, a complete document state, or a generic final-page delay.
-- The browser captures the screenshot as soon as that route is observed and returns `opened` immediately.
-- `uplevelingstep/selection` now also returns its established Deleted outcome immediately after TOTP, with a screenshot from that exact URL.
-- Non-mobile outcomes keep the short final-page settle before their screenshot/classification.
+- Every post-TOTP outcome now receives the same 3–4 second settle window.
+- The checker refreshes the URL and page text after that wait, then takes the screenshot and classifies that refreshed current page.
+- `/mail/mu` remains an Open signal and `uplevelingstep/selection` remains a Deleted signal, but both use the same settled current-page screenshot behavior.
 
 ### Files Changed
 

@@ -160,21 +160,10 @@ class ChallengeSurfaceTests(unittest.TestCase):
             'if "uplevelingstep/selection" in url.lower():',
             self.source,
         )
-        self.assertIn(
+        self.assertNotIn(
             'if "uplevelingstep/selection" in _final_url.lower():',
             self.post_password_flow,
         )
-        immediate_delete = self.post_password_flow.index(
-            'if "uplevelingstep/selection" in _final_url.lower():'
-        )
-        delete_screenshot = self.post_password_flow.index(
-            "_final_screenshot = screenshot_b64()", immediate_delete
-        )
-        settle_wait = self.post_password_flow.index(
-            "rand_sleep(2000, 3000)", immediate_delete
-        )
-        self.assertLess(immediate_delete, delete_screenshot)
-        self.assertLess(delete_screenshot, settle_wait)
 
     def test_finalization_handles_only_documented_optional_pages_without_fixed_wait(self):
         self.assertIn("gds.google.com/web/recoveryoptions", self.post_password_flow)
@@ -194,40 +183,21 @@ class ChallengeSurfaceTests(unittest.TestCase):
             self.source,
         )
 
-    def test_mobile_gmail_url_is_opened_and_captured_immediately(self):
+    def test_mobile_gmail_url_is_opened_after_final_page_settles(self):
         self.assertIn("def is_mobile_gmail_url(url: str) -> bool:", self.source)
         self.assertIn('parsed.path.lower().startswith("/mail/mu")', self.source)
         self.assertIn(
-            "if is_mobile_gmail_url(_final_url):",
-            self.post_password_flow,
+            "if at_mailbox and (is_mobile_mailbox or has_compose or has_inbox_text):",
+            self.source,
         )
-        self.assertIn(
-            "/mail/mu reached; marking mailbox open and capturing current URL",
-            self.post_password_flow,
-        )
-        self.assertIn(
-            '"reason": "Gmail mobile mailbox opened successfully ✅"',
-            self.post_password_flow,
-        )
-        mobile_success = self.post_password_flow.index(
-            "if is_mobile_gmail_url(_final_url):"
-        )
-        screenshot = self.post_password_flow.index(
-            "_final_screenshot = screenshot_b64()", mobile_success
-        )
-        settle_wait = self.post_password_flow.index(
-            "rand_sleep(2000, 3000)", mobile_success
-        )
-        self.assertLess(mobile_success, screenshot)
-        self.assertLess(screenshot, settle_wait)
 
     def test_recaptcha_url_is_unknown(self):
         self.assertIn('if "challenge/recaptcha" in url.lower():', self.source)
         self.assertIn('"reason": "Google presented a reCAPTCHA challenge"', self.source)
 
-    def test_non_mobile_final_screenshot_waits_for_url_to_settle(self):
-        self.assertIn("rand_sleep(2000, 3000)", self.post_password_flow)
-        settle_wait = self.post_password_flow.index("rand_sleep(2000, 3000)")
+    def test_every_post_totp_final_screenshot_waits_for_url_to_settle(self):
+        self.assertIn("rand_sleep(3000, 4000)", self.post_password_flow)
+        settle_wait = self.post_password_flow.index("rand_sleep(3000, 4000)")
         final_state_refresh = self.post_password_flow.index(
             "_final_url, _final_text = page_state()", settle_wait
         )

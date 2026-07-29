@@ -3863,48 +3863,22 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 break
             break
 
-        # The final state is observed as soon as the TOTP page is left.
+        # After leaving TOTP, wait for Google's final route to settle before
+        # recording any outcome. The screenshot and classification must describe
+        # the current browser URL after redirects finish, never the first target
+        # URL observed immediately after submitting the code.
         _final_url, _final_text = page_state()
         _final_url, _final_text = _wait_for_signin_continue_redirect(
             _final_url, _final_text
         )
 
-        # A direct /mail/mu redirect is Gmail's authenticated mobile mailbox
-        # endpoint. It is the success signal the user needs, even while its
-        # inbox DOM is still painting. Save evidence from this exact URL now;
-        # waiting for rendered content or a generic settle delay can lose it.
-        if is_mobile_gmail_url(_final_url):
-            log(f"{email} — /mail/mu reached; marking mailbox open and capturing current URL")
-            _final_screenshot = screenshot_b64()
-            return {
-                "status": "opened",
-                "reason": "Gmail mobile mailbox opened successfully ✅",
-                "totpCode": totp_code,
-                "debugScreenshot": _final_screenshot,
-            }
-
-        # Google can route an account to its upgrade/selection screen directly
-        # after accepting TOTP. This is a definitive Delete outcome, not a
-        # page that needs to settle first. Preserve evidence from the exact URL
-        # which triggered the result, matching the immediate /mail/mu handling.
-        if "uplevelingstep/selection" in _final_url.lower():
-            log(f"{email} — uplevelingstep/selection reached; marking account deleted immediately")
-            _final_screenshot = screenshot_b64()
-            return {
-                "status": "verification_required",
-                "reason": "Google redirected to uplevelingstep/selection after TOTP",
-                "totpCode": totp_code,
-                "debugScreenshot": _final_screenshot,
-            }
-
-        # For all non-mobile-mailbox outcomes, allow the final page to settle
-        # briefly before capturing a screenshot that matches its classification.
-        rand_sleep(2000, 3000)
+        # Every post-TOTP route, including /mail/mu and
+        # uplevelingstep/selection, gets the same 3–4 second settle window.
+        # Then refresh state before capturing evidence from the URL that is
+        # actually on screen at that moment.
+        rand_sleep(3000, 4000)
         _final_url, _final_text = page_state()
         _final_url, _final_text = _wait_for_signin_continue_redirect(
-            _final_url, _final_text
-        )
-        _final_url, _final_text = _wait_for_mobile_gmail_mailbox(
             _final_url, _final_text
         )
         _final_screenshot = screenshot_b64()
