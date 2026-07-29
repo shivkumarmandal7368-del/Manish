@@ -3821,27 +3821,29 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         "continue without", "not interested", "continue", "next",
     ]
 
+    _SHADOW_AWARE_COLLECT_JS = """
+        // Google's account UI wraps many buttons in Web Components (Material
+        // Design custom elements) whose markup lives in a shadow root.
+        // document.querySelectorAll alone can't see inside those — walk
+        // every element and recurse into any shadowRoot so controls are
+        // found either way.
+        function collectClickable(root, out) {
+            var nodes = root.querySelectorAll(
+                'button, a, [role="button"], [role="link"], ' +
+                'input[type="submit"], input[type="button"]'
+            );
+            for (var i = 0; i < nodes.length; i++) out.push(nodes[i]);
+            var all = root.querySelectorAll('*');
+            for (var i = 0; i < all.length; i++) {
+                if (all[i].shadowRoot) collectClickable(all[i].shadowRoot, out);
+            }
+        }
+    """
+
     def _click_optional_page_action(labels: list[str]) -> bool:
         try:
-            return bool(driver.execute_script("""
+            return bool(driver.execute_script(_SHADOW_AWARE_COLLECT_JS + """
                 var labels = arguments[0];
-
-                // Google's account UI wraps many buttons in Web Components
-                // (Material Design custom elements) whose markup lives in a
-                // shadow root. document.querySelectorAll alone can't see
-                // inside those — walk every element and recurse into any
-                // shadowRoot so Skip/Cancel buttons are found either way.
-                function collectClickable(root, out) {
-                    var nodes = root.querySelectorAll(
-                        'button, a, [role="button"], [role="link"], ' +
-                        'input[type="submit"], input[type="button"]'
-                    );
-                    for (var i = 0; i < nodes.length; i++) out.push(nodes[i]);
-                    var all = root.querySelectorAll('*');
-                    for (var i = 0; i < all.length; i++) {
-                        if (all[i].shadowRoot) collectClickable(all[i].shadowRoot, out);
-                    }
-                }
 
                 function labelFor(el) {
                     return (el.innerText || el.value || el.textContent
@@ -3872,6 +3874,44 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             log(f"{email} — Optional Google page action failed: {_optional_click_error}")
             return False
 
+    def _dump_clickable_labels() -> str:
+        """
+        Best-effort diagnostic: list visible clickable element text on the
+        current page (shadow-DOM aware) so an unmatched card can be
+        diagnosed from logs directly instead of guessing at another label.
+        """
+        try:
+            _labels = driver.execute_script(_SHADOW_AWARE_COLLECT_JS + """
+                var elements = [];
+                collectClickable(document, elements);
+                return elements.slice(0, 15).map(function(el) {
+                    return (el.innerText || el.value || el.textContent
+                        || el.getAttribute('aria-label') || '').trim().slice(0, 40);
+                }).filter(function(t) { return t.length > 0; });
+            """)
+            return ", ".join(_labels) if _labels else "(no clickable text found)"
+        except Exception as _dump_error:
+            return f"(diagnostic capture failed: {_dump_error})"
+
+    def _extract_gds_continue_url(url: str) -> str | None:
+        """
+        Every gds.google.com/web/* nag card carries a `continue` query
+        param — the URL Google itself uses to resume the real sign-in flow
+        once this optional step is done, skipped, or cancelled from the UI.
+        Navigating straight there is far more reliable than hunting for a
+        Skip/Cancel control, since it never depends on that control's exact
+        wording or on whether it lives inside a shadow root.
+        """
+        try:
+            from urllib.parse import urlsplit, parse_qs
+            _query = parse_qs(urlsplit(url).query)
+            for _candidate in _query.get("continue") or []:
+                if _candidate.startswith("http://") or _candidate.startswith("https://"):
+                    return _candidate
+        except Exception:
+            pass
+        return None
+
     def _skip_optional_google_cards(seen: set[str]) -> None:
         """
         Dismiss any optional "complete your profile" nag card Google shows
@@ -3881,11 +3921,17 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         are never a real authentication outcome, so always skip/cancel them
         to reach the actual destination as fast as possible.
 
-        Tracked by *exact URL* rather than card type: a click that has no
-        effect is only attempted once per URL (preventing an infinite loop
-        on a truly stuck page), but a multi-step sequence of distinct cards
-        (e.g. cardIndex=0 -> 1 -> 2) still gets a fresh click on each one.
-        The overall deadline below is the final safety net either way.
+        Primary strategy: navigate straight to the card's own `continue`
+        URL (see _extract_gds_continue_url) — robust regardless of DOM
+        structure. Falls back to clicking a Skip/Cancel/Not-now control only
+        if no continue URL is present or navigating there didn't leave the
+        card.
+
+        Tracked by *exact URL* rather than card type: a card is only
+        attempted once per URL (preventing an infinite loop on a truly
+        stuck page), but a multi-step sequence of distinct cards (e.g.
+        cardIndex=0 -> 1 -> 2) still gets a fresh attempt on each one. The
+        overall deadline below is the final safety net either way.
         """
         _deadline = min(time.time() + 25, _login_deadline)
         while time.time() < _deadline:
@@ -3904,13 +3950,29 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                     _opt_low.split("gds.google.com/web/", 1)[-1].split("?", 1)[0]
                     or "card"
                 )
+
+                _continue_url = _extract_gds_continue_url(_opt_url)
+                if _continue_url:
+                    log(f"{email} — Optional Google '{_card_name}' card; jumping straight to its continue URL")
+                    try:
+                        driver.get(_continue_url)
+                        _new_url, _ = _wait_for_url_change(_opt_url, timeout=8)
+                        if _new_url != _opt_url:
+                            continue
+                        log(f"{email} — '{_card_name}' continue-URL navigation had no effect after 8s")
+                    except Exception as _nav_error:
+                        log(f"{email} — '{_card_name}' continue-URL navigation failed: {_nav_error}")
+
                 log(f"{email} — Optional Google '{_card_name}' card; clicking Skip/Cancel/Not now")
                 if _click_optional_page_action(_OPTIONAL_CARD_SKIP_LABELS):
                     _new_url, _ = _wait_for_url_change(_opt_url, timeout=8)
                     if _new_url == _opt_url:
                         log(f"{email} — '{_card_name}' card click had no effect after 8s")
                 else:
-                    log(f"{email} — '{_card_name}' card had no matching Skip/Cancel control")
+                    log(
+                        f"{email} — '{_card_name}' card had no matching Skip/Cancel control "
+                        f"(visible controls: {_dump_clickable_labels()})"
+                    )
                 continue
 
             # Not an optional card (or already attempted with no effect) — done

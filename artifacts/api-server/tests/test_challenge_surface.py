@@ -219,6 +219,30 @@ class ChallengeSurfaceTests(unittest.TestCase):
         self.assertNotIn("time.sleep(2)", self.post_password_flow)
         self.assertIn("final_only=True", self.post_password_flow)
 
+    def test_optional_google_nag_cards_prefer_the_continue_url_over_clicking(self):
+        # Regression: even with generic URL matching + a shadow-DOM-aware
+        # click search, a real recoveryoptions card still had no clickable
+        # match — Google's actual button markup on that card wasn't covered
+        # by any label/DOM guess. Every gds.google.com/web/* card carries
+        # its own `continue` query param (the URL Google uses to resume
+        # sign-in regardless of how the card is dismissed), so jump straight
+        # there first and only fall back to clicking if that's unavailable
+        # or had no effect.
+        self.assertIn("def _extract_gds_continue_url(", self.post_password_flow)
+        self.assertIn("_continue_url = _extract_gds_continue_url(_opt_url)", self.post_password_flow)
+        self.assertIn("driver.get(_continue_url)", self.post_password_flow)
+        continue_nav = self.post_password_flow.index(
+            "_continue_url = _extract_gds_continue_url(_opt_url)"
+        )
+        click_fallback = self.post_password_flow.index(
+            "if _click_optional_page_action(_OPTIONAL_CARD_SKIP_LABELS):", continue_nav
+        )
+        self.assertLess(continue_nav, click_fallback)
+        # Unmatched cards now log the actual visible controls instead of
+        # failing silently, so a future stuck account can be diagnosed
+        # directly from logs instead of guessing at labels again.
+        self.assertIn("_dump_clickable_labels()", self.post_password_flow)
+
     def test_google_signin_navigation_is_eager_and_bounded(self):
         self.assertIn('options.page_load_strategy = "eager"', self.source)
         self.assertIn("driver.set_page_load_timeout(30)", self.source)
