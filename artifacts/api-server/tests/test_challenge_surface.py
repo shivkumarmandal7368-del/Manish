@@ -191,9 +191,26 @@ class ChallengeSurfaceTests(unittest.TestCase):
             self.source,
         )
 
-    def test_recaptcha_url_is_unknown(self):
+    def test_recaptcha_url_is_unknown_after_the_common_final_settle(self):
         self.assertIn('if "challenge/recaptcha" in url.lower():', self.source)
         self.assertIn('"reason": "Google presented a reCAPTCHA challenge"', self.source)
+        self.assertIn(
+            "return _complete_post_password_flow(\"left TOTP challenge\")",
+            self.post_password_flow,
+        )
+        settle_wait = self.post_password_flow.index("rand_sleep(3000, 4000)")
+        final_state_refresh = self.post_password_flow.index(
+            "_final_url, _final_text = page_state()", settle_wait
+        )
+        screenshot = self.post_password_flow.index(
+            "_final_screenshot = screenshot_b64()", final_state_refresh
+        )
+        classifier = self.post_password_flow.index(
+            "_final_result = classify(", screenshot
+        )
+        self.assertLess(settle_wait, final_state_refresh)
+        self.assertLess(final_state_refresh, screenshot)
+        self.assertLess(screenshot, classifier)
 
     def test_every_post_totp_final_screenshot_waits_for_url_to_settle(self):
         self.assertIn("rand_sleep(3000, 4000)", self.post_password_flow)
