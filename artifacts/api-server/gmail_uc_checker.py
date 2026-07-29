@@ -3849,7 +3849,10 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             ):
                 _optional_pages_seen.add("recoveryoptions")
                 if _click_optional_page_action(["skip", "not now", "continue", "next"]):
-                    _wait_for_url_change(_optional_url)
+                    # These optional cards should never consume the generic
+                    # 20-second navigation wait. Click immediately and allow a
+                    # short, fast-polled transition to the next Google page.
+                    _wait_for_url_change(_optional_url, timeout=6)
                     continue
                 break
             if (
@@ -3858,7 +3861,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             ):
                 _optional_pages_seen.add("homeaddress")
                 if _click_optional_page_action(["skip", "cancel", "not now"]):
-                    _wait_for_url_change(_optional_url)
+                    _wait_for_url_change(_optional_url, timeout=6)
                     continue
                 break
             break

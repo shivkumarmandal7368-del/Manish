@@ -37,6 +37,7 @@ After a valid TOTP submission, wait 3–4 seconds before recording any final res
 - Every post-TOTP outcome now receives the same 3–4 second settle window.
 - The checker refreshes the URL and page text after that wait, then takes the screenshot and classifies that refreshed current page.
 - `/mail/mu` remains an Open signal, `uplevelingstep/selection` remains a Deleted signal, and `challenge/recaptcha` remains Unknown; all use the same settled current-page screenshot behavior.
+- Recovery-options and home-address cards use an immediate action plus a short six-second transition cap, rather than the generic 20-second URL-change wait.
 
 ### Files Changed
 

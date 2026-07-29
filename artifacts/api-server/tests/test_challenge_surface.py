@@ -168,6 +168,12 @@ class ChallengeSurfaceTests(unittest.TestCase):
     def test_finalization_handles_only_documented_optional_pages_without_fixed_wait(self):
         self.assertIn("gds.google.com/web/recoveryoptions", self.post_password_flow)
         self.assertIn("gds.google.com/web/homeaddress", self.post_password_flow)
+        self.assertEqual(
+            self.post_password_flow.count(
+                "_wait_for_url_change(_optional_url, timeout=6)"
+            ),
+            2,
+        )
         self.assertNotRegex(
             self.post_password_flow,
             re.compile(r"driver\.get\([^)]*mail\.google\.com"),
