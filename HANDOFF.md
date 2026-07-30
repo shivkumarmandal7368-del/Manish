@@ -25,6 +25,47 @@ _Last updated: July 28, 2026 — Session 54 (skip unavailable Google challenge m
 _Last updated: July 28, 2026 — Session 55 (prioritize visible TOTP forms)_
 _Last updated: July 29, 2026 — Session 62 (step-up TOTP bounce-back handling)_
 _Last updated: July 29, 2026 — Session 63 (generic gds.google.com nag-card skipping)_
+_Last updated: July 30, 2026 — Session 64 (non-blocking nag-card continue navigation, removes renderer-timeout error + extra delay)_
+
+---
+
+## Session 64 Changes (July 30, 2026) — Non-Blocking Nag-Card Continue Navigation
+
+### Problem
+
+After Session 63's `continue`-URL fix, user confirmed the card WAS being bypassed (URL changed to mail.google.com) but two issues remained:
+1. **Spurious error in logs**: `"'recoveryoptions' continue-URL navigation failed: Message: timeout: Timed out receiving message from renderer: 7.694"` — Chrome's renderer disconnects briefly during a page-load navigation; Selenium interprets this as a WebDriver error even though the browser successfully navigated.
+2. **Unnecessary extra work**: Because the error was caught and treated as failure, the code fell through to the click fallback, ran `_click_optional_page_action` + `_dump_clickable_labels()` against a page that was already mail.google.com (found nothing, logged "no clickable text found"), then looped once more before breaking — adding ~1-2s of unnecessary overhead.
+3. **Slight delay** reported by user on accounts that hit the nag card (~7s network traversal, unavoidable, but the fallback path added extra wasted time on top).
+
+### Root Cause
+
+`driver.get(url)` blocks until ChromeDriver receives a "page load complete" acknowledgement from the renderer. When the nag card navigates away to a new origin (gds → accounts.google.com → mail.google.com redirect chain), the renderer process is replaced mid-flight and ChromeDriver raises a `TimeoutException: Timed out receiving message from renderer` even though the browser successfully reached the destination.
+
+### Fix Applied (`gmail_uc_checker.py`)
+
+Extracted the continue-URL navigation into a dedicated helper `_navigate_optional_gds_continue_url(previous_url, continue_url, card_name) -> bool` that uses **JavaScript-initiated navigation** instead of `driver.get()`:
+
+```js
+var target = arguments[0];
+window.setTimeout(function() { window.location.replace(target); }, 0);
+return true;
+```
+
+`window.setTimeout(..., 0)` schedules the navigation for the next event-loop tick, so `execute_script` returns `true` immediately — before the page begins unloading. No renderer timeout is possible. The helper then calls `_wait_for_url_change(previous_url, timeout=9)` to observe the real browser outcome (returns True if URL changed, False if not). Any exception from `execute_script` itself (rare edge case) is swallowed with `pass` — the URL poll below is the single authoritative result.
+
+`_skip_optional_google_cards()` now calls this helper first; the click fallback only runs if the helper returned `False`. The function also returns a bool (`_handled_card`) used by `_complete_post_password_flow`.
+
+### Verification
+
+- `python3 -m py_compile gmail_uc_checker.py` passes.
+- `python3 -m unittest tests/test_challenge_surface.py` passes (19 tests).
+- API workflow restarted cleanly.
+
+### Files Changed
+
+- `artifacts/api-server/gmail_uc_checker.py`
+- `HANDOFF.md`
 
 ---
 
