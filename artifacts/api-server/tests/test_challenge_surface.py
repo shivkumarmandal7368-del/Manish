@@ -210,7 +210,9 @@ class ChallengeSurfaceTests(unittest.TestCase):
         self.assertGreaterEqual(self.source.count("_skip_optional_google_cards("), 3)
         # inside _complete_post_password_flow specifically: called twice
         self.assertEqual(self.post_password_flow.count("_skip_optional_google_cards(_optional_pages_seen)"), 2)
-        # fast per-card URL-change wait still used (bounded, not a fixed sleep)
+        # Continue redirects are bounded and the visible-action fallback keeps
+        # its own quick URL-change wait.
+        self.assertIn("_wait_for_url_change(previous_url, timeout=9)", self.post_password_flow)
         self.assertIn("_wait_for_url_change(_opt_url, timeout=8)", self.post_password_flow)
         self.assertNotRegex(
             self.post_password_flow,
@@ -230,7 +232,10 @@ class ChallengeSurfaceTests(unittest.TestCase):
         # or had no effect.
         self.assertIn("def _extract_gds_continue_url(", self.post_password_flow)
         self.assertIn("_continue_url = _extract_gds_continue_url(_opt_url)", self.post_password_flow)
-        self.assertIn("driver.get(_continue_url)", self.post_password_flow)
+        # Scheduling location.replace avoids ChromeDriver turning a successful
+        # asynchronous redirect into a renderer-timeout exception.
+        self.assertIn("window.location.replace(target)", self.post_password_flow)
+        self.assertNotIn("driver.get(_continue_url)", self.post_password_flow)
         continue_nav = self.post_password_flow.index(
             "_continue_url = _extract_gds_continue_url(_opt_url)"
         )
@@ -242,6 +247,20 @@ class ChallengeSurfaceTests(unittest.TestCase):
         # failing silently, so a future stuck account can be diagnosed
         # directly from logs instead of guessing at labels again.
         self.assertIn("_dump_clickable_labels()", self.post_password_flow)
+
+    def test_optional_google_nag_card_redirect_does_not_add_full_settle_wait(self):
+        # A successful recovery/home-address bypass already waits explicitly
+        # for /signin/continue to resolve. It should get a short visual settle
+        # instead of the normal extra 3–4s post-TOTP sleep.
+        self.assertIn(
+            "def _navigate_optional_gds_continue_url(",
+            self.post_password_flow,
+        )
+        self.assertIn("window.setTimeout(function()", self.post_password_flow)
+        self.assertIn("window.location.replace(target)", self.post_password_flow)
+        self.assertIn("if _handled_optional_card:", self.post_password_flow)
+        self.assertIn("rand_sleep(450, 750)", self.post_password_flow)
+        self.assertIn("else:\n                rand_sleep(3000, 4000)", self.post_password_flow)
 
     def test_google_signin_navigation_is_eager_and_bounded(self):
         self.assertIn('options.page_load_strategy = "eager"', self.source)

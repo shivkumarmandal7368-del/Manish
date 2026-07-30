@@ -3912,7 +3912,53 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             pass
         return None
 
-    def _skip_optional_google_cards(seen: set[str]) -> None:
+    def _navigate_optional_gds_continue_url(
+        previous_url: str, continue_url: str, card_name: str
+    ) -> bool:
+        """
+        Start the card's built-in continue navigation without asking Selenium
+        to wait for a full page load.
+
+        `driver.get(continue_url)` did reach the mailbox in live runs, but
+        ChromeDriver could report a renderer timeout while that redirect was
+        still resolving. The exception then made the caller run a pointless
+        Skip/Cancel fallback against an already-left card. Scheduling
+        `location.replace` returns control immediately; the short URL poll
+        below observes the real browser outcome instead of trusting the
+        WebDriver page-load result.
+        """
+        log(
+            f"{email} — Optional Google '{card_name}' card; "
+            "starting its continue redirect"
+        )
+        try:
+            driver.execute_script(
+                """
+                var target = arguments[0];
+                window.setTimeout(function() {
+                    window.location.replace(target);
+                }, 0);
+                return true;
+                """,
+                continue_url,
+            )
+        except Exception:
+            # A page unload can interrupt the script response even though the
+            # browser accepted the navigation. Treat the live URL below as
+            # authoritative; do not surface a spurious renderer error.
+            pass
+
+        _new_url, _ = _wait_for_url_change(previous_url, timeout=9)
+        if _new_url != previous_url:
+            return True
+
+        log(
+            f"{email} — '{card_name}' continue redirect did not leave the "
+            "card within 9s; trying its visible action"
+        )
+        return False
+
+    def _skip_optional_google_cards(seen: set[str]) -> bool:
         """
         Dismiss any optional "complete your profile" nag card Google shows
         after a successful TOTP — recovery phone/email, home address, or any
@@ -3933,6 +3979,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         cardIndex=0 -> 1 -> 2) still gets a fresh attempt on each one. The
         overall deadline below is the final safety net either way.
         """
+        _handled_card = False
         _deadline = min(time.time() + 25, _login_deadline)
         while time.time() < _deadline:
             _opt_url, _ = page_state()
@@ -3953,18 +4000,15 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
 
                 _continue_url = _extract_gds_continue_url(_opt_url)
                 if _continue_url:
-                    log(f"{email} — Optional Google '{_card_name}' card; jumping straight to its continue URL")
-                    try:
-                        driver.get(_continue_url)
-                        _new_url, _ = _wait_for_url_change(_opt_url, timeout=8)
-                        if _new_url != _opt_url:
-                            continue
-                        log(f"{email} — '{_card_name}' continue-URL navigation had no effect after 8s")
-                    except Exception as _nav_error:
-                        log(f"{email} — '{_card_name}' continue-URL navigation failed: {_nav_error}")
+                    if _navigate_optional_gds_continue_url(
+                        _opt_url, _continue_url, _card_name
+                    ):
+                        _handled_card = True
+                        continue
 
                 log(f"{email} — Optional Google '{_card_name}' card; clicking Skip/Cancel/Not now")
                 if _click_optional_page_action(_OPTIONAL_CARD_SKIP_LABELS):
+                    _handled_card = True
                     _new_url, _ = _wait_for_url_change(_opt_url, timeout=8)
                     if _new_url == _opt_url:
                         log(f"{email} — '{_card_name}' card click had no effect after 8s")
@@ -3977,6 +4021,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
 
             # Not an optional card (or already attempted with no effect) — done
             break
+        return _handled_card
 
     def _complete_post_password_flow(reason: str) -> dict:
         """
@@ -3995,7 +4040,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
 
         while True:
             # First pass — handle cards/landing before the settle
-            _skip_optional_google_cards(_optional_pages_seen)
+            _handled_optional_card = _skip_optional_google_cards(_optional_pages_seen)
 
             # After leaving TOTP, wait for Google's final route to settle before
             # recording any outcome. The screenshot and classification must describe
@@ -4006,10 +4051,15 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 _final_url, _final_text
             )
 
-            # Every post-TOTP route gets the same 3–4 second settle window.
-            # Then refresh state before capturing evidence from the URL that is
-            # actually on screen at that moment.
-            rand_sleep(3000, 4000)
+            # /signin/continue has already been explicitly waited above. A
+            # card bypass needs just a brief render settle, not the normal
+            # 3–4s post-TOTP pause; this removes unnecessary delay after
+            # recoveryoptions/homeaddress redirects while retaining the
+            # slower safety window for every other route.
+            if _handled_optional_card:
+                rand_sleep(450, 750)
+            else:
+                rand_sleep(3000, 4000)
             _final_url, _final_text = page_state()
             _final_url, _final_text = _wait_for_signin_continue_redirect(
                 _final_url, _final_text
@@ -4017,7 +4067,10 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
 
             # Second pass — settle may have brought us to a card (e.g. landing
             # resolved after the first pass). Skip again before classifying.
-            _skip_optional_google_cards(_optional_pages_seen)
+            _handled_optional_card = (
+                _skip_optional_google_cards(_optional_pages_seen)
+                or _handled_optional_card
+            )
 
             _final_url, _final_text = page_state()
 
