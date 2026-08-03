@@ -26,6 +26,8 @@ export interface StartJobParams {
   proxies?: string[];
   concurrency: number;
   freshProfile: boolean;
+  action?: "check" | "create_app_password";
+  appPasswordLabel?: string;
 }
 
 /**
@@ -109,6 +111,8 @@ export function resumeJob(jobId: string): boolean {
     proxies: job.proxies,
     concurrency: job.concurrency,
     freshProfile: job.freshProfile,
+    action: job.action,
+    appPasswordLabel: job.appPasswordLabel,
   }, false);
   return true;
 }
@@ -120,7 +124,7 @@ async function runBackground(
   params: StartJobParams,
   signal: AbortSignal,
 ): Promise<void> {
-  const { credentials, proxy, proxies, concurrency, freshProfile } = params;
+  const { credentials, proxy, proxies, concurrency, freshProfile, action, appPasswordLabel } = params;
 
   await browserLoginCheck(
     credentials,
@@ -161,6 +165,8 @@ async function runBackground(
         ...debug,
       });
     },
+    action,
+    appPasswordLabel,
   );
 
   // Don't emit "done" if the job was already cancelled via abort

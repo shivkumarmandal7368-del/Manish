@@ -1,0 +1,23 @@
+"""Deterministic checks for App Password parsing helpers."""
+import importlib.util
+from pathlib import Path
+import unittest
+
+
+MODULE_PATH = Path(__file__).resolve().parents[1] / "gmail_uc_checker.py"
+SPEC = importlib.util.spec_from_file_location("gmail_uc_checker", MODULE_PATH)
+assert SPEC and SPEC.loader
+CHECKER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(CHECKER)
+
+
+class AppPasswordHelperTests(unittest.TestCase):
+    def test_normalizes_google_grouped_app_password(self):
+        self.assertEqual(
+            CHECKER.normalize_app_password("abcd efgh ijkl mnop"),
+            "abcdefghijklmnop",
+        )
+
+    def test_rejects_non_app_password_values(self):
+        self.assertIsNone(CHECKER.normalize_app_password("not-a-password"))
+        self.assertIsNone(CHECKER.normalize_app_password("abcd efgh ijkl"))

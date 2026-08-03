@@ -55,6 +55,12 @@ router.post("/jobs", (req: Request, res: Response) => {
     : [];
 
   const freshProfile = req.body.freshProfile === true;
+  const action = req.body.action === "create_app_password"
+    ? "create_app_password" as const
+    : "check" as const;
+  const appPasswordLabel = typeof req.body.appPasswordLabel === "string"
+    ? req.body.appPasswordLabel.trim().slice(0, 50)
+    : undefined;
 
   const jobId = startJob({
     credentials: credentials as Array<{ email: string; password: string; totp?: string }>,
@@ -62,6 +68,8 @@ router.post("/jobs", (req: Request, res: Response) => {
     proxies: proxies.length > 0 ? proxies : undefined,
     concurrency,
     freshProfile,
+    action,
+    ...(action === "create_app_password" && appPasswordLabel ? { appPasswordLabel } : {}),
   });
 
   res.json({ jobId });
@@ -80,6 +88,7 @@ router.get("/jobs", (_req: Request, res: Response) => {
     completed: j.results.length,
     concurrency: j.concurrency,
     freshProfile: j.freshProfile,
+    action: j.action ?? "check",
     errorMessage: j.errorMessage ?? null,
   }));
   res.json({ jobs });
@@ -230,8 +239,11 @@ function sanitizeJob(job: Job): object {
     total: job.total,
     concurrency: job.concurrency,
     freshProfile: job.freshProfile,
+    action: job.action ?? "check",
     checkingEmails: job.checkingEmails,
-    results: job.results,
+    // Defense in depth: JobStore already strips generated App Passwords before
+    // persistence, but never expose one from a legacy/corrupt job file.
+    results: job.results.map(({ appPassword: _appPassword, ...result }) => result),
     debugEvents: job.events.filter(event => event.type === "debug"),
     /** Number of events logged so far — used by the frontend for ?since=N */
     eventsCount: job.events.length,

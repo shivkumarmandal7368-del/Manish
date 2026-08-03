@@ -88,6 +88,8 @@ export interface BrowserLoginResult {
   fingerprintData?: FingerprintData;
   proxySession?: string;   // account-scoped sticky session/trace ID
   durationMs?: number;     // how long this account took end-to-end (ms)
+  /** Generated Google App Password. Returned only in the live job response. */
+  appPassword?: string;
 }
 
 export interface BrowserDebugEvent {
@@ -221,6 +223,8 @@ async function checkOneAccount(
   requiresStableExitIp = false,
   proxySessionId?: string,
   proxyStickyMode?: "provider-session" | "provider-managed",
+  action: "check" | "create_app_password" = "check",
+  appPasswordLabel?: string,
   killSet?: Set<ChildProcess>, // shared set — caller kills all procs on abort
   onDebug?: (event: BrowserDebugEvent) => void,
 ): Promise<BrowserLoginResult> {
@@ -243,6 +247,10 @@ async function checkOneAccount(
     proxySessionId: proxySessionId ?? null,
     proxyStickyMode: proxyStickyMode ?? null,
     freshProfile,
+    action,
+    ...(action === "create_app_password" && appPasswordLabel
+      ? { appPasswordLabel }
+      : {}),
   });
 
   console.log("[BROWSER] Starting Python browser checker");
@@ -368,6 +376,7 @@ async function checkOneAccount(
           fingerprint: parsed.fingerprint ?? undefined,
           fingerprintData: parsed.fingerprintData ?? undefined,
           durationMs: typeof parsed.durationMs === "number" ? parsed.durationMs : undefined,
+          appPassword: parsed.appPassword ?? undefined,
         });
       } catch {
         const snippet = (stderr || stdout).slice(-400);
@@ -425,6 +434,8 @@ export async function browserLoginCheck(
   onAccountStart?: (account: BrowserAccountStart) => void,  // fires just before Python spawns (for SSE "checking" badge)
   signal?: AbortSignal,        // abort signal — checked before each new account starts
   onDebug?: (event: BrowserDebugEvent) => void,
+  action: "check" | "create_app_password" = "check",
+  appPasswordLabel?: string,
 ): Promise<BrowserLoginResult[]> {
   // Proxy selection: rotation list takes priority over single proxy
   const getProxy = (idx: number): string | undefined => {
@@ -489,7 +500,9 @@ export async function browserLoginCheck(
         level: "info",
         category: "account",
         event: "account_start",
-        message: "Account browser check started",
+        message: action === "create_app_password"
+          ? "App Password browser session started"
+          : "Account browser check started",
         ...(preparedProxy?.sessionId ? { sessionId: preparedProxy.sessionId } : {}),
         ...proxyDescription,
       });
@@ -499,6 +512,8 @@ export async function browserLoginCheck(
         preparedProxy?.requiresStableExitIp,
         preparedProxy?.sessionId,
         preparedProxy?.stickyMode,
+        action,
+        appPasswordLabel,
         killSet,  // pass kill-set so proc is registered for immediate SIGKILL on abort
         onDebug,
       ).catch(

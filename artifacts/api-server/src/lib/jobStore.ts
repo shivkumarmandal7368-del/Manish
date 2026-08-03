@@ -6,7 +6,11 @@
  * their partial results are preserved so the frontend can display them.
  *
  * In-memory: subscriber callbacks for SSE broadcasting.
- * On-disk:   full job state including all results and event log.
+ * On-disk:   job state, redacted results, and event log.
+ *
+ * Generated Google App Passwords are deliberately transient. They are sent
+ * only to SSE subscribers connected at the moment the browser result arrives;
+ * neither a job result nor an event replay may retain that secret.
  */
 
 import { readFile, writeFile, mkdir, readdir, unlink } from "node:fs/promises";
@@ -59,6 +63,10 @@ export interface Job {
   proxies?: string[];
   concurrency: number;
   freshProfile: boolean;
+  /** Browser operation to run after the normal Google login completes. */
+  action?: "check" | "create_app_password";
+  /** User-provided label shown by Google for a created App Password. */
+  appPasswordLabel?: string;
 
   /** Progress */
   total: number;
@@ -83,6 +91,18 @@ const jobs = new Map<string, Job>();
 /** In-memory SSE subscriber sets — not persisted */
 const subscribers = new Map<string, Set<(event: JobEvent) => void>>();
 
+/**
+ * App Passwords are one-time display secrets. Strip them before an event or
+ * result becomes part of the persistent/replayable job state. The original
+ * event remains available to live subscribers in emitJobEvent().
+ */
+function redactTransientSecrets<T extends object>(value: T): T {
+  if (!Object.prototype.hasOwnProperty.call(value, "appPassword")) return value;
+  const safe = { ...value } as Record<string, unknown>;
+  delete safe.appPassword;
+  return safe as T;
+}
+
 // ── Init ──────────────────────────────────────────────────────────────────────
 
 /**
@@ -103,6 +123,9 @@ export async function initJobStore(): Promise<void> {
     try {
       const raw = await readFile(join(DATA_DIR, file), "utf8");
       const job = JSON.parse(raw) as Job;
+      // Purge any secret that may have been written by an older server build.
+      job.events = job.events.map(redactTransientSecrets);
+      job.results = job.results.map(redactTransientSecrets);
 
       if (job.status === "running") {
         job.status = "interrupted";
@@ -148,6 +171,8 @@ export function createJob(params: {
   proxies?: string[];
   concurrency: number;
   freshProfile: boolean;
+  action?: "check" | "create_app_password";
+  appPasswordLabel?: string;
 }): Job {
   const id = randomBytes(8).toString("hex");
   const job: Job = {
@@ -193,21 +218,25 @@ export function emitJobEvent(jobId: string, event: JobEvent): void {
   const job = jobs.get(jobId);
   if (!job) return;
 
+  // Persist and replay only the redacted event. The raw event is intentionally
+  // broadcast below so an already-connected UI can show/copy the generated
+  // App Password exactly once.
+  const persistedEvent = redactTransientSecrets(event);
   job.updatedAt = Date.now();
-  job.events.push(event);
+  job.events.push(persistedEvent);
 
   // Update derived state
-  switch (event.type) {
+  switch (persistedEvent.type) {
     case "checking": {
-      const email = event.email as string;
+      const email = persistedEvent.email as string;
       if (!job.checkingEmails.includes(email)) job.checkingEmails.push(email);
       break;
     }
     case "result": {
-      const { type: _t, timestamp: _ts, ...rest } = event;
+      const { type: _t, timestamp: _ts, ...rest } = persistedEvent;
       job.results.push(rest as unknown as JobResult);
       job.checkingEmails = job.checkingEmails.filter(
-        e => e !== (event.email as string),
+        e => e !== (persistedEvent.email as string),
       );
       break;
     }
@@ -224,7 +253,7 @@ export function emitJobEvent(jobId: string, event: JobEvent): void {
       break;
     case "error":
       job.status = "failed";
-      job.errorMessage = event.message as string;
+      job.errorMessage = persistedEvent.message as string;
       job.completedAt = Date.now();
       job.checkingEmails = [];
       break;

@@ -8,6 +8,8 @@ type ExtBrowserResult = Omit<BrowserLoginResult, "status"> & {
   status: BrowserLoginResult["status"] | "checking";
   category?: BrowserLoginResult["category"];
   durationMs?: number;
+  /** Transient only: never saved to localStorage or returned by job history. */
+  appPassword?: string;
   /** Original password from input — preserved for export */
   password?: string;
   /** Original 2FA secret from input — preserved for export */
@@ -46,11 +48,11 @@ import { Progress } from "@/components/ui/progress"
 import {
   Download, Terminal, CheckCircle2, XCircle, AlertTriangle,
   HelpCircle, Activity, ShieldAlert, KeyRound, Smartphone,
-  Lock, MailCheck, MailX, RefreshCw, Globe, Loader2, Trash2, PauseCircle, PlayCircle, Zap
+  Lock, MailCheck, MailX, RefreshCw, Globe, Loader2, Trash2, PauseCircle, PlayCircle, Zap, Copy
 } from "lucide-react"
 
 type SmtpFilter = "all" | "valid" | "invalid" | "disabled" | "catch_all" | "unknown";
-type Mode = "smtp" | "login" | "browser";
+type Mode = "smtp" | "login" | "browser" | "app_password";
 type LoginList = "opened" | "not_opened" | "delete" | "unknown" | "fingerprint";
 
 export default function Home() {
@@ -83,6 +85,7 @@ export default function Home() {
             { id: "smtp",    label: "SMTP CHECK",    icon: <Terminal className="w-4 h-4" /> },
             { id: "login",   label: "IMAP CHECK",    icon: <KeyRound className="w-4 h-4" /> },
             { id: "browser", label: "BROWSER CHECK", icon: <Globe className="w-4 h-4" /> },
+            { id: "app_password", label: "CREATE APP PASSWORD", icon: <KeyRound className="w-4 h-4" /> },
           ] as { id: Mode; label: string; icon: React.ReactNode }[]).map(m => (
             <button key={m.id} onClick={() => setMode(m.id)}
               className={cn(
@@ -96,7 +99,12 @@ export default function Home() {
           ))}
         </div>
 
-        {mode === "smtp" ? <SmtpChecker /> : mode === "login" ? <LoginChecker /> : <BrowserChecker />}
+        {mode === "smtp" ? <SmtpChecker /> : mode === "login" ? <LoginChecker /> : (
+          <BrowserChecker
+            key={mode}
+            action={mode === "app_password" ? "create_app_password" : "check"}
+          />
+        )}
       </div>
     </div>
   );
@@ -472,13 +480,20 @@ function LoginChecker() {
 }
 
 /* ───────────────────────── BROWSER CHECKER ───────────────────────── */
-function BrowserChecker() {
+function BrowserChecker({ action = "check" }: {
+  action?: "check" | "create_app_password";
+}) {
+  const isAppPasswordAction = action === "create_app_password";
   // ── localStorage keys ────────────────────────────────────────────────────
+  // App Password runs have their own recoverable job state. Their transient
+  // generated passwords are explicitly excluded from the saved result data.
+  const storagePrefix = isAppPasswordAction ? "vbc_app_" : "vbc_";
   const LS = {
-    input: "vbc_input", proxy: "vbc_proxy", concurrency: "vbc_conc",
-    fresh: "vbc_fresh", results: "vbc_results", total: "vbc_total",
-    active: "vbc_active", savedAt: "vbc_saved_at", jobId: "vbc_job_id",
-    creds: "vbc_creds", debugLogs: "vbc_debug_logs",
+    input: `${storagePrefix}input`, proxy: `${storagePrefix}proxy`, concurrency: `${storagePrefix}conc`,
+    fresh: `${storagePrefix}fresh`, results: `${storagePrefix}results`, total: `${storagePrefix}total`,
+    active: `${storagePrefix}active`, savedAt: `${storagePrefix}saved_at`, jobId: `${storagePrefix}job_id`,
+    creds: `${storagePrefix}creds`, debugLogs: `${storagePrefix}debug_logs`,
+    appPasswordLabel: `${storagePrefix}label`,
   } as const;
   const lsGet = <T,>(key: string, fb: T): T => {
     try { const v = localStorage.getItem(key); return v != null ? JSON.parse(v) : fb; } catch { return fb; }
@@ -500,6 +515,10 @@ function BrowserChecker() {
   const [reconnectedAt, setReconnectedAt] = useState<string | null>(null);
   const [debugLogs, setDebugLogs] = useState<BrowserDebugEvent[]>(() => lsGet(LS.debugLogs, []));
   const [debugOpen, setDebugOpen] = useState(true);
+  const [appPasswordLabel, setAppPasswordLabel] = useState<string>(() =>
+    lsGet(LS.appPasswordLabel, "Vanguard MX")
+  );
+  const [copiedAppPasswordFor, setCopiedAppPasswordFor] = useState<string | null>(null);
 
   const [results, setResults] = useState<ExtBrowserResult[]>(() =>
     (lsGet(LS.results, []) as ExtBrowserResult[]).map(r =>
@@ -541,11 +560,20 @@ function BrowserChecker() {
   useEffect(() => { try { localStorage.setItem(LS.active,      JSON.stringify(activeList));   } catch {} }, [activeList]);
   useEffect(() => { try { localStorage.setItem(LS.total,       JSON.stringify(total));        } catch {} }, [total]);
   useEffect(() => { try { if (jobId) localStorage.setItem(LS.jobId, jobId); else localStorage.removeItem(LS.jobId); } catch {} }, [jobId]);
+  useEffect(() => {
+    if (isAppPasswordAction) {
+      try { localStorage.setItem(LS.appPasswordLabel, JSON.stringify(appPasswordLabel)); } catch {}
+    }
+  }, [LS.appPasswordLabel, appPasswordLabel, isAppPasswordAction]);
   // Keep connStatusRef in sync so event handlers (visibilitychange) read the current value.
   useEffect(() => { connStatusRef.current = connStatus; }, [connStatus]);
   useEffect(() => {
     try {
-      const toSave = results.filter(r => r.status !== "checking");
+      // Never put a generated App Password in browser storage. It survives only
+      // in this mounted component after the live SSE result was received.
+      const toSave = results
+        .filter(r => r.status !== "checking")
+        .map(({ appPassword: _appPassword, ...result }) => result);
       if (toSave.length > 0) {
         localStorage.setItem(LS.results, JSON.stringify(toSave));
         localStorage.setItem(LS.savedAt, new Date().toLocaleTimeString());
@@ -847,6 +875,8 @@ function BrowserChecker() {
       credentials: creds,
       ...(proxies.length > 1 ? { proxies } : proxies.length === 1 ? { proxy: proxies[0] } : {}),
       concurrency, freshProfile,
+      action,
+      ...(isAppPasswordAction ? { appPasswordLabel: appPasswordLabel.trim().slice(0, 50) || "Vanguard MX" } : {}),
     });
   };
 
@@ -1063,6 +1093,25 @@ function BrowserChecker() {
       unknown: "Unknown", checking: "Checking",
     };
     return map[status] ?? status;
+  };
+
+  const copyAppPassword = async (email: string, password: string) => {
+    try {
+      await navigator.clipboard.writeText(password);
+      setCopiedAppPasswordFor(email);
+      window.setTimeout(() => setCopiedAppPasswordFor(current => current === email ? null : current), 1600);
+    } catch {
+      setCopiedAppPasswordFor(null);
+    }
+  };
+
+  const downloadAppPasswords = () => {
+    const rows = results.filter((r): r is ExtBrowserResult & { appPassword: string } => Boolean(r.appPassword));
+    download(
+      rows.map(r => `${r.email}:${r.appPassword}`).join("\n"),
+      "google_app_passwords.txt",
+      "text/plain",
+    );
   };
 
   const downloadCSV = (rows: ExtBrowserResult[], name: string) => {

@@ -2209,6 +2209,20 @@ def generate_totp(secret: str) -> str | None:
         return None
 
 
+def normalize_app_password(value: object) -> str | None:
+    """
+    Google shows an app password as four groups of four characters. Normalize
+    that presentation for copy/export, while accepting only an exact 16-letter
+    app-password value. This helper deliberately never logs the secret.
+    """
+    if not isinstance(value, str):
+        return None
+    normalized = re.sub(r"\s+", "", value)
+    if re.fullmatch(r"[A-Za-z]{16}", normalized):
+        return normalized.lower()
+    return None
+
+
 def ensure_xvfb() -> str | None:
     """Start Xvfb on :99 if DISPLAY is not set. Returns display string or None."""
     display = os.environ.get("DISPLAY")
@@ -2254,6 +2268,10 @@ def main():
     proxy_session_id  = data.get("proxySessionId")
     proxy_sticky_mode = data.get("proxyStickyMode")
     fresh_profile     = bool(data.get("freshProfile", False))
+    action            = data.get("action", "check")
+    if action not in ("check", "create_app_password"):
+        action = "check"
+    app_password_label = str(data.get("appPasswordLabel") or "Vanguard MX").strip()[:50]
 
     _t0 = time.time()
     start_proxy_continuity(proxy_session_id, proxy_sticky_mode)
@@ -2263,7 +2281,7 @@ def main():
     debug_step("Proxy Verify")
     result = check_gmail(
         email, password, totp_secret, proxy, fresh_profile,
-        proxy_for_ip_check, require_stable_proxy_ip,
+        proxy_for_ip_check, require_stable_proxy_ip, action, app_password_label,
     )
 
     result["category"] = browser_result_category(result)
@@ -2293,6 +2311,8 @@ def check_gmail(
     fresh_profile: bool = False,
     proxy_for_ip_check: str | None = None,
     require_stable_proxy_ip: bool = False,
+    action: str = "check",
+    app_password_label: str = "Vanguard MX",
 ) -> dict:
     totp_code = generate_totp(totp_secret) if totp_secret else None
 
@@ -2654,6 +2674,14 @@ def check_gmail(
     try:
         debug_step("Google")
         _login_result = _do_login(driver, email, password, totp_code, totp_secret, fresh_profile)
+        if action == "create_app_password" and _login_result.get("status") == "opened":
+            # The Gmail sign-in code above leaves this exact Chrome profile,
+            # fingerprint, authenticated proxy connection, and Google session
+            # alive. App Password creation therefore runs in the same browser
+            # context rather than starting a second sign-in flow.
+            _login_result = _create_app_password(
+                driver, email, _login_result.get("totpCode") or totp_code, app_password_label
+            )
 
         # ── Final Chrome exit audit, before browser cleanup/logout ─────────────
         # This is deliberately in Chrome rather than requests: no second
@@ -2743,6 +2771,283 @@ def _cleanup(path: str | None, xvfb_proc=None):
             xvfb_proc.wait(timeout=3)
         except Exception:
             pass
+
+
+def _create_app_password(
+    driver,
+    email: str,
+    totp_code: str | None,
+    label: str,
+) -> dict:
+    """
+    Create a Google App Password in the already-authenticated Chrome session.
+
+    This intentionally follows the successful Browser Check login in the same
+    tab and does not re-run sign-in, change the profile/device fingerprint, or
+    establish a new proxy path. Google can still require a user verification or
+    disable App Passwords for a particular account; those states are reported
+    clearly and are never bypassed.
+    """
+    from selenium.common.exceptions import TimeoutException
+
+    APP_PASSWORD_URL = "https://myaccount.google.com/apppasswords"
+
+    def screenshot_b64() -> str | None:
+        try:
+            return f"data:image/jpeg;base64,{base64.b64encode(driver.get_screenshot_as_png()).decode()}"
+        except Exception:
+            return None
+
+    def page_state() -> tuple[str, str]:
+        try:
+            url = driver.current_url
+        except Exception:
+            url = ""
+        try:
+            text = driver.execute_script(
+                "return ((document.body && (document.body.innerText || document.body.textContent)) || '').toLowerCase();"
+            )
+        except Exception:
+            text = ""
+        return url, text if isinstance(text, str) else ""
+
+    def first_named_input():
+        """Find a visible app-name text input, including one inside shadow DOM."""
+        try:
+            return driver.execute_script("""
+                function collect(root, selector, out) {
+                    out.push.apply(out, Array.from(root.querySelectorAll(selector)));
+                    Array.from(root.querySelectorAll('*')).forEach(function(node) {
+                        if (node.shadowRoot) collect(node.shadowRoot, selector, out);
+                    });
+                }
+                function visible(el) {
+                    if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+                    var style = window.getComputedStyle(el);
+                    var rect = el.getBoundingClientRect();
+                    return style.display !== 'none' && style.visibility !== 'hidden'
+                        && rect.width > 0 && rect.height > 0;
+                }
+                var inputs = [];
+                collect(document, 'input, textarea', inputs);
+                inputs = inputs.filter(function(el) {
+                    var type = (el.getAttribute('type') || 'text').toLowerCase();
+                    return visible(el) && ['text', 'search'].indexOf(type) !== -1;
+                });
+                return inputs.find(function(el) {
+                    var hint = [
+                        el.getAttribute('aria-label'), el.getAttribute('placeholder'),
+                        el.getAttribute('name'), el.id
+                    ].join(' ').toLowerCase();
+                    return /app|name|label|device/.test(hint);
+                }) || inputs[0] || null;
+            """)
+        except Exception:
+            return None
+
+    def click_action(labels: list[str]) -> bool:
+        """Click a named visible control across regular and shadow DOM."""
+        try:
+            return bool(driver.execute_script("""
+                function collect(root, out) {
+                    out.push.apply(out, Array.from(root.querySelectorAll(
+                        'button, [role="button"], input[type="submit"], input[type="button"], a'
+                    )));
+                    Array.from(root.querySelectorAll('*')).forEach(function(node) {
+                        if (node.shadowRoot) collect(node.shadowRoot, out);
+                    });
+                }
+                function visible(el) {
+                    if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+                    var style = window.getComputedStyle(el);
+                    var rect = el.getBoundingClientRect();
+                    return style.display !== 'none' && style.visibility !== 'hidden'
+                        && rect.width > 0 && rect.height > 0;
+                }
+                var labels = arguments[0].map(function(label) { return label.toLowerCase(); });
+                var candidates = [];
+                collect(document, candidates);
+                for (var i = 0; i < labels.length; i++) {
+                    for (var j = 0; j < candidates.length; j++) {
+                        var el = candidates[j];
+                        var text = (el.innerText || el.value || el.textContent
+                            || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                        if (visible(el) && text && text.length <= 60
+                            && (text === labels[i] || text.indexOf(labels[i]) !== -1)) {
+                            el.click();
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            """, labels))
+        except Exception:
+            return False
+
+    def extract_generated_password() -> str | None:
+        """
+        Read the temporary generated value only from the rendered page. It is
+        returned to the live caller but never included in logs/screenshots.
+        """
+        try:
+            candidate = driver.execute_script("""
+                function collect(root, selector, out) {
+                    out.push.apply(out, Array.from(root.querySelectorAll(selector)));
+                    Array.from(root.querySelectorAll('*')).forEach(function(node) {
+                        if (node.shadowRoot) collect(node.shadowRoot, selector, out);
+                    });
+                }
+                function appPassword(value) {
+                    var normalized = String(value || '').replace(/\\s+/g, '');
+                    return /^[a-z]{16}$/i.test(normalized) ? normalized : null;
+                }
+                var inputs = [];
+                collect(document, 'input', inputs);
+                for (var i = 0; i < inputs.length; i++) {
+                    var fromInput = appPassword(inputs[i].value);
+                    if (fromInput) return fromInput;
+                }
+                var text = ((document.body && (document.body.innerText || document.body.textContent)) || '');
+                var matches = text.match(/\\b(?:[a-z]{4}\\s*){4}\\b/ig) || [];
+                for (var j = 0; j < matches.length; j++) {
+                    var fromText = appPassword(matches[j]);
+                    if (fromText) return fromText;
+                }
+                return null;
+            """)
+            return normalize_app_password(candidate)
+        except Exception:
+            return None
+
+    debug_step("App Passwords")
+    log(f"{email} — Navigating authenticated session to myaccount.google.com/apppasswords")
+    try:
+        driver.get(APP_PASSWORD_URL)
+    except TimeoutException:
+        # Eager page loading can time out through slow residential proxies while
+        # the usable App Password UI has already rendered.
+        log(f"{email} — App Password page reached the load limit; inspecting rendered page")
+    except Exception as exc:
+        return {
+            "status": "unknown",
+            "reason": f"Could not open App Passwords page: {str(exc)[:220]}",
+            "totpCode": totp_code,
+            "debugScreenshot": screenshot_b64(),
+        }
+
+    page_deadline = time.time() + 35
+    url, text = page_state()
+    while time.time() < page_deadline:
+        if "apppassword" in url.lower() or "app passwords" in text:
+            break
+        if any(marker in text for marker in (
+            "verify it’s you", "verify it's you", "confirm it's you",
+            "enter your password", "sign in",
+        )):
+            return {
+                "status": "verification_required",
+                "reason": "Google requires an additional verification before App Passwords can be opened",
+                "totpCode": totp_code,
+                "debugScreenshot": screenshot_b64(),
+            }
+        time.sleep(0.3)
+        url, text = page_state()
+
+    if not ("apppassword" in url.lower() or "app passwords" in text):
+        return {
+            "status": "unknown",
+            "reason": f"App Passwords page did not load: {url[:120]}",
+            "totpCode": totp_code,
+            "debugScreenshot": screenshot_b64(),
+        }
+
+    unavailable_markers = (
+        "2-step verification is required",
+        "turn on 2-step verification",
+        "app passwords aren't available",
+        "app passwords are not available",
+        "app passwords is not available",
+        "advanced protection",
+        "managed by your organization",
+    )
+    if any(marker in text for marker in unavailable_markers):
+        return {
+            "status": "2fa_required",
+            "reason": "App Passwords are unavailable for this Google account (2-Step Verification, Advanced Protection, or Workspace policy)",
+            "totpCode": totp_code,
+            "debugScreenshot": screenshot_b64(),
+        }
+
+    input_deadline = time.time() + 15
+    app_name_input = None
+    while time.time() < input_deadline:
+        app_name_input = first_named_input()
+        if app_name_input:
+            break
+        time.sleep(0.25)
+
+    if not app_name_input:
+        return {
+            "status": "unknown",
+            "reason": "App Passwords opened, but Google did not show an app-name field",
+            "totpCode": totp_code,
+            "debugScreenshot": screenshot_b64(),
+        }
+
+    try:
+        touch_click(driver, app_name_input)
+        try:
+            app_name_input.clear()
+        except Exception:
+            pass
+        clipboard_type(driver, app_name_input, label or "Vanguard MX")
+    except Exception as exc:
+        return {
+            "status": "unknown",
+            "reason": f"Could not enter the App Password name: {str(exc)[:180]}",
+            "totpCode": totp_code,
+            "debugScreenshot": screenshot_b64(),
+        }
+
+    # Google has used both "Create" and "Generate" button copy. Only these
+    # positive action labels are considered; this avoids accidental deletion of
+    # an existing app password listed on the same page.
+    time.sleep(0.3)
+    if not click_action(["create", "generate"]):
+        return {
+            "status": "unknown",
+            "reason": "App Password name was entered, but Google did not show a Create button",
+            "totpCode": totp_code,
+            "debugScreenshot": screenshot_b64(),
+        }
+
+    password_deadline = time.time() + 15
+    while time.time() < password_deadline:
+        app_password = extract_generated_password()
+        if app_password:
+            # Never log, screenshot, or persist this one-time secret in Python.
+            return {
+                "status": "opened",
+                "reason": "App password created successfully",
+                "totpCode": totp_code,
+                "appPassword": app_password,
+            }
+        time.sleep(0.25)
+
+    url, text = page_state()
+    if any(marker in text for marker in unavailable_markers):
+        return {
+            "status": "2fa_required",
+            "reason": "Google did not allow this account to create an App Password",
+            "totpCode": totp_code,
+            "debugScreenshot": screenshot_b64(),
+        }
+    return {
+        "status": "unknown",
+        "reason": "Google accepted the App Password request, but the generated password could not be read",
+        "totpCode": totp_code,
+        "debugScreenshot": screenshot_b64(),
+    }
 
 
 # ── Login flow ────────────────────────────────────────────────────────────────
