@@ -8,7 +8,7 @@ type ExtBrowserResult = Omit<BrowserLoginResult, "status"> & {
   status: BrowserLoginResult["status"] | "checking";
   category?: BrowserLoginResult["category"];
   durationMs?: number;
-  /** Transient only: never saved to localStorage or returned by job history. */
+  /** Persisted locally in App Password mode so refresh keeps the generated secret. */
   appPassword?: string;
   /** Original password from input — preserved for export */
   password?: string;
@@ -43,6 +43,37 @@ function formatAppPasswordDisplay(value: string): string {
   const compact = value.replace(/\s+/g, "").toLowerCase();
   if (!/^[a-z]{16}$/.test(compact)) return value;
   return `${compact.slice(0, 4)} ${compact.slice(4, 8)} ${compact.slice(8, 12)} ${compact.slice(12, 16)}`;
+}
+
+function CopyIconButton({
+  value,
+  copyKey,
+  copiedKey,
+  onCopy,
+  className,
+}: {
+  value?: string | null;
+  copyKey: string;
+  copiedKey: string | null;
+  onCopy: (value: string, copyKey: string) => void;
+  className?: string;
+}) {
+  if (!value) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => onCopy(value, copyKey)}
+      title="Copy"
+      className={cn(
+        "shrink-0 p-1 rounded border border-border/60 text-muted-foreground hover:text-foreground hover:bg-muted/40 transition-colors",
+        className,
+      )}
+    >
+      {copiedKey === copyKey
+        ? <CheckCircle2 className="w-3 h-3 text-green-400" />
+        : <Copy className="w-3 h-3" />}
+    </button>
+  );
 }
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -501,6 +532,7 @@ function BrowserChecker({ action = "check" }: {
     active: `${storagePrefix}active`, savedAt: `${storagePrefix}saved_at`, jobId: `${storagePrefix}job_id`,
     creds: `${storagePrefix}creds`, debugLogs: `${storagePrefix}debug_logs`,
     appPasswordLabel: `${storagePrefix}label`,
+    appPasswords: `${storagePrefix}app_passwords`,
   } as const;
   const lsGet = <T,>(key: string, fb: T): T => {
     try { const v = localStorage.getItem(key); return v != null ? JSON.parse(v) : fb; } catch { return fb; }
@@ -525,15 +557,22 @@ function BrowserChecker({ action = "check" }: {
   const [appPasswordLabel, setAppPasswordLabel] = useState<string>(() =>
     lsGet(LS.appPasswordLabel, "")
   );
-  const [copiedAppPasswordFor, setCopiedAppPasswordFor] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const [logsCopied, setLogsCopied] = useState(false);
   const [appPasswordBanner, setAppPasswordBanner] = useState<{ email: string; password: string } | null>(null);
 
-  const [results, setResults] = useState<ExtBrowserResult[]>(() =>
-    (lsGet(LS.results, []) as ExtBrowserResult[]).map(r =>
-      r.status === "checking" ? { ...r, status: "unknown" as const, reason: "Tab was closed/refreshed mid-check" } : r
-    )
-  );
+  const [results, setResults] = useState<ExtBrowserResult[]>(() => {
+    const saved = lsGet(LS.results, []) as ExtBrowserResult[];
+    const appPasswords = isAppPasswordAction
+      ? lsGet(LS.appPasswords, {} as Record<string, string>)
+      : {};
+    return saved.map(r => ({
+      ...r,
+      status: r.status === "checking" ? "unknown" as const : r.status,
+      reason: r.status === "checking" ? "Tab was closed/refreshed mid-check" : r.reason,
+      appPassword: appPasswords[r.email] ?? r.appPassword,
+    }));
+  });
 
   const [restoredAt, setRestoredAt] = useState<string | null>(() => {
     const at = localStorage.getItem(LS.savedAt);
@@ -552,7 +591,9 @@ function BrowserChecker({ action = "check" }: {
   const pausePollTimer   = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeJobIdRef   = useRef<string | null>(jobId);
   /** Survives applyJobState() merges from redacted server snapshots. */
-  const liveAppPasswordsRef = useRef<Record<string, string>>({});
+  const liveAppPasswordsRef = useRef<Record<string, string>>(
+    isAppPasswordAction ? lsGet(LS.appPasswords, {} as Record<string, string>) : {},
+  );
   const appendModeRef    = useRef(false);
   const debugEndRef      = useRef<HTMLDivElement | null>(null);
   // connStatusRef mirrors connStatus state — lets event handlers read the current
@@ -580,8 +621,6 @@ function BrowserChecker({ action = "check" }: {
   useEffect(() => { connStatusRef.current = connStatus; }, [connStatus]);
   useEffect(() => {
     try {
-      // Never put a generated App Password in browser storage. It survives only
-      // in this mounted component after the live SSE result was received.
       const toSave = results
         .filter(r => r.status !== "checking")
         .map(({ appPassword: _appPassword, ...result }) => result);
@@ -589,8 +628,17 @@ function BrowserChecker({ action = "check" }: {
         localStorage.setItem(LS.results, JSON.stringify(toSave));
         localStorage.setItem(LS.savedAt, new Date().toLocaleTimeString());
       }
+      if (isAppPasswordAction) {
+        const map = { ...liveAppPasswordsRef.current };
+        for (const r of results) {
+          const pw = r.appPassword ?? map[r.email];
+          if (pw) map[r.email] = pw;
+        }
+        liveAppPasswordsRef.current = map;
+        localStorage.setItem(LS.appPasswords, JSON.stringify(map));
+      }
     } catch {}
-  }, [results]);
+  }, [results, isAppPasswordAction, LS.results, LS.savedAt, LS.appPasswords]);
   useEffect(() => { try { localStorage.setItem(LS.debugLogs, JSON.stringify(debugLogs)); } catch {} }, [debugLogs]);
   useEffect(() => { if (debugOpen) debugEndRef.current?.scrollIntoView({ block: "end" }); }, [debugLogs, debugOpen]);
 
@@ -1122,14 +1170,22 @@ function BrowserChecker({ action = "check" }: {
   const resolveAppPassword = (result: ExtBrowserResult) =>
     result.appPassword ?? liveAppPasswordsRef.current[result.email];
 
-  const copyAppPassword = async (email: string, password: string) => {
+  const handleCopyField = async (
+    value: string,
+    copyKey: string,
+    formatter?: (v: string) => string,
+  ) => {
     try {
-      await navigator.clipboard.writeText(formatAppPasswordDisplay(password));
-      setCopiedAppPasswordFor(email);
-      window.setTimeout(() => setCopiedAppPasswordFor(current => current === email ? null : current), 1600);
+      await navigator.clipboard.writeText(formatter ? formatter(value) : value);
+      setCopiedField(copyKey);
+      window.setTimeout(() => setCopiedField(current => current === copyKey ? null : current), 1600);
     } catch {
-      setCopiedAppPasswordFor(null);
+      setCopiedField(null);
     }
+  };
+
+  const copyAppPassword = async (email: string, password: string) => {
+    await handleCopyField(password, `${email}:appPassword`, formatAppPasswordDisplay);
   };
 
   const formatDebugLogsForCopy = (logs: BrowserDebugEvent[]) =>
@@ -1167,13 +1223,19 @@ function BrowserChecker({ action = "check" }: {
     }
   };
 
+  const exportRows = (rows: ExtBrowserResult[]) =>
+    rows.filter(r => r.status !== "checking").map(r => ({
+      username: r.email,
+      password: r.password ?? "",
+      totpSecret: r.totpSecret ?? "",
+      appPassword: resolveAppPassword(r) ? formatAppPasswordDisplay(resolveAppPassword(r)!) : "",
+      result: statusLabel(r.status),
+    }));
+
   const downloadAppPasswords = () => {
-    const rows = results.filter((r): r is ExtBrowserResult & { appPassword: string } => {
-      const password = resolveAppPassword(r);
-      return Boolean(password);
-    });
+    const rows = exportRows(results).filter(r => r.appPassword);
     download(
-      rows.map(r => `${r.email}:${formatAppPasswordDisplay(resolveAppPassword(r)!)}`).join("\n"),
+      rows.map(r => `${r.username}:${r.password}:${r.totpSecret}:${r.appPassword}`).join("\n"),
       "google_app_passwords.txt",
       "text/plain",
     );
@@ -1181,21 +1243,54 @@ function BrowserChecker({ action = "check" }: {
 
   const downloadCSV = (rows: ExtBrowserResult[], name: string) => {
     const csv = (s: string) => `"${String(s ?? "").replace(/"/g, '""')}"`;
-    const header = "Email,Password,2FA Secret,Result";
-    const body = rows.map(r =>
-      [csv(r.email), csv(r.password ?? ""), csv(r.totpSecret ?? ""), csv(statusLabel(r.status))].join(",")
-    ).join("\n");
-    download(header + "\n" + body, name + ".csv", "text/csv");
+    const shaped = exportRows(rows);
+    const header = isAppPasswordAction
+      ? "Username,Password,2FA Secret,App Password,Result"
+      : "Email,Password,2FA Secret,Result";
+    const body = shaped.map(r => (
+      isAppPasswordAction
+        ? [csv(r.username), csv(r.password), csv(r.totpSecret), csv(r.appPassword), csv(r.result)]
+        : [csv(r.username), csv(r.password), csv(r.totpSecret), csv(r.result)]
+    ).join(",")).join("\n");
+    download("\uFEFF" + header + "\n" + body, name + ".csv", "text/csv;charset=utf-8");
   };
 
   const downloadJSON = (rows: ExtBrowserResult[], name: string) => {
-    const shaped = rows.map(r => ({
-      email:           r.email,
-      password:        r.password        ?? "",
-      twoFactorSecret: r.totpSecret      ?? "",
-      result:          statusLabel(r.status),
-    }));
+    const shaped = exportRows(rows).map(r => (
+      isAppPasswordAction
+        ? {
+            username: r.username,
+            password: r.password,
+            twoFactorSecret: r.totpSecret,
+            appPassword: r.appPassword,
+            result: r.result,
+          }
+        : {
+            email: r.username,
+            password: r.password,
+            twoFactorSecret: r.totpSecret,
+            result: r.result,
+          }
+    ));
     download(JSON.stringify(shaped, null, 2), name + ".json", "application/json");
+  };
+
+  const downloadExcel = (rows: ExtBrowserResult[], name: string) => {
+    const shaped = exportRows(rows);
+    const headers = isAppPasswordAction
+      ? ["Username", "Password", "2FA Secret", "App Password", "Result"]
+      : ["Email", "Password", "2FA Secret", "Result"];
+    const escape = (v: string) =>
+      String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const headerRow = headers.map(h => `<th>${escape(h)}</th>`).join("");
+    const bodyRows = shaped.map(r => {
+      const cols = isAppPasswordAction
+        ? [r.username, r.password, r.totpSecret, r.appPassword, r.result]
+        : [r.username, r.password, r.totpSecret, r.result];
+      return `<tr>${cols.map(c => `<td>${escape(c)}</td>`).join("")}</tr>`;
+    }).join("");
+    const html = `<!DOCTYPE html><html><head><meta charset="UTF-8" /></head><body><table border="1"><thead><tr>${headerRow}</tr></thead><tbody>${bodyRows}</tbody></table></body></html>`;
+    download(html, name + ".xls", "application/vnd.ms-excel;charset=utf-8");
   };
 
   // Connection status indicator text/colour
@@ -1227,7 +1322,7 @@ function BrowserChecker({ action = "check" }: {
               onClick={() => copyAppPassword(appPasswordBanner.email, appPasswordBanner.password)}
             >
               <Copy className="w-3.5 h-3.5 mr-1" />
-              {copiedAppPasswordFor === appPasswordBanner.email ? "COPIED" : "COPY PASSWORD"}
+              {copiedField === `${appPasswordBanner.email}:appPassword` ? "COPIED" : "COPY PASSWORD"}
             </Button>
             <button
               type="button"
@@ -1662,11 +1757,26 @@ function BrowserChecker({ action = "check" }: {
               )}
               <>
                 <Button variant="outline" size="sm"
-                  onClick={() => download(
-                    displayed.filter(r => r.status !== "checking").map(r =>
-                      [r.email, r.password ?? "", r.totpSecret ?? "", statusLabel(r.status)].join(":")
-                    ).join("\n"),
-                    `gmail_${activeList}.txt`, "text/plain")}
+                  onClick={() => {
+                    const rows = displayed.filter(r => r.status !== "checking");
+                    if (isAppPasswordAction) {
+                      download(
+                        exportRows(rows).map(r =>
+                          [r.username, r.password, r.totpSecret, r.appPassword, r.result].join(":")
+                        ).join("\n"),
+                        `gmail_${activeList}.txt`,
+                        "text/plain",
+                      );
+                    } else {
+                      download(
+                        rows.map(r =>
+                          [r.email, r.password ?? "", r.totpSecret ?? "", statusLabel(r.status)].join(":")
+                        ).join("\n"),
+                        `gmail_${activeList}.txt`,
+                        "text/plain",
+                      );
+                    }
+                  }}
                   disabled={displayed.filter(r => r.status !== "checking").length === 0} className="font-mono text-xs h-8 px-2">
                   <Download className="w-3 h-3 mr-1" />.TXT
                 </Button>
@@ -1674,6 +1784,11 @@ function BrowserChecker({ action = "check" }: {
                   onClick={() => downloadCSV(displayed.filter(r => r.status !== "checking"), `gmail_${activeList}`)}
                   disabled={displayed.filter(r => r.status !== "checking").length === 0} className="font-mono text-xs h-8 px-2">
                   <Download className="w-3 h-3 mr-1" />.CSV
+                </Button>
+                <Button variant="outline" size="sm"
+                  onClick={() => downloadExcel(displayed.filter(r => r.status !== "checking"), `gmail_${activeList}`)}
+                  disabled={displayed.filter(r => r.status !== "checking").length === 0} className="font-mono text-xs h-8 px-2">
+                  <Download className="w-3 h-3 mr-1" />.XLS
                 </Button>
                 <Button variant="outline" size="sm"
                   onClick={() => downloadJSON(displayed.filter(r => r.status !== "checking"), `gmail_${activeList}`)}
@@ -1815,7 +1930,7 @@ function BrowserChecker({ action = "check" }: {
                           className="accent-yellow-400 cursor-pointer" />
                       </TableHead>
                     )}
-                    <TableHead className="font-mono text-xs">EMAIL</TableHead>
+                    <TableHead className="font-mono text-xs">{isAppPasswordAction ? "USERNAME" : "EMAIL"}</TableHead>
                     <TableHead className="font-mono text-xs min-w-[110px]">PASSWORD</TableHead>
                     <TableHead className="font-mono text-xs min-w-[140px]">2FA SECRET</TableHead>
                     <TableHead className="font-mono text-xs w-[130px]">RESULT</TableHead>
@@ -1853,26 +1968,58 @@ function BrowserChecker({ action = "check" }: {
                             className="accent-yellow-400 cursor-pointer" />
                         </TableCell>
                       )}
-                      <TableCell className="font-medium text-foreground/90">{r.email}</TableCell>
-                      <TableCell className="font-mono text-xs text-muted-foreground max-w-[150px] truncate" title={r.password ?? ""}>
-                        {r.password ?? <span className="opacity-30">—</span>}
+                      <TableCell className="font-medium text-foreground/90">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="truncate">{r.email}</span>
+                          <CopyIconButton
+                            value={r.email}
+                            copyKey={`${r.email}:email`}
+                            copiedKey={copiedField}
+                            onCopy={handleCopyField}
+                          />
+                        </div>
                       </TableCell>
-                      <TableCell className="font-mono text-xs text-cyan-400/80 max-w-[160px] truncate" title={r.totpSecret ?? ""}>
-                        {r.totpSecret ?? <span className="text-muted-foreground opacity-30">—</span>}
+                      <TableCell className="font-mono text-xs text-muted-foreground max-w-[150px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="truncate" title={r.password ?? ""}>
+                            {r.password ?? <span className="opacity-30">—</span>}
+                          </span>
+                          <CopyIconButton
+                            value={r.password}
+                            copyKey={`${r.email}:password`}
+                            copiedKey={copiedField}
+                            onCopy={handleCopyField}
+                          />
+                        </div>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs text-cyan-400/80 max-w-[160px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="truncate" title={r.totpSecret ?? ""}>
+                            {r.totpSecret ?? <span className="text-muted-foreground opacity-30">—</span>}
+                          </span>
+                          <CopyIconButton
+                            value={r.totpSecret}
+                            copyKey={`${r.email}:totp`}
+                            copiedKey={copiedField}
+                            onCopy={handleCopyField}
+                          />
+                        </div>
                       </TableCell>
                       <TableCell><BrowserStatusBadge status={r.status} /></TableCell>
                       {isAppPasswordAction && (
                         <TableCell className="font-mono text-xs">
                           {resolveAppPassword(r) ? (
-                            <div className="flex items-center gap-2">
-                              <span className="text-green-400 font-bold tracking-widest">{formatAppPasswordDisplay(resolveAppPassword(r)!)}</span>
-                              <button
-                                type="button"
-                                onClick={() => copyAppPassword(r.email, resolveAppPassword(r)!)}
-                                className="text-[10px] px-1.5 py-0.5 rounded border border-green-500/40 text-green-400 hover:bg-green-500/10"
-                              >
-                                {copiedAppPasswordFor === r.email ? "COPIED" : "COPY"}
-                              </button>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-green-400 font-bold tracking-widest truncate">
+                                {formatAppPasswordDisplay(resolveAppPassword(r)!)}
+                              </span>
+                              <CopyIconButton
+                                value={resolveAppPassword(r)}
+                                copyKey={`${r.email}:appPassword`}
+                                copiedKey={copiedField}
+                                onCopy={(value, key) => handleCopyField(value, key, formatAppPasswordDisplay)}
+                                className="border-green-500/40 text-green-400 hover:bg-green-500/10"
+                              />
                             </div>
                           ) : (
                             <span className="text-muted-foreground opacity-30">—</span>
