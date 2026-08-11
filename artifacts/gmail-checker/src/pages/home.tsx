@@ -1054,10 +1054,14 @@ function BrowserChecker({ action = "check" }: {
     if (credentials.length === 0) return;
 
     const proxies = parseProxies(proxyText);
-    if (proxies.length > 0) {
-      const proxyOk = await runProxyCheck();
-      if (!proxyOk) return;
+    if (proxies.length === 0) {
+      setProxyCheckState("fail");
+      setProxyCheckError("Proxy required — bina proxy Gmail check nahi hoga (Replit datacenter IP se account disable ho sakta hai)");
+      return;
     }
+
+    const proxyOk = await runProxyCheck();
+    if (!proxyOk) return;
 
     // Build and persist credential map so exports survive page refresh
     const newCredsMap: Record<string, { password: string; totpSecret?: string }> = {};
@@ -1506,8 +1510,8 @@ function BrowserChecker({ action = "check" }: {
                     : "border-yellow-500/40 bg-yellow-500/5 text-yellow-400/90"
                 )}>
                   {count === 0 ? (
-                    <><p className="font-semibold">⚠ Residential proxy required on Replit</p>
-                      <p className="text-yellow-300/70">Google blocks datacenter IPs. Without proxy all checks return <span className="text-orange-400">verification_required</span>.</p></>
+                    <><p className="font-semibold">⚠ Residential proxy zaroori hai</p>
+                      <p className="text-yellow-300/70">Bina proxy check start nahi hoga — Replit datacenter IP se Gmail login account disable kar deta hai. Sirf apna proxy URL daalo.</p></>
                   ) : count === 1 ? (
                     <>
                       <p className="font-semibold">✅ Rotating proxy detected — har account alag IP se chalega</p>
@@ -1551,7 +1555,7 @@ function BrowserChecker({ action = "check" }: {
               {proxyCheckState === "ok" && (
                 <div className="rounded-md border border-green-500/40 bg-green-500/5 px-3 py-2 text-[11px] font-mono text-green-300 space-y-0.5">
                   <p className="font-semibold">✅ Proxy working — exit IP: <span className="text-green-200">{proxyExitIp}</span></p>
-                  <p className="text-green-400/60">ProxyScrape se traffic confirm hua — check shuru ho raha hai</p>
+                  <p className="text-green-400/60">Sirf is proxy IP se Gmail check hoga — Replit datacenter IP use nahi hoga</p>
                 </div>
               )}
               {proxyCheckState === "fail" && (
@@ -1650,7 +1654,7 @@ function BrowserChecker({ action = "check" }: {
               </Button>
             ) : (
               <Button className="w-full font-mono font-medium tracking-wide" size="lg"
-                onClick={handleCheck} disabled={getActiveCredentials().length === 0}>
+                onClick={handleCheck} disabled={getActiveCredentials().length === 0 || parseProxies(proxyText).length === 0}>
                 {isAppPasswordAction ? (
                   <><KeyRound className="w-4 h-4 mr-2" />LOGIN & CREATE APP PASSWORD</>
                 ) : (

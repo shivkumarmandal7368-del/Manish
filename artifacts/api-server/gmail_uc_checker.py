@@ -378,7 +378,7 @@ def debug_proxy_details(proxy_url: str | None):
 
 
 def debug_server_ip():
-    """Report the server's direct egress address for comparison with proxy IPs."""
+    """Log the server's direct egress IP for diagnostics only — never used for Gmail."""
     try:
         import requests as _requests
 
@@ -387,7 +387,7 @@ def debug_server_ip():
         server_ip = response.json().get("ip")
         debug_event(
             "network",
-            f"Server direct IP: {server_ip}",
+            f"Server direct IP (debug only, Gmail uses proxy): {server_ip}",
             event="server_ip",
             ip=server_ip,
         )
@@ -2498,6 +2498,17 @@ def check_gmail(
 ) -> dict:
     totp_code = generate_totp(totp_secret) if totp_secret else None
 
+    if not proxy or not str(proxy).strip():
+        return {
+            "status": "unknown",
+            "reason": (
+                "Proxy required — Gmail check sirf aapke residential proxy se hoga. "
+                "Replit/datacenter IP se login allowed nahi (account disable ho sakta hai)."
+            ),
+            "totpCode": totp_code,
+            "exitIp": None,
+        }
+
     try:
         import undetected_chromedriver as uc
         from selenium.webdriver.common.by import By
@@ -2825,6 +2836,11 @@ def check_gmail(
             # browser-visible New York locale values remain pinned.
             _initial_geo = geo_lookup_ip(exit_ip)
             apply_geo_to_fingerprint(fp, _initial_geo, profile_dir)
+            if _initial_geo and _initial_geo.get("hosting"):
+                raise ValueError(
+                    f"Datacenter/hosting exit IP detected ({exit_ip}) — "
+                    "residential/mobile proxy lagao, Replit IP se check nahi hoga"
+                )
             if _initial_geo:
                 log(
                     "Verified exit-IP metadata recorded; browser locale remains pinned → "

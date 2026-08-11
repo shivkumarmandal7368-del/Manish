@@ -25,6 +25,7 @@ import {
   type Job,
 } from "../lib/jobStore.js";
 import { startJob, abortJob, pauseJob, resumeJob } from "../lib/jobRunner.js";
+import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../lib/proxyPolicy.js";
 
 const router: IRouter = Router();
 
@@ -53,6 +54,11 @@ router.post("/jobs", (req: Request, res: Response) => {
         .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
         .map(p => p.trim())
     : [];
+
+  if (!hasConfiguredProxy(proxy, proxies)) {
+    res.status(400).json({ error: PROXY_REQUIRED_MESSAGE });
+    return;
+  }
 
   const freshProfile = req.body.freshProfile === true;
   const action = req.body.action === "create_app_password"

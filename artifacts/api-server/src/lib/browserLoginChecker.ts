@@ -1,6 +1,7 @@
 import { execSync, spawn, type ChildProcess } from "child_process";
 import { join } from "path";
 import { generateTOTP } from "./totp.js";
+import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "./proxyPolicy.js";
 
 // Python script lives at artifacts/api-server/gmail_uc_checker.py.
 // __dirname is set by esbuild banner to the directory of the built file
@@ -455,6 +456,16 @@ export async function browserLoginCheck(
   action: "check" | "create_app_password" = "check",
   appPasswordLabel?: string,
 ): Promise<BrowserLoginResult[]> {
+  if (!hasConfiguredProxy(proxy, proxies)) {
+    return credentials.map((cred) => ({
+      email: cred.email,
+      status: "unknown" as const,
+      category: "unknown" as const,
+      reason: PROXY_REQUIRED_MESSAGE,
+      totpCode: null,
+    }));
+  }
+
   // Proxy selection: rotation list takes priority over single proxy
   const getProxy = (idx: number): string | undefined => {
     if (proxies && proxies.length > 0) return proxies[idx % proxies.length];

@@ -48,7 +48,33 @@ try:
     )
     r.raise_for_status()
     ip = r.json().get("ip", "unknown")
-    print(json.dumps({"ok": True, "ip": ip}))
+    hosting = False
+    mobile = False
+    isp = None
+    try:
+        geo = requests.get(
+            f"http://ip-api.com/json/{ip}?fields=status,hosting,mobile,isp",
+            timeout=8,
+        )
+        if geo.ok:
+            g = geo.json()
+            if g.get("status") == "success":
+                hosting = bool(g.get("hosting"))
+                mobile = bool(g.get("mobile"))
+                isp = g.get("isp")
+    except Exception:
+        pass
+    if hosting:
+        print(json.dumps({
+            "ok": False,
+            "ip": ip,
+            "hosting": True,
+            "mobile": mobile,
+            "isp": isp,
+            "error": "Datacenter IP detect hua — residential/mobile proxy lagao (Replit IP se check block hai)",
+        }))
+    else:
+        print(json.dumps({"ok": True, "ip": ip, "hosting": hosting, "mobile": mobile, "isp": isp}))
 except requests.exceptions.ProxyError as e:
     msg = str(e)
     if "407" in msg:
