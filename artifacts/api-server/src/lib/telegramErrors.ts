@@ -13,6 +13,12 @@ export function formatTelegramError(err: unknown): string {
     if (code === "PHONE_NUMBER_FLOOD" || /FLOOD/i.test(code)) {
       return "Bahut zyada attempts — thodi der baad dubara try karo";
     }
+    if (code === "PHONE_CODE_EXPIRED" || /PHONE_CODE_EXPIRED/i.test(e.message ?? "")) {
+      return "Code expire ho gaya — SEND CODE dubara dabao, naya code Telegram se copy karo (purana code mat daalo)";
+    }
+    if (code === "PHONE_CODE_INVALID" || /PHONE_CODE_INVALID/i.test(e.message ?? "")) {
+      return "Code galat hai — sirf 5 digit ka naya code daalo (SEND CODE ke baad jo aaya)";
+    }
     if (e.message) return e.message;
     if (e.errorMessage) return e.errorMessage;
   }

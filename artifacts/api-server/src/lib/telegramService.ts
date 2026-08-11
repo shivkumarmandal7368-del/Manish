@@ -13,7 +13,7 @@ import {
 import { appendRowsToExcel, readExcelPreview } from "./telegramExcel.js";
 import { parseTaskMessages, toMessageItems } from "./telegramMessageParser.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
-import { formatTelegramError, safeDisconnect } from "./telegramErrors.js";
+import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./telegramErrors.js";
 import { telegramLog } from "./telegramLogger.js";
 
 let pendingAuthClient: TelegramClient | null = null;
