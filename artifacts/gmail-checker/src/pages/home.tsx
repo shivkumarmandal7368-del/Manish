@@ -196,12 +196,7 @@ function SmtpChecker() {
       const res = await apiFetch("/api/emails/check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          emails: entries.map(e => e.email),
-          credentials: entries
-            .filter(e => e.password)
-            .map(e => ({ email: e.email, password: e.password })),
-        }),
+        body: JSON.stringify({ emails: entries.map(e => e.email) }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json() as { results: EmailResult[] };
@@ -293,8 +288,8 @@ function SmtpChecker() {
               disabled={isChecking}
             />
             <p className="text-[10px] text-muted-foreground/80 font-mono leading-relaxed">
-              Gmail + password upload par <span className="text-primary">smtp.gmail.com</span> se SMTP auth check hoga.
-              Sirf email ho to MX/port-25 probe. Lines auto-number: 1, 2, 3…
+              SMTP check <span className="text-primary">sirf Gmail address</span> se hota hai — password kabhi use nahi hota.
+              Excel se upload karo to pass/2FA sirf <span className="text-green-400/80">valid export</span> ke liye save honge.
             </p>
             <input
               ref={credentialFileRef}

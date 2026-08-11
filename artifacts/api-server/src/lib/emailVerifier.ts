@@ -16,13 +16,6 @@ const EMAIL_REGEX = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
 const GMAIL_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
 const SMTP_TIMEOUT_MS = 8000;
 const FROM_ADDRESS = "check@verify.local";
-const GMAIL_SMTP_HOST = "smtp.gmail.com";
-const GMAIL_SMTP_PORT = 587;
-
-export interface SmtpCredential {
-  email: string;
-  password: string;
-}
 
 function parseEmail(email: string): { local: string; domain: string } | null {
   const trimmed = email.trim().toLowerCase();
@@ -31,108 +24,16 @@ function parseEmail(email: string): { local: string; domain: string } | null {
   return { local: trimmed.slice(0, at), domain: trimmed.slice(at + 1) };
 }
 
-async function getMxRecord(domain: string): Promise<string | null> {
+async function getMxHosts(domain: string): Promise<string[]> {
   try {
     const records = await dns.resolveMx(domain);
-    if (!records || records.length === 0) return null;
-    records.sort((a, b) => a.priority - b.priority);
-    return records[0].exchange;
+    if (!records || records.length === 0) return [];
+    return [...records]
+      .sort((a, b) => a.priority - b.priority)
+      .map(r => r.exchange.replace(/\.$/, ""));
   } catch {
-    return null;
+    return [];
   }
-}
-
-type SmtpStage = "greeting" | "ehlo" | "mail_from" | "rcpt_to";
-
-function smtpConversation(
-  host: string,
-  email: string,
-  timeoutMs = SMTP_TIMEOUT_MS,
-): Promise<{ code: number; message: string }> {
-  return new Promise((resolve, reject) => {
-    const sock = new net.Socket();
-    let buffer = "";
-    let stage: SmtpStage = "greeting";
-    let finished = false;
-
-    const cleanup = () => {
-      clearTimeout(timer);
-      try { sock.destroy(); } catch {}
-    };
-
-    const finish = (code: number, message: string) => {
-      if (finished) return;
-      finished = true;
-      try { sock.write("QUIT\r\n"); } catch {}
-      setTimeout(cleanup, 50);
-      resolve({ code, message });
-    };
-
-    const fail = (err: string) => {
-      if (finished) return;
-      finished = true;
-      cleanup();
-      reject(new Error(err));
-    };
-
-    const timer = setTimeout(() => fail("SMTP timeout"), timeoutMs);
-
-    sock.setTimeout(timeoutMs);
-    sock.on("timeout", () => fail("SMTP timeout"));
-    sock.on("error", (e) => fail(e.message));
-
-    sock.on("data", (chunk) => {
-      buffer += chunk.toString();
-      const lines = buffer.split("\r\n");
-      buffer = lines.pop() ?? "";
-
-      for (const line of lines) {
-        if (!line) continue;
-        const code = parseInt(line.slice(0, 3), 10);
-        if (Number.isNaN(code)) continue;
-        if (line.length > 3 && line[3] === "-") continue;
-
-        const message = line.slice(4).trim();
-
-        if (stage === "greeting") {
-          if (code === 220) {
-            stage = "ehlo";
-            sock.write("EHLO verify.local\r\n");
-          } else {
-            finish(code, message);
-          }
-          continue;
-        }
-
-        if (stage === "ehlo") {
-          if (code === 250) {
-            stage = "mail_from";
-            sock.write(`MAIL FROM:<${FROM_ADDRESS}>\r\n`);
-          } else {
-            finish(code, message);
-          }
-          continue;
-        }
-
-        if (stage === "mail_from") {
-          if (code === 250) {
-            stage = "rcpt_to";
-            sock.write(`RCPT TO:<${email}>\r\n`);
-          } else {
-            finish(code, message);
-          }
-          continue;
-        }
-
-        if (stage === "rcpt_to") {
-          finish(code, message);
-          return;
-        }
-      }
-    });
-
-    sock.connect(25, host);
-  });
 }
 
 function upgradeTls(sock: net.Socket, host: string): Promise<tls.TLSSocket> {
@@ -147,12 +48,14 @@ function upgradeTls(sock: net.Socket, host: string): Promise<tls.TLSSocket> {
   });
 }
 
-function readSmtpReply(
+function readSmtpMultiline(
   sock: net.Socket | tls.TLSSocket,
   timeoutMs: number,
-): Promise<{ code: number; message: string }> {
+): Promise<{ code: number; message: string; lines: string[] }> {
   return new Promise((resolve, reject) => {
     let buffer = "";
+    const collected: string[] = [];
+
     const timer = setTimeout(() => {
       try { sock.destroy(); } catch {}
       reject(new Error("SMTP timeout"));
@@ -166,17 +69,21 @@ function readSmtpReply(
 
     const onData = (chunk: Buffer) => {
       buffer += chunk.toString();
-      const lines = buffer.split("\r\n");
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
+      const parts = buffer.split("\r\n");
+      buffer = parts.pop() ?? "";
+
+      for (const line of parts) {
         if (!line) continue;
+        collected.push(line);
         if (line.length > 3 && line[3] === "-") continue;
+
         const code = parseInt(line.slice(0, 3), 10);
         if (Number.isNaN(code)) continue;
+
         clearTimeout(timer);
         sock.off("data", onData);
         sock.off("error", onError);
-        resolve({ code, message: line.slice(4).trim() });
+        resolve({ code, message: line.slice(4).trim(), lines: collected });
         return;
       }
     };
@@ -186,87 +93,57 @@ function readSmtpReply(
   });
 }
 
-async function verifyGmailSmtpAuth(email: string, password: string): Promise<EmailResult> {
-  const sock = net.connect(GMAIL_SMTP_PORT, GMAIL_SMTP_HOST);
+async function smtpRcptVerify(
+  host: string,
+  email: string,
+  timeoutMs = SMTP_TIMEOUT_MS,
+): Promise<{ code: number; message: string }> {
+  const sock = net.connect(25, host);
+
   try {
-    let reply = await readSmtpReply(sock, SMTP_TIMEOUT_MS);
-    if (reply.code !== 220) throw new Error(reply.message);
+    let reply = await readSmtpMultiline(sock, timeoutMs);
+    if (reply.code !== 220) {
+      sock.destroy();
+      return { code: reply.code, message: reply.message };
+    }
 
     sock.write("EHLO verify.local\r\n");
-    reply = await readSmtpReply(sock, SMTP_TIMEOUT_MS);
-    if (reply.code !== 250) throw new Error(reply.message);
+    reply = await readSmtpMultiline(sock, timeoutMs);
+    const supportsStartTls = reply.lines.some(line => /STARTTLS/i.test(line));
 
-    sock.write("STARTTLS\r\n");
-    reply = await readSmtpReply(sock, SMTP_TIMEOUT_MS);
-    if (reply.code !== 220) throw new Error(reply.message);
+    let active: net.Socket | tls.TLSSocket = sock;
 
-    const secure = await upgradeTls(sock, GMAIL_SMTP_HOST);
-    secure.write("EHLO verify.local\r\n");
-    reply = await readSmtpReply(secure, SMTP_TIMEOUT_MS);
-    if (reply.code !== 250) throw new Error(reply.message);
-
-    secure.write("AUTH LOGIN\r\n");
-    reply = await readSmtpReply(secure, SMTP_TIMEOUT_MS);
-    if (reply.code !== 334) throw new Error(reply.message);
-
-    secure.write(`${Buffer.from(email, "utf8").toString("base64")}\r\n`);
-    reply = await readSmtpReply(secure, SMTP_TIMEOUT_MS);
-    if (reply.code !== 334) throw new Error(reply.message);
-
-    secure.write(`${Buffer.from(password, "utf8").toString("base64")}\r\n`);
-    reply = await readSmtpReply(secure, SMTP_TIMEOUT_MS);
-
-    try { secure.write("QUIT\r\n"); } catch {}
-    secure.destroy();
-
-    if (reply.code === 235) {
-      return {
-        email,
-        status: "valid",
-        reason: "Gmail SMTP authentication succeeded",
-        isGmail: true,
-        smtpCode: reply.code,
-      };
+    if (reply.code === 250 && supportsStartTls) {
+      sock.write("STARTTLS\r\n");
+      const tlsReady = await readSmtpMultiline(sock, timeoutMs);
+      if (tlsReady.code === 220) {
+        active = await upgradeTls(sock, host);
+        active.write("EHLO verify.local\r\n");
+        reply = await readSmtpMultiline(active, timeoutMs);
+      }
     }
 
-    const lower = reply.message.toLowerCase();
-    if (lower.includes("disabled") || lower.includes("locked") || lower.includes("suspended")) {
-      return {
-        email,
-        status: "disabled",
-        reason: reply.message || "Gmail account disabled or locked",
-        isGmail: true,
-        smtpCode: reply.code,
-      };
+    if (reply.code !== 250) {
+      active.destroy();
+      return { code: reply.code, message: reply.message };
     }
 
-    if (reply.code === 535 || reply.code === 534 || lower.includes("username and password")) {
-      return {
-        email,
-        status: "invalid",
-        reason: reply.message || "Gmail rejected SMTP credentials",
-        isGmail: true,
-        smtpCode: reply.code,
-      };
+    active.write(`MAIL FROM:<${FROM_ADDRESS}>\r\n`);
+    reply = await readSmtpMultiline(active, timeoutMs);
+    if (reply.code !== 250) {
+      active.destroy();
+      return { code: reply.code, message: reply.message };
     }
 
-    return {
-      email,
-      status: "unknown",
-      reason: reply.message || `Gmail SMTP auth failed (${reply.code})`,
-      isGmail: true,
-      smtpCode: reply.code,
-    };
-  } catch (err: unknown) {
+    active.write(`RCPT TO:<${email}>\r\n`);
+    reply = await readSmtpMultiline(active, timeoutMs);
+
+    try { active.write("QUIT\r\n"); } catch {}
+    active.destroy();
+    return { code: reply.code, message: reply.message };
+  } catch (err) {
     try { sock.destroy(); } catch {}
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      email,
-      status: "unknown",
-      reason: `Gmail SMTP auth failed: ${msg}`,
-      isGmail: true,
-      smtpCode: null,
-    };
+    throw err;
   }
 }
 
@@ -280,7 +157,7 @@ function classifySmtpResponse(
     return {
       email,
       status: "valid",
-      reason: "Mailbox exists",
+      reason: isGmail ? "Gmail mailbox exists" : "Mailbox exists",
       isGmail,
       smtpCode: code,
     };
@@ -292,13 +169,14 @@ function classifySmtpResponse(
       lower.includes("disableduser")
       || lower.includes("disabled")
       || lower.includes("inactive")
+      || lower.includes("suspended")
       || lower.includes("p=disableduser");
     return {
       email,
       status: isDisabled ? "disabled" : "invalid",
       reason: isDisabled
-        ? "Account exists but is disabled / inactive (requires verification)"
-        : message || "Mailbox does not exist",
+        ? (isGmail ? "Gmail account disabled / locked" : "Account disabled / inactive")
+        : (isGmail ? "Gmail mailbox does not exist" : message || "Mailbox does not exist"),
       isGmail,
       smtpCode: code,
     };
@@ -308,7 +186,9 @@ function classifySmtpResponse(
     return {
       email,
       status: "unknown",
-      reason: "Server temporarily unavailable or rate-limited",
+      reason: isGmail
+        ? "Gmail rate-limited this check — try again"
+        : "Server temporarily unavailable or rate-limited",
       isGmail,
       smtpCode: code,
     };
@@ -317,13 +197,15 @@ function classifySmtpResponse(
   return {
     email,
     status: "unknown",
-    reason: `Unexpected SMTP response: ${code} ${message}`,
+    reason: isGmail
+      ? `Gmail SMTP response: ${code} ${message}`
+      : `Unexpected SMTP response: ${code} ${message}`,
     isGmail,
     smtpCode: code,
   };
 }
 
-async function verifySingleEmail(email: string, password?: string): Promise<EmailResult> {
+async function verifySingleEmail(email: string): Promise<EmailResult> {
   const parsed = parseEmail(email);
   if (!parsed) {
     return {
@@ -337,86 +219,80 @@ async function verifySingleEmail(email: string, password?: string): Promise<Emai
 
   const { domain } = parsed;
   const isGmail = GMAIL_DOMAINS.has(domain);
+  const mxHosts = await getMxHosts(domain);
 
-  if (isGmail && password?.trim()) {
-    return verifyGmailSmtpAuth(email, password.trim());
-  }
-
-  const mx = await getMxRecord(domain);
-  if (!mx) {
+  if (mxHosts.length === 0) {
     return {
       email,
       status: "invalid",
-      reason: "No MX records found for domain",
+      reason: isGmail ? "Gmail MX records missing" : "No MX records found for domain",
       isGmail,
       smtpCode: null,
     };
   }
 
-  try {
-    const { code, message } = await smtpConversation(mx, email);
-    const verdict = classifySmtpResponse(email, isGmail, code, message);
+  let lastError = "SMTP check failed";
+  let lastCode: number | null = null;
 
-    // Gmail never behaves as a catch-all domain; the second SMTP probe only
-    // slows checks down and can hang on rate-limited cloud IPs.
-    if (verdict.status === "valid" && !isGmail) {
-      const randomEmail = `no-reply-verify-xqz9k2@${domain}`;
-      try {
-        const { code: catchCode } = await smtpConversation(mx, randomEmail, 5000);
-        if (catchCode === 250 || catchCode === 251) {
-          return {
-            email,
-            status: "catch_all",
-            reason: "Domain accepts all addresses (catch-all)",
-            isGmail,
-            smtpCode: code,
-          };
+  for (const host of mxHosts) {
+    try {
+      const { code, message } = await smtpRcptVerify(host, email);
+      lastCode = code;
+      const verdict = classifySmtpResponse(email, isGmail, code, message);
+
+      if (verdict.status === "valid" && !isGmail) {
+        const randomEmail = `no-reply-verify-xqz9k2@${domain}`;
+        try {
+          const { code: catchCode } = await smtpRcptVerify(host, randomEmail, 5000);
+          if (catchCode === 250 || catchCode === 251) {
+            return {
+              email,
+              status: "catch_all",
+              reason: "Domain accepts all addresses (catch-all)",
+              isGmail,
+              smtpCode: code,
+            };
+          }
+        } catch {
+          // Keep primary verdict.
         }
-      } catch {
-        // Ignore catch-all probe errors — keep the primary verdict.
       }
-    }
 
-    return verdict;
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      email,
-      status: "unknown",
-      reason: `SMTP check failed: ${msg}`,
-      isGmail,
-      smtpCode: null,
-    };
+      if (verdict.status === "valid" || verdict.status === "invalid" || verdict.status === "disabled") {
+        return verdict;
+      }
+
+      lastError = verdict.reason;
+    } catch (err: unknown) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
   }
+
+  return {
+    email,
+    status: "unknown",
+    reason: isGmail
+      ? `Gmail SMTP probe inconclusive (${lastError}) — sirf email se check; password use nahi hota`
+      : `SMTP check failed: ${lastError}`,
+    isGmail,
+    smtpCode: lastCode,
+  };
 }
 
-export async function verifyEmails(
-  emails: string[],
-  credentials: SmtpCredential[] = [],
-): Promise<EmailResult[]> {
-  const passwordByEmail = new Map(
-    credentials
-      .filter(c => c.email?.trim() && c.password?.trim())
-      .map(c => [c.email.trim().toLowerCase(), c.password.trim()] as const),
-  );
-
+export async function verifyEmails(emails: string[]): Promise<EmailResult[]> {
   const BATCH_SIZE = 3;
   const results: EmailResult[] = [];
 
   for (let i = 0; i < emails.length; i += BATCH_SIZE) {
     const batch = emails.slice(i, i + BATCH_SIZE);
     const batchResults = await Promise.all(
-      batch.map((raw) => {
-        const email = raw.trim();
-        const password = passwordByEmail.get(email.toLowerCase());
-        return verifySingleEmail(email, password).catch(() => ({
-          email,
-          status: "unknown" as EmailStatus,
-          reason: "Verification error",
-          isGmail: false,
-          smtpCode: null,
-        }));
-      }),
+      batch.map((raw) => verifySingleEmail(raw.trim()).catch(() => ({
+        email: raw.trim(),
+        status: "unknown" as EmailStatus,
+        reason: "Verification error",
+        isGmail: false,
+        smtpCode: null,
+      }))),
     );
     results.push(...batchResults);
   }

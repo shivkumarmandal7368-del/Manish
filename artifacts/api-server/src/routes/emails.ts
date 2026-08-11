@@ -20,20 +20,7 @@ router.post("/emails/check", async (req, res) => {
     return;
   }
 
-  const credentials: Array<{ email: string; password: string }> = Array.isArray(req.body.credentials)
-    ? (req.body.credentials as unknown[])
-        .filter((row): row is { email: string; password: string } => {
-          if (!row || typeof row !== "object") return false;
-          const record = row as Record<string, unknown>;
-          return typeof record.email === "string"
-            && typeof record.password === "string"
-            && record.email.trim().length > 0
-            && record.password.trim().length > 0;
-        })
-        .map(row => ({ email: row.email.trim(), password: row.password.trim() }))
-    : [];
-
-  const results = await verifyEmails(emails, credentials);
+  const results = await verifyEmails(emails);
 
   const valid = results.filter((r) => r.status === "valid").length;
   const invalid = results.filter((r) => r.status === "invalid").length;
