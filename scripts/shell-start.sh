@@ -32,7 +32,8 @@ WEB_PORT="5173"
 need_build() {
   if $FORCE_BUILD; then return 0; fi
   if [[ ! -f "$API_DIST" ]]; then return 0; fi
-  if find artifacts/api-server/src -name '*.ts' -newer "$API_DIST" -print -quit 2>/dev/null | grep -q .; then
+  if find artifacts/api-server/src artifacts/api-server/build.mjs artifacts/api-server/package.json \
+    -newer "$API_DIST" -print -quit 2>/dev/null | grep -q .; then
     return 0
   fi
   return 1
