@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Download, Loader2, MessageSquare, RefreshCw, ShieldCheck } from "lucide-react";
+import { Copy, Download, Loader2, MessageSquare, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 
 type TelegramStatus = {
   configured: boolean;
@@ -17,7 +17,13 @@ type TelegramStatus = {
   processedMessageCount: number;
   recentRows: string[][];
   lastError: string | null;
+  hasSession?: boolean;
 };
+
+function pushLog(setter: React.Dispatch<React.SetStateAction<string[]>>, line: string) {
+  const ts = new Date().toLocaleTimeString();
+  setter(prev => [...prev.slice(-99), `[${ts}] ${line}`]);
+}
 
 export function TelegramToExcel() {
   const [status, setStatus] = useState<TelegramStatus | null>(null);
@@ -31,23 +37,43 @@ export function TelegramToExcel() {
   const [info, setInfo] = useState("");
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [uiLogs, setUiLogs] = useState<string[]>([]);
+  const [serverLogs, setServerLogs] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const fetchServerLogs = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/telegram/logs?limit=100");
+      const data = await parseApiJson<{ text?: string; entries?: unknown[] }>(res);
+      if (data.text) setServerLogs(data.text);
+    } catch {
+      // ignore — logs are optional
+    }
+  }, []);
 
   const refreshStatus = useCallback(async () => {
     try {
+      pushLog(setUiLogs, "Status check...");
       const reachable = await isApiReachable();
       if (!reachable) {
-        setError("API server reach nahi ho rahi — Replit mein API Server restart karo.");
+        const msg = "API server reach nahi ho rahi — Replit mein API Server restart karo.";
+        setError(msg);
+        pushLog(setUiLogs, `ERROR: ${msg}`);
         return;
       }
       const res = await apiFetch("/api/telegram/status");
-      const data = await parseApiJson<TelegramStatus>(res);
-      if (!res.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
+      const data = await parseApiJson<TelegramStatus & { error?: string }>(res);
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setStatus(data);
       setError("");
+      pushLog(setUiLogs, `Status OK — step=${data.authStep}, configured=${data.configured}`);
+      await fetchServerLogs();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Status load failed");
+      const msg = e instanceof Error ? e.message : "Status load failed";
+      setError(msg);
+      pushLog(setUiLogs, `ERROR: ${msg}`);
     }
-  }, []);
+  }, [fetchServerLogs]);
 
   useEffect(() => { void refreshStatus(); }, [refreshStatus]);
 
@@ -55,23 +81,32 @@ export function TelegramToExcel() {
     setLoading(true);
     setError("");
     setInfo("");
+    pushLog(setUiLogs, "SAVE CONFIG...");
     try {
+      const hash = apiHash.trim();
+      if (hash.length !== 32) {
+        throw new Error(`API Hash ${hash.length}/32 chars — poora hash paste karo`);
+      }
       const res = await apiFetch("/api/telegram/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           apiId: Number(apiId),
-          apiHash: apiHash.trim(),
+          apiHash: hash,
           chatTarget: chatTarget.trim().replace(/^@/, ""),
           ...(phone.trim() ? { phone: normalizePhone(phone) } : {}),
         }),
       });
       const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setInfo("Config save ho gayi. Ab Telegram code bhejo.");
+      setInfo("Config save ho gayi. Ab SEND CODE dabao.");
+      pushLog(setUiLogs, "Config saved OK");
       await refreshStatus();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Config save failed");
+      const msg = e instanceof Error ? e.message : "Config save failed";
+      setError(msg);
+      pushLog(setUiLogs, `ERROR: ${msg}`);
+      await fetchServerLogs();
     } finally {
       setLoading(false);
     }
@@ -86,6 +121,7 @@ export function TelegramToExcel() {
     setPhone(normalizedPhone);
     setLoading(true);
     setError("");
+    pushLog(setUiLogs, `SEND CODE → ${normalizedPhone}`);
     try {
       const reachable = await isApiReachable();
       if (!reachable) {
@@ -99,9 +135,13 @@ export function TelegramToExcel() {
       const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setInfo("Telegram ne code bheja — app mein check karo.");
+      pushLog(setUiLogs, "Code sent OK — Telegram app check karo");
       await refreshStatus();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Code send failed");
+      const msg = e instanceof Error ? e.message : "Code send failed";
+      setError(msg);
+      pushLog(setUiLogs, `ERROR: ${msg}`);
+      await fetchServerLogs();
     } finally {
       setLoading(false);
     }
@@ -110,6 +150,7 @@ export function TelegramToExcel() {
   const verifyCode = async () => {
     setLoading(true);
     setError("");
+    pushLog(setUiLogs, "VERIFY CODE...");
     try {
       const res = await apiFetch("/api/telegram/auth/verify-code", {
         method: "POST",
@@ -120,12 +161,17 @@ export function TelegramToExcel() {
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       if (data.needsPassword) {
         setInfo("Telegram 2FA password chahiye — neeche daalo.");
+        pushLog(setUiLogs, "Code OK — 2FA password chahiye");
       } else {
         setInfo("Login successful! Ab SYNC dabao.");
+        pushLog(setUiLogs, "Login successful!");
       }
       await refreshStatus();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Code verify failed");
+      const msg = e instanceof Error ? e.message : "Code verify failed";
+      setError(msg);
+      pushLog(setUiLogs, `ERROR: ${msg}`);
+      await fetchServerLogs();
     } finally {
       setLoading(false);
     }
@@ -134,6 +180,7 @@ export function TelegramToExcel() {
   const verifyPassword = async () => {
     setLoading(true);
     setError("");
+    pushLog(setUiLogs, "VERIFY 2FA PASSWORD...");
     try {
       const res = await apiFetch("/api/telegram/auth/verify-password", {
         method: "POST",
@@ -143,9 +190,13 @@ export function TelegramToExcel() {
       const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setInfo("Login complete! Ab SYNC dabao.");
+      pushLog(setUiLogs, "2FA OK — logged in");
       await refreshStatus();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Password verify failed");
+      const msg = e instanceof Error ? e.message : "Password verify failed";
+      setError(msg);
+      pushLog(setUiLogs, `ERROR: ${msg}`);
+      await fetchServerLogs();
     } finally {
       setLoading(false);
     }
@@ -155,6 +206,7 @@ export function TelegramToExcel() {
     setSyncing(true);
     setError("");
     setInfo("");
+    pushLog(setUiLogs, "SYNC MESSAGES...");
     try {
       const res = await apiFetch("/api/telegram/sync", {
         method: "POST",
@@ -164,9 +216,13 @@ export function TelegramToExcel() {
       const data = await parseApiJson<{ appended?: number; scanned?: number; skippedDuplicates?: number; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setInfo(`${data.appended ?? 0} nayi row Excel mein append hui (${data.scanned ?? 0} messages scan, ${data.skippedDuplicates ?? 0} duplicate skip).`);
+      pushLog(setUiLogs, `Sync done — ${data.appended ?? 0} rows appended`);
       await refreshStatus();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Sync failed");
+      const msg = e instanceof Error ? e.message : "Sync failed";
+      setError(msg);
+      pushLog(setUiLogs, `ERROR: ${msg}`);
+      await fetchServerLogs();
     } finally {
       setSyncing(false);
     }
@@ -174,6 +230,35 @@ export function TelegramToExcel() {
 
   const downloadExcel = () => {
     window.open(apiUrl("/api/telegram/excel"), "_blank");
+  };
+
+  const allLogsText = [
+    "=== UI LOGS ===",
+    uiLogs.join("\n"),
+    "",
+    "=== SERVER LOGS ===",
+    serverLogs || "(empty)",
+  ].join("\n");
+
+  const copyAllLogs = async () => {
+    try {
+      await navigator.clipboard.writeText(allLogsText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError("Clipboard copy fail — manually select logs");
+    }
+  };
+
+  const clearLogs = async () => {
+    setUiLogs([]);
+    try {
+      await apiFetch("/api/telegram/logs", { method: "DELETE" });
+      setServerLogs("");
+      pushLog(setUiLogs, "Logs cleared");
+    } catch {
+      pushLog(setUiLogs, "Server logs clear failed");
+    }
   };
 
   const authorized = status?.authorized;
@@ -191,18 +276,15 @@ export function TelegramToExcel() {
           </CardHeader>
           <CardContent className="space-y-3">
             <p className="text-[10px] text-muted-foreground font-mono leading-relaxed">
-              Personal Telegram account se login. Sirf specified chat/bot ke messages process honge.
-              API ID/Hash: <a href="https://my.telegram.org" target="_blank" rel="noreferrer" className="text-primary underline">my.telegram.org</a>
+              API ID/Hash: <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer" className="text-primary underline">my.telegram.org/apps</a>
             </p>
-            <Input placeholder="API ID" value={apiId} onChange={e => setApiId(e.target.value)} className="font-mono text-sm" />
+            <Input placeholder="API ID (e.g. 35132672)" value={apiId} onChange={e => setApiId(e.target.value)} className="font-mono text-sm" />
             <Input placeholder="API Hash (32 chars)" value={apiHash} onChange={e => setApiHash(e.target.value)} className="font-mono text-sm" />
-            <Input placeholder="Chat / Bot username (e.g. GmailFProBot)" value={chatTarget} onChange={e => setChatTarget(e.target.value)} className="font-mono text-sm" />
+            <p className="text-[10px] text-muted-foreground font-mono">Hash length: {apiHash.trim().length}/32</p>
+            <Input placeholder="Chat / Bot (GmailFProBot)" value={chatTarget} onChange={e => setChatTarget(e.target.value)} className="font-mono text-sm" />
             <Input placeholder="Phone (+918797518348)" value={phone} onChange={e => setPhone(e.target.value)} className="font-mono text-sm" />
-            <p className="text-[10px] text-amber-400/80 font-mono">
-              Pehle SAVE CONFIG, phir SEND CODE. API Hash poora copy karo — 32 characters.
-            </p>
             <Button className="w-full font-mono" onClick={saveConfig} disabled={loading}>
-              SAVE CONFIG
+              {loading ? "SAVING..." : "SAVE CONFIG"}
             </Button>
           </CardContent>
         </Card>
@@ -240,7 +322,7 @@ export function TelegramToExcel() {
               Status:
               {authorized
                 ? <Badge className="bg-green-500/20 text-green-400 border-green-500/30">CONNECTED</Badge>
-                : <Badge variant="outline">NOT LOGGED IN</Badge>}
+                : <Badge variant="outline">{status?.authStep?.toUpperCase() ?? "NOT LOGGED IN"}</Badge>}
             </div>
           </CardContent>
         </Card>
@@ -263,26 +345,29 @@ export function TelegramToExcel() {
         {info && <p className="text-sm font-mono text-green-400/90">{info}</p>}
         {status?.lastError && <p className="text-xs font-mono text-amber-400/80">Last: {status.lastError}</p>}
 
-        <Card className="border-border bg-card/50">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-xs font-mono uppercase text-muted-foreground">
-              Message format (sirf yeh process hoga)
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-[11px] font-mono text-muted-foreground space-y-1">
-            <p>1. <span className="text-foreground">Task</span></p>
-            <p>2. <span className="text-foreground">user@gmail.com</span> → Column A</p>
-            <p>3. <span className="text-foreground">task password: xyz</span> → Column B</p>
-            <p>4. Screenshot → 2FA key OCR → Column C</p>
-            <p className="pt-2 text-primary/80">Duplicate message IDs dubara process nahi honge. Existing Excel rows overwrite nahi hongi.</p>
-          </CardContent>
+        <Card className="border-border bg-card/50 overflow-hidden">
+          <div className="border-b border-border p-3 flex flex-wrap gap-2 items-center justify-between">
+            <span className="text-xs font-mono uppercase text-muted-foreground">Debug Logs</span>
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" className="font-mono text-xs h-7" onClick={() => void copyAllLogs()}>
+                <Copy className="w-3 h-3 mr-1" />
+                {copied ? "COPIED!" : "COPY ALL"}
+              </Button>
+              <Button variant="ghost" size="sm" className="font-mono text-xs h-7" onClick={() => void clearLogs()}>
+                <Trash2 className="w-3 h-3 mr-1" />CLEAR
+              </Button>
+            </div>
+          </div>
+          <pre className="p-3 text-[10px] font-mono text-muted-foreground overflow-auto max-h-[200px] whitespace-pre-wrap break-all">
+            {allLogsText || "Logs yahan dikhenge..."}
+          </pre>
         </Card>
 
         <Card className="border-border bg-card/50 overflow-hidden">
           <div className="border-b border-border p-3 text-xs font-mono text-muted-foreground">
             Excel preview — {rowCount} total rows
           </div>
-          <div className="overflow-auto max-h-[420px]">
+          <div className="overflow-auto max-h-[320px]">
             {(status?.recentRows?.length ?? 0) > 0 ? (
               <Table>
                 <TableHeader>

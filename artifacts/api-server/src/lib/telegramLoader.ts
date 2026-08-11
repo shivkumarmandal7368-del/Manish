@@ -15,13 +15,20 @@ let libs: {
 /** Load GramJS via CJS require — avoids ESM directory-import crash on Node. */
 export function getTelegramLibs() {
   if (!libs) {
-    const telegram = require("telegram") as typeof import("telegram");
-    const sessions = require("telegram/sessions") as typeof import("telegram/sessions");
-    libs = {
-      TelegramClient: telegram.TelegramClient,
-      StringSession: sessions.StringSession,
-      Api: telegram.Api,
-    };
+    try {
+      const telegram = require("telegram") as typeof import("telegram");
+      const sessions = require("telegram/sessions") as typeof import("telegram/sessions");
+      libs = {
+        TelegramClient: telegram.TelegramClient,
+        StringSession: sessions.StringSession,
+        Api: telegram.Api,
+      };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Telegram library load fail: ${msg}. Replit Shell mein "pnpm install" chalao aur API Server restart karo.`,
+      );
+    }
   }
   return libs;
 }

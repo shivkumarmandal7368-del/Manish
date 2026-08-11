@@ -9,6 +9,12 @@ import {
   logoutTelegram,
 } from "../lib/telegramService.js";
 import { readExcelBuffer } from "../lib/telegramExcel.js";
+import {
+  clearTelegramLogs,
+  getTelegramLogs,
+  getTelegramLogsText,
+  telegramLog,
+} from "../lib/telegramLogger.js";
 
 const router: IRouter = Router();
 
@@ -17,8 +23,23 @@ router.get("/telegram/status", async (_req, res) => {
     const status = await getTelegramStatus();
     res.json(status);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    const message = err instanceof Error ? err.message : String(err);
+    await telegramLog("error", "status", "Status check failed", message);
+    res.status(500).json({ error: message });
   }
+});
+
+router.get("/telegram/logs", async (req, res) => {
+  const limit = Number(req.query.limit ?? 100);
+  const entries = getTelegramLogs(Number.isFinite(limit) ? limit : 100);
+  const text = await getTelegramLogsText(Number.isFinite(limit) ? limit : 100);
+  res.json({ entries, text });
+});
+
+router.delete("/telegram/logs", async (_req, res) => {
+  await clearTelegramLogs();
+  await telegramLog("info", "logs", "Logs cleared");
+  res.json({ ok: true });
 });
 
 router.post("/telegram/config", async (req, res) => {
@@ -31,7 +52,7 @@ router.post("/telegram/config", async (req, res) => {
   const hash = String(apiHash).trim();
   if (!/^[a-f0-9]{32}$/i.test(hash)) {
     res.status(400).json({
-      error: "API Hash galat lag raha hai — my.telegram.org se poora 32-character hash copy karo (cut mat karo)",
+      error: `API Hash galat — ${hash.length}/32 characters. Poora hash copy karo: 07bcf0c52fbb61e942c749dd0d372ff3`,
     });
     return;
   }
@@ -51,7 +72,9 @@ router.post("/telegram/config", async (req, res) => {
     });
     res.json({ ok: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    const message = err instanceof Error ? err.message : String(err);
+    await telegramLog("error", "config", "Save config failed", message);
+    res.status(500).json({ error: message });
   }
 });
 
@@ -89,9 +112,12 @@ router.post("/telegram/auth/verify-code", async (req, res) => {
 
   try {
     const result = await verifyTelegramCode(String(code).trim());
+    await telegramLog("info", "auth", "Code verified", result.needsPassword ? "needs 2FA" : "ok");
     res.json(result);
   } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    const message = err instanceof Error ? err.message : String(err);
+    await telegramLog("error", "auth", "Verify code failed", message);
+    res.status(400).json({ error: message });
   }
 });
 
@@ -104,19 +130,26 @@ router.post("/telegram/auth/verify-password", async (req, res) => {
 
   try {
     await verifyTelegramPassword(String(password));
+    await telegramLog("info", "auth", "2FA password verified");
     res.json({ ok: true });
   } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    const message = err instanceof Error ? err.message : String(err);
+    await telegramLog("error", "auth", "2FA verify failed", message);
+    res.status(400).json({ error: message });
   }
 });
 
 router.post("/telegram/sync", async (req, res) => {
   const limit = Number(req.body?.limit ?? 200);
   try {
+    await telegramLog("info", "sync", "Sync started");
     const result = await syncTelegramMessages(Number.isFinite(limit) ? limit : 200);
+    await telegramLog("info", "sync", "Sync done", `appended=${result.appended}`);
     res.json(result);
   } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    const message = err instanceof Error ? err.message : String(err);
+    await telegramLog("error", "sync", "Sync failed", message);
+    res.status(400).json({ error: message });
   }
 });
 
@@ -134,9 +167,11 @@ router.get("/telegram/excel", async (_req, res) => {
 router.post("/telegram/logout", async (_req, res) => {
   try {
     await logoutTelegram();
+    await telegramLog("info", "auth", "Logged out");
     res.json({ ok: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ error: message });
   }
 });
 

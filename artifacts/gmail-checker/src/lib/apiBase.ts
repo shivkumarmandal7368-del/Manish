@@ -116,6 +116,19 @@ export async function parseApiJson<T>(res: Response): Promise<T> {
   try {
     return JSON.parse(text) as T;
   } catch {
+    // Some proxies return JSON error with wrong content-type
+    if (text.includes('"error"')) {
+      try {
+        const parsed = JSON.parse(text) as T & { error?: string };
+        if (parsed && typeof parsed === "object" && "error" in parsed && parsed.error) {
+          throw new Error(String(parsed.error));
+        }
+      } catch (inner) {
+        if (inner instanceof Error && inner.message && !inner.message.includes("JSON")) {
+          throw inner;
+        }
+      }
+    }
     if (res.status >= 500) {
       throw new Error(
         text.trim()

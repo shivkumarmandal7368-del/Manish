@@ -14,6 +14,7 @@ import { appendRowsToExcel, readExcelPreview } from "./telegramExcel.js";
 import { parseTaskMessages, toMessageItems } from "./telegramMessageParser.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
 import { formatTelegramError, safeDisconnect } from "./telegramErrors.js";
+import { telegramLog } from "./telegramLogger.js";
 
 let pendingAuthClient: TelegramClient | null = null;
 
@@ -31,15 +32,17 @@ async function getConfigOrThrow(): Promise<TelegramConfig> {
 }
 
 async function buildClient(config: TelegramConfig): Promise<TelegramClient> {
+  await telegramLog("info", "client", "Telegram connect shuru...", `apiId=${config.apiId}`);
   const { TelegramClient, StringSession } = getTelegramLibs();
   const session = await loadSession();
   const client = new TelegramClient(
     new StringSession(session),
     config.apiId,
     config.apiHash,
-    { connectionRetries: 5 },
+    { connectionRetries: 5, timeout: 20 },
   );
   await client.connect();
+  await telegramLog("info", "client", "Telegram connected");
   return client;
 }
 
@@ -51,20 +54,20 @@ async function persistSession(client: TelegramClient): Promise<void> {
 export async function getTelegramStatus() {
   const config = await loadConfig();
   const authState = await loadAuthState();
+  const session = await loadSession();
   const hasExcel = await excelExists();
-  const preview = hasExcel ? await readExcelPreview(5) : { total: 0, rows: [] as string[][] };
-  const processedCount = (await loadProcessedIds()).size;
-
-  let authorized = false;
-  if (config) {
+  let preview = { total: 0, rows: [] as string[][] };
+  if (hasExcel) {
     try {
-      const client = await buildClient(config);
-      authorized = await client.isUserAuthorized();
-      await safeDisconnect(client);
-    } catch {
-      authorized = false;
+      preview = await readExcelPreview(5);
+    } catch (err: unknown) {
+      await telegramLog("warn", "status", "Excel preview read failed", formatTelegramError(err));
     }
   }
+  const processedCount = (await loadProcessedIds()).size;
+
+  // Fast status — no live Telegram network call (prevents HTTP 500/timeouts on page load).
+  const authorized = authState.step === "ready" && session.length > 0;
 
   return {
     configured: Boolean(config),
@@ -76,6 +79,7 @@ export async function getTelegramStatus() {
     processedMessageCount: processedCount,
     recentRows: preview.rows,
     lastError: authState.lastError ?? null,
+    hasSession: session.length > 0,
   };
 }
 
@@ -100,9 +104,11 @@ export async function saveTelegramConfig(input: {
     step: auth.step === "ready" ? "ready" : (input.phone ? "needs_code" : nextStep),
     lastError: undefined,
   });
+  await telegramLog("info", "config", "Config saved", `chat=${input.chatTarget.replace(/^@/, "")}`);
 }
 
 export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
+  await telegramLog("info", "auth", "Send code request", phone);
   const config = await getConfigOrThrow();
   const client = await buildClient(config);
 
@@ -118,10 +124,12 @@ export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
       phone,
       phoneCodeHash: result.phoneCodeHash,
     });
+    await telegramLog("info", "auth", "Code sent successfully", phone);
 
     return { ok: true };
   } catch (err: unknown) {
     const message = formatTelegramError(err);
+    await telegramLog("error", "auth", "Send code failed", message);
     await saveAuthState({ step: "needs_phone", phone, lastError: message });
     throw new Error(message);
   } finally {
