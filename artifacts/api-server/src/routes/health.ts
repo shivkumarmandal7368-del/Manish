@@ -1,11 +1,17 @@
 import { Router, type IRouter } from "express";
-import { HealthCheckResponse } from "@workspace/api-zod";
 
 const router: IRouter = Router();
 
-router.get("/healthz", (_req, res) => {
-  const data = HealthCheckResponse.parse({ status: "ok" });
-  res.json(data);
+router.get("/healthz", async (_req, res) => {
+  let telegram: "ok" | "error" | "unknown" = "unknown";
+  try {
+    const { getTelegramLibs } = await import("../lib/telegramLoader.js");
+    getTelegramLibs();
+    telegram = "ok";
+  } catch {
+    telegram = "error";
+  }
+  res.json({ status: "ok", telegram });
 });
 
 export default router;

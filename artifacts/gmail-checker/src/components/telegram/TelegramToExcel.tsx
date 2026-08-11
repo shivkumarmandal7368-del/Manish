@@ -45,14 +45,18 @@ export function TelegramToExcel() {
 
   const checkTelegramReady = useCallback(async () => {
     try {
-      const res = await apiFetch("/api/telegram/ready", { timeoutMs: 10_000 });
-      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+      const res = await apiFetch("/api/telegram/ready", { timeoutMs: 15_000 });
+      const text = await res.text();
+      let data: { ok?: boolean; error?: string } = {};
+      try { data = JSON.parse(text) as { ok?: boolean; error?: string }; } catch {
+        throw new Error(text.slice(0, 120) || `HTTP ${res.status} empty response — API Server restart karo`);
+      }
       setTelegramReady(Boolean(data.ok));
-      if (!data.ok) pushLog(setUiLogs, `Telegram lib: ${data.error ?? "not ready"}`);
+      if (!data.ok) pushLog(setUiLogs, `Telegram: ${data.error ?? "not ready"}`);
       else pushLog(setUiLogs, "Telegram library OK");
     } catch (e) {
       setTelegramReady(false);
-      pushLog(setUiLogs, `Telegram lib check fail: ${e instanceof Error ? e.message : "unknown"}`);
+      pushLog(setUiLogs, `Telegram check: ${e instanceof Error ? e.message : "unknown"}`);
     }
   }, []);
 
@@ -69,14 +73,14 @@ export function TelegramToExcel() {
   const refreshStatus = useCallback(async () => {
     try {
       pushLog(setUiLogs, "Status check...");
-      const reachable = await isApiReachable();
-      if (!reachable) {
-        const msg = "API server reach nahi ho rahi — Replit mein API Server restart karo.";
-        setError(msg);
-        pushLog(setUiLogs, `ERROR: ${msg}`);
-        return;
+      const healthRes = await apiFetch("/api/healthz", { timeoutMs: 10_000 });
+      const health = await parseApiJson<{ status?: string; telegram?: string }>(healthRes);
+      pushLog(setUiLogs, `Health: ${health.status}, telegram=${health.telegram ?? "?"}`);
+      if (health.telegram === "error") {
+        pushLog(setUiLogs, "WARN: Telegram lib not loaded — Shell: pnpm install");
       }
-      const res = await apiFetch("/api/telegram/status");
+
+      const res = await apiFetch("/api/telegram/status", { timeoutMs: 15_000 });
       const data = await parseApiJson<TelegramStatus & { error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setStatus(data);

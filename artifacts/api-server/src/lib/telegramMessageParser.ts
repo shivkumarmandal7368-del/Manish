@@ -1,4 +1,4 @@
-import { extractTwoFaFromText } from "./telegramOcr.js";
+import { extractTwoFaFromText } from "./telegramSecret.js";
 import type { TelegramExcelRow } from "./telegramExcel.js";
 
 export type TelegramMessageItem = {
