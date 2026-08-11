@@ -1,5 +1,7 @@
 import app from "./app";
 import { logger } from "./lib/logger";
+import { TELEGRAM_AUTH_VERSION } from "./lib/telegramAuthVersion.js";
+import { TELEGRAM_PARSER_VERSION } from "./lib/telegramParserVersion.js";
 
 const rawPort = process.env["PORT"] ?? "8080";
 
@@ -15,5 +17,8 @@ app.listen(port, (err) => {
     process.exit(1);
   }
 
-  logger.info({ port }, "Server listening");
+  logger.info(
+    { port, telegramAuthVersion: TELEGRAM_AUTH_VERSION, telegramParserVersion: TELEGRAM_PARSER_VERSION },
+    "Server listening",
+  );
 });

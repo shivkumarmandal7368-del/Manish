@@ -42,7 +42,7 @@ export function TelegramToExcel() {
   const [copied, setCopied] = useState(false);
 
   const [telegramReady, setTelegramReady] = useState<boolean | null>(null);
-  const [apiOnline, setApiOnline] = useState<boolean | null>(null);
+  const [apiParserVersion, setApiParserVersion] = useState<number | null>(null);
 
   const checkApiOnline = useCallback(async () => {
     const reachable = await isApiReachable();
@@ -98,16 +98,19 @@ export function TelegramToExcel() {
         telegramAuthVersion?: number;
         telegramParserVersion?: number;
       }>(healthRes);
+      setApiParserVersion(health.telegramParserVersion ?? null);
       pushLog(
         setUiLogs,
         `Health: ${health.status}, telegram=${health.telegram ?? "?"}, authV=${health.telegramAuthVersion ?? "OLD"}, parserV=${health.telegramParserVersion ?? "OLD"}`,
       );
       if (!health.telegramParserVersion || health.telegramParserVersion < 2) {
-        setError("Purana API parser — Shell: bash scripts/shell-start.sh --build api");
-        pushLog(setUiLogs, `WARN: parserV=${health.telegramParserVersion ?? "OLD"} — need v2 (git pull + rebuild)`);
+        setError("PURANA API — Replit Shell mein chalao: bash scripts/upgrade-api.sh (shell band mat karo)");
+        pushLog(setUiLogs, "WARN: parserV=OLD — SYNC band hai jab tak upgrade-api.sh na chale");
       } else if (!health.telegramAuthVersion || health.telegramAuthVersion < 5) {
-        setError("Purana API chal raha hai — Shell: bash scripts/restart-api.sh");
+        setError("Purana API — Shell: bash scripts/restart-api.sh");
         pushLog(setUiLogs, `WARN: API authV=${health.telegramAuthVersion ?? "OLD"} — restart chahiye (need v5)`);
+      } else {
+        setError(prev => (prev.startsWith("PURANA API") || prev.startsWith("Purana API") ? "" : prev));
       }
       if (health.telegram === "error") {
         pushLog(setUiLogs, "WARN: Telegram lib not loaded — Shell: pnpm install");
@@ -268,6 +271,11 @@ export function TelegramToExcel() {
   };
 
   const sync = async () => {
+    if (apiParserVersion !== null && apiParserVersion < 2) {
+      setError("Pehle API upgrade karo: bash scripts/upgrade-api.sh");
+      pushLog(setUiLogs, "SYNC blocked — parserV OLD");
+      return;
+    }
     setSyncing(true);
     setError("");
     setInfo("");
@@ -496,7 +504,11 @@ export function TelegramToExcel() {
 
       <div className="lg:col-span-2 space-y-4">
         <div className="flex flex-wrap gap-2 items-center">
-          <Button onClick={sync} disabled={syncing || !authorized} className="font-mono">
+          <Button
+            onClick={sync}
+            disabled={syncing || !authorized || (apiParserVersion !== null && apiParserVersion < 2)}
+            className="font-mono"
+          >
             {syncing ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />SYNCING...</> : <><RefreshCw className="w-4 h-4 mr-2" />SYNC MESSAGES</>}
           </Button>
           <Button variant="outline" onClick={downloadExcel} disabled={rowCount === 0} className="font-mono">
