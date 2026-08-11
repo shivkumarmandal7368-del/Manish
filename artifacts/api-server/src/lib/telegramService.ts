@@ -13,7 +13,7 @@ import {
   type TelegramConfig,
 } from "./telegramStore.js";
 import { appendRowsToExcel, readExcelPreview, readExistingEmails } from "./telegramExcel.js";
-import { parseTaskMessages, toMessageItems, countTaskBlocks, countBlocksWithQr } from "./telegramMessageParser.js";
+import { parseTaskMessages, toMessageItems, analyzeTaskItems, isTaskGmailMessage, messageText } from "./telegramMessageParser.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
 import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./telegramErrors.js";
 import { telegramLog } from "./telegramLogger.js";
@@ -346,19 +346,18 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
     );
 
     const taskLike = messages.filter(m => {
-      const t = String((m as { message?: string }).message ?? "");
-      return /task\s*\(gmail\)/i.test(t) || /@gmail\.com/i.test(t);
+      const t = messageText(m as { text?: string; message?: string | null });
+      return isTaskGmailMessage(t) || /task\s*password/i.test(t);
     });
     await telegramLog("info", "sync", "Task-like messages", `count=${taskLike.length}`);
 
     const items = toMessageItems(messages);
-    const blocksToProcess = countTaskBlocks(items, processedIds);
-    const blocksWithQr = countBlocksWithQr(items, processedIds);
+    const stats = analyzeTaskItems(items, processedIds);
     await telegramLog(
       "info",
       "sync",
-      "Task blocks to process",
-      `tasks=${blocksToProcess} withUserQr=${blocksWithQr}`,
+      "Task blocks",
+      `gmailMsgs=${stats.taskGmailMessages} blocks=${stats.totalBlocks} pending=${stats.pendingBlocks} withQr=${stats.pendingWithQr} skippedProcessed=${stats.skippedProcessed} processedIds=${processedIds.size}`,
     );
 
     const imageCache = new Map<number, Buffer>();
@@ -385,18 +384,18 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
     };
 
     const taskSamples = items
-      .filter(i => i.text && (/task\s*\(gmail\)/i.test(i.text) || /@gmail\.com/i.test(i.text)))
+      .filter(i => i.text && isTaskGmailMessage(i.text))
       .slice(0, 3)
-      .map(i => `[${i.id}] ${(i.text ?? "").slice(0, 100)}`)
+      .map(i => `[${i.id}] ${(i.text ?? "").slice(0, 120).replace(/\s+/g, " ")}`)
       .join(" | ");
     if (taskSamples) {
       await telegramLog("info", "sync", "Task samples", taskSamples);
     }
 
-    await telegramLog("info", "sync", "Parsing tasks + QR scan...", `blocks=${blocksToProcess}`);
+    await telegramLog("info", "sync", "Parsing tasks + QR scan...", `blocks=${stats.pendingBlocks}`);
 
     const existingEmails = await readExistingEmails();
-    const { rows, skippedDuplicateMessageIds } = await parseTaskMessages(
+    const { rows, skippedDuplicateMessageIds, incompleteBlocks } = await parseTaskMessages(
       items,
       processedIds,
       downloadImage,
@@ -415,6 +414,23 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
         "sync",
         "Repeat Gmail tasks skipped",
         `count=${skippedDuplicateMessageIds.length} msgIds`,
+      );
+    }
+
+    if (incompleteBlocks > 0) {
+      await telegramLog(
+        "warn",
+        "sync",
+        "Incomplete tasks (QR missing ya scan fail)",
+        `count=${incompleteBlocks}`,
+      );
+    }
+
+    if (stats.pendingBlocks === 0 && stats.taskGmailMessages > 0 && stats.skippedProcessed > 0) {
+      await telegramLog(
+        "info",
+        "sync",
+        "Hint: sab tasks pehle process ho chuke — RESET SCAN dabao dubara scan ke liye",
       );
     }
 
@@ -442,7 +458,7 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
       skippedDuplicates,
       tasksParsed: rows.length,
       withTwoFa,
-      skippedIncomplete: 0,
+      skippedIncomplete: incompleteBlocks,
       taskMessagesFound: taskLike.length,
       batches,
     };

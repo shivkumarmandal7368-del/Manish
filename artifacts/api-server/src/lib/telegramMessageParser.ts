@@ -10,7 +10,13 @@ export type TelegramMessageItem = {
 
 export type ImageDownloader = (messageId: number) => Promise<Buffer | null>;
 
-const TASK_GMAIL_LINE = /task\s*\(gmail\)\s*:\s*([a-zA-Z0-9._%+\-]+@gmail\.com)/i;
+/**
+ * Bot formats:
+ *   Task: user@gmail.com
+ *   Task (Gmail): user@gmail.com
+ */
+const TASK_GMAIL_LINE =
+  /task\s*(?:\(\s*gmail\s*\))?\s*:\s*([a-zA-Z0-9._%+\-]+@(?:gmail\.com|googlemail\.com))/i;
 const TASK_PASSWORD_LINE = /task\s*password\s*:\s*(\S+)/i;
 
 type TaskBlock = {
@@ -21,13 +27,15 @@ type TaskBlock = {
   textParts: string[];
 };
 
-function messageText(msg: { text?: string; message?: string | null }): string {
-  const raw = msg.text ?? msg.message ?? "";
-  return typeof raw === "string" ? raw.trim() : "";
+/** GramJS: `.message` raw text; `.text` getter kabhi empty string deta hai bina client ke */
+export function messageText(msg: { text?: string; message?: string | null }): string {
+  const fromMessage = typeof msg.message === "string" ? msg.message.trim() : "";
+  const fromText = typeof msg.text === "string" ? msg.text.trim() : "";
+  return fromMessage || fromText;
 }
 
-function isTaskGmailMessage(text: string): boolean {
-  return /task\s*\(gmail\)\s*:/i.test(text);
+export function isTaskGmailMessage(text: string): boolean {
+  return TASK_GMAIL_LINE.test(text);
 }
 
 function extractGmail(text: string): string | null {
@@ -42,7 +50,7 @@ function extractPassword(text: string): string | null {
   return null;
 }
 
-function parseFieldsFromText(text: string): { email?: string; password?: string } {
+export function parseFieldsFromText(text: string): { email?: string; password?: string } {
   const email = extractGmail(text);
   const password = extractPassword(text);
   return {
@@ -51,8 +59,23 @@ function parseFieldsFromText(text: string): { email?: string; password?: string 
   };
 }
 
+function messageHasMedia(msg: {
+  photo?: unknown;
+  document?: unknown;
+  media?: unknown;
+}): boolean {
+  if (msg.photo || msg.document) return true;
+  const media = msg.media as { className?: string } | undefined;
+  if (media?.className === "MessageMediaPhoto") return true;
+  if (media?.className === "MessageMediaDocument") {
+    const doc = msg.document as { mimeType?: string } | undefined;
+    return Boolean(doc?.mimeType?.startsWith("image/"));
+  }
+  return Boolean(msg.media);
+}
+
 /**
- * Har "Task (Gmail):" = naya block.
+ * Har "Task: email@gmail.com" (ya Task (Gmail):) = naya block.
  * Uske neeche jo bhi aaye (jab tak agla Task na aaye) = usi task ka.
  * QR = sirf USER ka photo (outgoing) task message ke baad.
  */
@@ -80,7 +103,6 @@ function splitBlocks(items: TelegramMessageItem[]): TaskBlock[] {
     current.messageIds.push(item.id);
     if (text) current.textParts.push(text);
 
-    // Task ke neeche user ka QR screenshot
     if (item.isOutgoing && item.hasMedia && item.id > current.taskMessageId) {
       current.qrPhotoIds.push(item.id);
     }
@@ -90,13 +112,38 @@ function splitBlocks(items: TelegramMessageItem[]): TaskBlock[] {
   return blocks;
 }
 
+export function analyzeTaskItems(
+  items: TelegramMessageItem[],
+  processedIds?: Set<number>,
+): {
+  taskGmailMessages: number;
+  totalBlocks: number;
+  pendingBlocks: number;
+  pendingWithQr: number;
+  skippedProcessed: number;
+} {
+  const taskGmailMessages = items.filter(i => i.text && isTaskGmailMessage(i.text)).length;
+  const allBlocks = splitBlocks(items);
+  const pending = allBlocks.filter(b => {
+    if (processedIds?.has(b.taskMessageId)) return false;
+    const f = parseFieldsFromText(b.textParts.join("\n"));
+    return f.email && f.password;
+  });
+  return {
+    taskGmailMessages,
+    totalBlocks: allBlocks.length,
+    pendingBlocks: pending.length,
+    pendingWithQr: pending.filter(b => b.qrPhotoIds.length > 0).length,
+    skippedProcessed: allBlocks.filter(b => processedIds?.has(b.taskMessageId)).length,
+  };
+}
+
 async function extractTwoFaForBlock(
   block: TaskBlock,
   downloadImage: ImageDownloader,
 ): Promise<string | null> {
   const { extractTwoFaFromQrImage } = await import("./telegramQr.js");
 
-  // Pehla user QR (task ke sabse paas wala) — zyada tar yahi sahi hota hai
   for (const msgId of block.qrPhotoIds) {
     const buffer = await downloadImage(msgId);
     if (!buffer) continue;
@@ -130,8 +177,8 @@ async function blockToRow(
 
 export type ParseTaskResult = {
   rows: TelegramExcelRow[];
-  /** Repeat Gmail blocks — QR scan skip, IDs processed taaki dubara na aaye */
   skippedDuplicateMessageIds: number[];
+  incompleteBlocks: number;
 };
 
 export async function parseTaskMessages(
@@ -151,7 +198,9 @@ export async function parseTaskMessages(
   const seenEmails = new Set(knownEmails ?? []);
   const rows: TelegramExcelRow[] = [];
   const skippedDuplicateMessageIds: number[] = [];
+  let incompleteBlocks = 0;
   let done = 0;
+
   for (const block of blocks) {
     const fields = parseFieldsFromText(block.textParts.join("\n"));
     const email = fields.email?.toLowerCase();
@@ -166,12 +215,14 @@ export async function parseTaskMessages(
     if (row) {
       rows.push(row);
       seenEmails.add(row.email.toLowerCase());
+    } else {
+      incompleteBlocks += 1;
     }
     done += 1;
     onProgress?.(done, blocks.length);
   }
 
-  return { rows, skippedDuplicateMessageIds };
+  return { rows, skippedDuplicateMessageIds, incompleteBlocks };
 }
 
 export function toMessageItems(
@@ -188,15 +239,10 @@ export function toMessageItems(
   return messages.map(msg => {
     const id = msg.id ?? 0;
     const text = messageText(msg);
-    const doc = msg.document as { mimeType?: string } | undefined;
-    const hasMedia = Boolean(
-      msg.photo || msg.document || msg.media
-      || doc?.mimeType?.startsWith("image/"),
-    );
     return {
       id,
       ...(text ? { text } : {}),
-      hasMedia,
+      hasMedia: messageHasMedia(msg),
       isOutgoing: Boolean(msg.out),
     };
   });
@@ -206,19 +252,12 @@ export function countTaskBlocks(
   items: TelegramMessageItem[],
   processedIds?: Set<number>,
 ): number {
-  return splitBlocks(items).filter(b => {
-    if (processedIds?.has(b.taskMessageId)) return false;
-    const f = parseFieldsFromText(b.textParts.join("\n"));
-    return f.email && f.password;
-  }).length;
+  return analyzeTaskItems(items, processedIds).pendingBlocks;
 }
 
 export function countBlocksWithQr(
   items: TelegramMessageItem[],
   processedIds?: Set<number>,
 ): number {
-  return splitBlocks(items).filter(b => {
-    if (processedIds?.has(b.taskMessageId)) return false;
-    return b.qrPhotoIds.length > 0;
-  }).length;
+  return analyzeTaskItems(items, processedIds).pendingWithQr;
 }
