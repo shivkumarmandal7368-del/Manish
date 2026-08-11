@@ -8,6 +8,7 @@ import {
   loadProcessedIds,
   appendProcessedIds,
   excelExists,
+  clearSession,
   type TelegramConfig,
 } from "./telegramStore.js";
 import { appendRowsToExcel, readExcelPreview } from "./telegramExcel.js";
@@ -54,6 +55,33 @@ async function persistSession(client: TelegramClient): Promise<void> {
   if (saved) await saveSession(saved);
 }
 
+/** Same MTProto session as send-code — memory ya disk se. */
+async function getVerifyClient(config: TelegramConfig): Promise<{
+  client: TelegramClient;
+  disconnectWhenDone: boolean;
+}> {
+  if (pendingAuthClient) {
+    await telegramLog("info", "auth", "Verify using live send-code connection");
+    return { client: pendingAuthClient, disconnectWhenDone: true };
+  }
+
+  const session = await loadSession();
+  if (!session) {
+    throw new Error("Pehle SEND CODE dabao — phir 1-2 min ke andar verify karo");
+  }
+
+  await telegramLog("info", "auth", "Verify using saved session from disk");
+  const client = await buildClient(config);
+  return { client, disconnectWhenDone: true };
+}
+
+async function releaseAuthClient(client: TelegramClient, disconnect: boolean): Promise<void> {
+  if (disconnect) {
+    if (pendingAuthClient === client) pendingAuthClient = null;
+    await safeDisconnect(client);
+  }
+}
+
 export async function getTelegramStatus() {
   const config = await loadConfig();
   const authState = await loadAuthState();
@@ -92,6 +120,7 @@ export async function saveTelegramConfig(input: {
   chatTarget: string;
   phone?: string;
 }): Promise<void> {
+  await disconnectPendingAuth();
   const existing = await loadConfig();
   await saveConfig({
     apiId: input.apiId,
@@ -106,6 +135,7 @@ export async function saveTelegramConfig(input: {
     ...auth,
     step: auth.step === "ready" ? "ready" : (input.phone ? "needs_code" : nextStep),
     lastError: undefined,
+    ...(auth.step !== "ready" ? { phoneCodeHash: undefined } : {}),
   });
   await telegramLog("info", "config", "Config saved", `chat=${input.chatTarget.replace(/^@/, "")}`);
 }
@@ -113,8 +143,9 @@ export async function saveTelegramConfig(input: {
 export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
   await telegramLog("info", "auth", "Send code request", phone);
   await disconnectPendingAuth();
+  await clearSession();
+
   const config = await getConfigOrThrow();
-  // Fresh MTProto session — purana disconnect + naya client warna hash mismatch hota hai
   const client = await buildClient(config, { emptySession: true });
 
   try {
@@ -123,6 +154,9 @@ export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
       phone,
     );
 
+    // Auth key disk par save — verify same session use kare (reconnect/restart safe)
+    await persistSession(client);
+
     await saveConfig({ ...config, phone });
     await saveAuthState({
       step: "needs_code",
@@ -130,7 +164,12 @@ export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
       phoneCodeHash: result.phoneCodeHash,
     });
     pendingAuthClient = client;
-    await telegramLog("info", "auth", "Code sent successfully", phone);
+    await telegramLog(
+      "info",
+      "auth",
+      "Code sent successfully",
+      `${phone} | viaApp=${result.isCodeViaApp ? "yes" : "no"}`,
+    );
 
     return { ok: true };
   } catch (err: unknown) {
@@ -150,18 +189,12 @@ export async function verifyTelegramCode(code: string): Promise<{ needsPassword:
     throw new Error("Pehle SEND CODE dabao — code expire ho chuka hai");
   }
 
-  if (!pendingAuthClient) {
-    throw new Error(
-      "Auth session reset ho gaya — dubara SEND CODE dabao, phir turant naya code verify karo",
-    );
-  }
-
   const cleanCode = normalizeTelegramCode(code);
   if (cleanCode.length < 5) {
     throw new Error("Telegram code 5 digits ka hota hai — sirf number daalo");
   }
 
-  const client = pendingAuthClient;
+  const { client, disconnectWhenDone } = await getVerifyClient(config);
 
   try {
     await client.invoke(
@@ -172,31 +205,36 @@ export async function verifyTelegramCode(code: string): Promise<{ needsPassword:
       }),
     );
     await persistSession(client);
-    pendingAuthClient = null;
     await saveAuthState({ step: "ready", phone: auth.phone });
-    await safeDisconnect(client);
+    await releaseAuthClient(client, disconnectWhenDone);
     return { needsPassword: false };
   } catch (err: unknown) {
     const errorMessage = formatTelegramError(err);
     const expired = errorMessage.includes("expire") || errorMessage.includes("EXPIRED");
+    const invalid = errorMessage.includes("galat") || errorMessage.includes("INVALID");
 
     if ((err as { errorMessage?: string })?.errorMessage === "SESSION_PASSWORD_NEEDED"
       || errorMessage.includes("SESSION_PASSWORD_NEEDED")) {
+      pendingAuthClient = client;
       await saveAuthState({ ...auth, step: "needs_password", lastError: undefined });
       return { needsPassword: true };
     }
 
     if (expired) {
-      pendingAuthClient = null;
-      await safeDisconnect(client);
+      await clearSession();
+      await releaseAuthClient(client, true);
       await saveAuthState({
-        ...auth,
         step: "needs_code",
+        phone: auth.phone,
         phoneCodeHash: undefined,
         lastError: errorMessage,
       });
+    } else if (invalid) {
+      await saveAuthState({ ...auth, lastError: errorMessage });
+      // Galat code — same session/hash se dubara try kar sakte ho
     } else {
       await saveAuthState({ ...auth, lastError: errorMessage });
+      await releaseAuthClient(client, disconnectWhenDone);
     }
     throw new Error(errorMessage);
   }
@@ -279,7 +317,6 @@ export async function syncTelegramMessages(limit = 200): Promise<{
 
 export async function logoutTelegram(): Promise<void> {
   await disconnectPendingAuth();
-  const { clearSession } = await import("./telegramStore.js");
   await clearSession();
   await saveAuthState({ step: "needs_phone" });
 }

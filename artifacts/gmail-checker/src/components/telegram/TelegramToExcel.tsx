@@ -370,11 +370,11 @@ export function TelegramToExcel() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <Button variant="outline" className="w-full font-mono" onClick={sendCode} disabled={loading}>
+            <Button variant="outline" className="w-full font-mono" onClick={sendCode} disabled={loading || apiOnline === false}>
               SEND CODE
             </Button>
             <Input placeholder="Telegram code (5 digits)" value={code} onChange={e => setCode(e.target.value.replace(/\D/g, ""))} className="font-mono text-sm" maxLength={6} />
-            <p className="text-[10px] text-amber-400/80 font-mono">SEND CODE ke baad jo latest code aaye sirf woh daalo. Expire ho to dubara SEND CODE.</p>
+            <p className="text-[10px] text-amber-400/80 font-mono">SEND CODE ke baad Telegram app mein &quot;Login code&quot; message se 5 digit copy karo. SMS code alag ho sakta hai — app wala use karo.</p>
             <Button className="w-full font-mono" onClick={verifyCode} disabled={loading}>
               VERIFY CODE
             </Button>
