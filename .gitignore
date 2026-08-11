@@ -50,3 +50,6 @@ Thumbs.db
 
 # Job store — server-side background job persistence (runtime state, not source code)
 .job-data/
+
+# Telegram user session + exported Excel (runtime data)
+artifacts/api-server/data/

@@ -102,6 +102,8 @@ async function buildAll() {
       "puppeteer-extra",
       "puppeteer-extra-plugin-stealth",
       "electron",
+      "telegram",
+      "tesseract.js",
     ],
     sourcemap: "linked",
     plugins: [
