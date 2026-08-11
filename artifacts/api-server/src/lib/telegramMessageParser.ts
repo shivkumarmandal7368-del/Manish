@@ -1,4 +1,3 @@
-import type { Api } from "telegram";
 import { extractTwoFaFromImage, extractTwoFaFromText } from "./telegramOcr.js";
 import type { TelegramExcelRow } from "./telegramExcel.js";
 
@@ -112,7 +111,7 @@ export async function parseTaskMessages(
 }
 
 export function toMessageItems(
-  messages: Api.Message[],
+  messages: Array<{ id?: number; message?: string | null; photo?: unknown }>,
   imageBuffers: Map<number, Buffer>,
 ): TelegramMessageItem[] {
   return messages.map(msg => {

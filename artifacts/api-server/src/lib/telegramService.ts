@@ -1,6 +1,3 @@
-import { TelegramClient } from "telegram";
-import { StringSession } from "telegram/sessions";
-import { Api } from "telegram";
 import {
   loadConfig,
   loadSession,
@@ -15,6 +12,8 @@ import {
 } from "./telegramStore.js";
 import { appendRowsToExcel, readExcelPreview } from "./telegramExcel.js";
 import { parseTaskMessages, toMessageItems } from "./telegramMessageParser.js";
+import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
+
 let pendingAuthClient: TelegramClient | null = null;
 
 async function disconnectPendingAuth(): Promise<void> {
@@ -31,6 +30,7 @@ async function getConfigOrThrow(): Promise<TelegramConfig> {
 }
 
 async function buildClient(config: TelegramConfig): Promise<TelegramClient> {
+  const { TelegramClient, StringSession } = getTelegramLibs();
   const session = await loadSession();
   const client = new TelegramClient(
     new StringSession(session),
@@ -129,6 +129,7 @@ export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
 }
 
 export async function verifyTelegramCode(code: string): Promise<{ needsPassword: boolean }> {
+  const { Api } = getTelegramLibs();
   const config = await getConfigOrThrow();
   const auth = await loadAuthState();
   if (!auth.phone || !auth.phoneCodeHash) {
