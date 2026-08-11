@@ -46,6 +46,11 @@ class AppPasswordHelperTests(unittest.TestCase):
         self.assertFalse(
             CHECKER.is_app_passwords_page(sign_in_url, "Sign in\nEmail or phone")
         )
+        self.assertTrue(
+            CHECKER.should_force_credential_login(
+                "app_password", sign_in_url, "Sign in\nEmail or phone",
+            )
+        )
 
     def test_resolve_app_password_label_adds_random_suffix(self):
         label = CHECKER.resolve_app_password_label("Vanguard MX")

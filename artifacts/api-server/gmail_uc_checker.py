@@ -2225,6 +2225,12 @@ def normalize_app_password(value: object) -> str | None:
 
 
 APP_PASSWORD_URL = "https://myaccount.google.com/apppasswords"
+APP_PASSWORD_SIGNIN_URL = (
+    "https://accounts.google.com/v3/signin/identifier"
+    "?continue=https%3A%2F%2Fmyaccount.google.com%2Fapppasswords"
+    "&followup=https%3A%2F%2Fmyaccount.google.com%2Fapppasswords"
+    "&flowName=GlifWebSignIn&flowEntry=ServiceLogin"
+)
 
 APP_PASSWORD_UNAVAILABLE_MARKERS = (
     "2-step verification is required",
@@ -2277,6 +2283,45 @@ def resolve_app_password_label(label: str | None) -> str:
     base = (label or "").strip() or "App"
     suffix = secrets.token_hex(3)
     return f"{base}-{suffix}"[:50]
+
+
+def read_page_state(driver) -> tuple[str, str]:
+    """Read the current browser URL and lower-cased body text."""
+    try:
+        url = driver.current_url
+    except Exception:
+        url = ""
+    try:
+        text = driver.execute_script(
+            "return ((document.body && (document.body.innerText || document.body.textContent)) || '').toLowerCase();"
+        )
+    except Exception:
+        text = ""
+    return url, text if isinstance(text, str) else ""
+
+
+def should_force_credential_login(login_target: str, url: str, text: str) -> bool:
+    """App Password mode must complete email/password/TOTP before any success result."""
+    return login_target == "app_password" and is_google_sign_in_page(url, text)
+
+
+def wait_for_app_passwords_page(driver, email: str, timeout: int = 35) -> tuple[bool, str, str, str | None]:
+    """Open App Passwords and wait until the authenticated page is ready."""
+    log(f"{email} — Waiting for authenticated App Passwords page")
+    try:
+        driver.get(APP_PASSWORD_URL)
+    except Exception:
+        pass
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        url, text = read_page_state(driver)
+        if is_app_passwords_page(url, text):
+            return True, url, text, None
+        if is_google_sign_in_page(url, text):
+            return False, url, text, "Login did not complete — Google sign-in page is still showing"
+        time.sleep(0.3)
+    url, text = read_page_state(driver)
+    return False, url, text, f"App Passwords page did not load: {url[:120]}"
 
 
 def ensure_xvfb() -> str | None:
@@ -2735,12 +2780,34 @@ def check_gmail(
             login_target=login_target,
         )
         if action == "create_app_password" and _login_result.get("status") == "opened":
-            # App Password mode signs in through myaccount.google.com/apppasswords
-            # and keeps this exact Chrome session alive for password creation.
-            _login_result = _create_app_password(
-                driver, email, _login_result.get("totpCode") or totp_code,
-                app_password_label, skip_navigation=True,
-            )
+            _cur_url, _cur_text = read_page_state(driver)
+            if should_force_credential_login("app_password", _cur_url, _cur_text):
+                _login_result = {
+                    "status": "unknown",
+                    "reason": "Login incomplete — account never left Google sign-in",
+                    "totpCode": _login_result.get("totpCode") or totp_code,
+                }
+            else:
+                if not is_app_passwords_page(_cur_url, _cur_text):
+                    _ready, _cur_url, _cur_text, _err = wait_for_app_passwords_page(
+                        driver, email,
+                    )
+                    if not _ready:
+                        _login_result = {
+                            "status": "unknown",
+                            "reason": _err or "App Passwords page did not load",
+                            "totpCode": _login_result.get("totpCode") or totp_code,
+                        }
+                    else:
+                        _login_result = _create_app_password(
+                            driver, email, _login_result.get("totpCode") or totp_code,
+                            app_password_label, skip_navigation=True,
+                        )
+                else:
+                    _login_result = _create_app_password(
+                        driver, email, _login_result.get("totpCode") or totp_code,
+                        app_password_label, skip_navigation=True,
+                    )
 
         # ── Final Chrome exit audit, before browser cleanup/logout ─────────────
         # This is deliberately in Chrome rather than requests: no second
@@ -2892,7 +2959,14 @@ def _create_app_password(
                 collect(document, 'input, textarea', inputs);
                 inputs = inputs.filter(function(el) {
                     var type = (el.getAttribute('type') || 'text').toLowerCase();
-                    return visible(el) && ['text', 'search'].indexOf(type) !== -1;
+                    if (!visible(el) || ['text', 'search'].indexOf(type) === -1) return false;
+                    if (el.id === 'identifierId' || el.name === 'identifier') return false;
+                    var hint = [
+                        el.getAttribute('aria-label'), el.getAttribute('placeholder'),
+                        el.getAttribute('name'), el.id
+                    ].join(' ').toLowerCase();
+                    if (/email|phone|password|identifier/.test(hint)) return false;
+                    return true;
                 });
                 return inputs.find(function(el) {
                     var hint = [
@@ -2900,7 +2974,7 @@ def _create_app_password(
                         el.getAttribute('name'), el.id
                     ].join(' ').toLowerCase();
                     return /app|name|label|device/.test(hint);
-                }) || inputs[0] || null;
+                }) || null;
             """)
         except Exception:
             return None
@@ -2980,6 +3054,14 @@ def _create_app_password(
             return None
 
     debug_step("App Passwords")
+    _cur_url, _cur_text = page_state()
+    if is_google_sign_in_page(_cur_url, _cur_text):
+        return {
+            "status": "unknown",
+            "reason": "Cannot create App Password before account login completes",
+            "totpCode": totp_code,
+            "debugScreenshot": screenshot_b64(),
+        }
     if skip_navigation:
         _cur_url, _cur_text = page_state()
         if is_app_passwords_page(_cur_url, _cur_text):
@@ -3241,6 +3323,8 @@ def _do_login(
         # before Inbox text has painted, so do not wait for those DOM markers
         # after TOTP — capture the browser exactly as this successful URL lands.
         if at_mailbox and (is_mobile_mailbox or has_compose or has_inbox_text):
+            if login_target == "app_password":
+                return None
             shot = final_screenshot or screenshot_b64()
             # ── Logout only on fresh_profile=True (profile gets wiped anyway) ──────
             # When fresh_profile=False we keep the session alive so Google sees a
@@ -3429,8 +3513,8 @@ def _do_login(
     # ── Step 1: Navigate to sign-in entry point ─────────────────────────────
     debug_step("Google")
     if login_target == "app_password":
-        log(f"{email} — Step 1: navigating to App Passwords sign-in page")
-        _entry_url = APP_PASSWORD_URL
+        log(f"{email} — Step 1: navigating to Google sign-in for App Passwords")
+        _entry_url = APP_PASSWORD_SIGNIN_URL
     else:
         log(f"{email} — Step 1: navigating to Gmail sign-in page")
         _entry_url = (
@@ -3558,7 +3642,7 @@ def _do_login(
             rand_sleep(2000, 3000)
         url, text = page_state()
         result = classify(url, text)
-        if result:
+        if result and not should_force_credential_login(login_target, url, text):
             return result
         shot = screenshot_b64()
         _fail_reason = (
@@ -3574,7 +3658,7 @@ def _do_login(
         }
 
     result = classify(url, text)
-    if result:
+    if result and not should_force_credential_login(login_target, url, text):
         return result
 
     EMAIL_SELECTORS = [
@@ -4514,6 +4598,18 @@ def _do_login(
                 continue
 
             break
+
+        if login_target == "app_password":
+            _ready, _final_url, _final_text, _err = wait_for_app_passwords_page(
+                driver, email,
+            )
+            if not _ready:
+                return {
+                    "status": "unknown",
+                    "reason": _err or "App Passwords page did not load after login",
+                    "totpCode": totp_code,
+                    "debugScreenshot": screenshot_b64(),
+                }
 
         _final_screenshot = screenshot_b64()
         log(f"{email} — Final post-password page ({reason}): {_final_url[:120]}")
