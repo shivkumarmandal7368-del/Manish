@@ -13,7 +13,7 @@ import {
   type TelegramConfig,
 } from "./telegramStore.js";
 import { appendRowsToExcel, readExcelPreview } from "./telegramExcel.js";
-import { parseTaskMessages, toMessageItems } from "./telegramMessageParser.js";
+import { parseTaskMessages, toMessageItems, countTaskBlocks } from "./telegramMessageParser.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
 import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./telegramErrors.js";
 import { telegramLog } from "./telegramLogger.js";
@@ -351,27 +351,33 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
     });
     await telegramLog("info", "sync", "Task-like messages", `count=${taskLike.length}`);
 
-    const imageBuffers = new Map<number, Buffer>();
-    for (const msg of messages) {
-      if (!msg.id) continue;
-      const hasPhoto = Boolean((msg as { photo?: unknown }).photo);
-      const doc = (msg as { document?: { mimeType?: string } }).document;
-      const isImageDoc = Boolean(doc?.mimeType?.startsWith("image/"));
-      if (hasPhoto || isImageDoc) {
-        try {
-          const buffer = await client.downloadMedia(msg, {});
-          if (buffer && Buffer.isBuffer(buffer)) {
-            imageBuffers.set(msg.id, buffer);
+    const items = toMessageItems(messages);
+    const blocksToProcess = countTaskBlocks(items.filter(m => !processedIds.has(m.id)));
+    await telegramLog("info", "sync", "Task blocks to process", `count=${blocksToProcess}`);
+
+    const imageCache = new Map<number, Buffer>();
+    let imagesDownloaded = 0;
+
+    const downloadImage: import("./telegramMessageParser.js").ImageDownloader = async (messageId) => {
+      if (imageCache.has(messageId)) return imageCache.get(messageId) ?? null;
+      const msg = messages.find(m => m.id === messageId);
+      if (!msg) return null;
+      try {
+        const buffer = await client.downloadMedia(msg, {});
+        if (buffer && Buffer.isBuffer(buffer)) {
+          imageCache.set(messageId, buffer);
+          imagesDownloaded += 1;
+          if (imagesDownloaded % 10 === 0) {
+            await telegramLog("info", "sync", "QR download progress", `${imagesDownloaded} images`);
           }
-        } catch (err: unknown) {
-          await telegramLog("warn", "sync", "Image download failed", `msg=${msg.id} ${formatTelegramError(err)}`);
+          return buffer;
         }
+      } catch (err: unknown) {
+        await telegramLog("warn", "sync", "Image download failed", `msg=${messageId}`);
       }
-    }
+      return null;
+    };
 
-    await telegramLog("info", "sync", "Images downloaded", `count=${imageBuffers.size}`);
-
-    const items = toMessageItems(messages, imageBuffers);
     const taskSamples = items
       .filter(i => i.text && (/task\s*\(gmail\)/i.test(i.text) || /@gmail\.com/i.test(i.text)))
       .slice(0, 3)
@@ -379,17 +385,23 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
       .join(" | ");
     if (taskSamples) {
       await telegramLog("info", "sync", "Task samples", taskSamples);
-    } else {
-      const anySample = items
-        .filter(i => i.text)
-        .slice(0, 2)
-        .map(i => `[${i.id}] ${(i.text ?? "").slice(0, 60)}`)
-        .join(" | ");
-      await telegramLog("warn", "sync", "No Task (Gmail) in scan — referral spam? Scan limit badhao ya purane msgs check karo", anySample);
     }
 
-    const rows = await parseTaskMessages(items, processedIds);
+    await telegramLog("info", "sync", "Parsing tasks + QR scan...", `blocks=${blocksToProcess}`);
+
+    const rows = await parseTaskMessages(
+      items,
+      processedIds,
+      downloadImage,
+      async (done, total) => {
+        if (done % 20 === 0 || done === total) {
+          await telegramLog("info", "sync", "Parse progress", `${done}/${total} blocks`);
+        }
+      },
+    );
     const withTwoFa = rows.length;
+
+    await telegramLog("info", "sync", "Images downloaded", `count=${imagesDownloaded}`);
 
     const appended = await appendRowsToExcel(rows);
     const allIds = rows.flatMap(r => r.messageIds);
@@ -401,7 +413,7 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
       "info",
       "sync",
       "Sync done",
-      `parsed=${rows.length} appended=${appended} images=${imageBuffers.size} taskMsgs=${taskLike.length} skippedDup=${skippedDuplicates}`,
+      `parsed=${rows.length} appended=${appended} images=${imagesDownloaded} taskMsgs=${taskLike.length} skippedDup=${skippedDuplicates}`,
     );
 
     return {

@@ -260,13 +260,13 @@ export function TelegramToExcel() {
     setSyncing(true);
     setError("");
     setInfo("");
-    pushLog(setUiLogs, "SYNC MESSAGES...");
+    pushLog(setUiLogs, "SYNC MESSAGES... (130 tasks = 2-5 min, wait karo)");
     try {
       const res = await apiFetch("/api/telegram/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ limit: 5000 }),
-        timeoutMs: 300_000,
+        timeoutMs: 600_000,
       });
       const data = await parseApiJson<{
         appended?: number;
