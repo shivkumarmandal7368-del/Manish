@@ -29,20 +29,38 @@ function cellText(value: unknown): string {
   return String(value).trim();
 }
 
+function headerMatches(cell: string, aliases: string[]): boolean {
+  const normalized = normalizeHeader(cell);
+  const compact = normalized.replace(/\s+/g, "");
+  return aliases.some(alias => {
+    const aliasCompact = alias.replace(/\s+/g, "");
+    return normalized === alias || compact === aliasCompact;
+  });
+}
+
 function looksLikeHeaderRow(cells: string[]): boolean {
-  const normalized = cells.map(normalizeHeader);
-  return normalized.some(cell =>
-    EMAIL_ALIASES.some(alias => cell === alias || cell.includes(alias))
-    || PASS_ALIASES.some(alias => cell === alias || cell.includes(alias))
-    || TOTP_ALIASES.some(alias => cell === alias || cell.includes(alias)),
+  // Data rows often contain @ in the email column — never treat those as headers.
+  if (cells.some(cell => cell.includes("@"))) return false;
+  return cells.some(cell =>
+    headerMatches(cell, EMAIL_ALIASES)
+    || headerMatches(cell, PASS_ALIASES)
+    || headerMatches(cell, TOTP_ALIASES),
+  );
+}
+
+function objectKeysLookLikeHeaders(keys: string[]): boolean {
+  if (keys.length === 0) return false;
+  if (keys.some(key => key.includes("@"))) return false;
+  return keys.some(key =>
+    headerMatches(key, EMAIL_ALIASES)
+    || headerMatches(key, PASS_ALIASES)
+    || headerMatches(key, TOTP_ALIASES),
   );
 }
 
 function pickColumnIndex(headers: string[], aliases: string[]): number {
   for (let i = 0; i < headers.length; i++) {
-    const header = normalizeHeader(headers[i] ?? "");
-    if (!header) continue;
-    if (aliases.some(alias => header === alias || header.includes(alias))) return i;
+    if (headerMatches(headers[i] ?? "", aliases)) return i;
   }
   return -1;
 }
@@ -52,7 +70,7 @@ function buildCredential(email: string, password: string, totp?: string): Parsed
   const cleanPassword = password.trim();
   const cleanTotp = totp?.replace(/\s+/g, "").trim();
   if (!cleanEmail || !cleanPassword) return null;
-  if (cleanEmail.toLowerCase() === "email" || cleanEmail.toLowerCase() === "username") return null;
+  if (headerMatches(cleanEmail, EMAIL_ALIASES)) return null;
   return {
     email: cleanEmail,
     password: cleanPassword,
@@ -91,36 +109,45 @@ function parseRows(rows: unknown[][]): ParsedCredential[] {
   return credentials;
 }
 
+function parseObjectRows(objectRows: Record<string, unknown>[]): ParsedCredential[] {
+  const credentials: ParsedCredential[] = [];
+  for (const row of objectRows) {
+    const normalized = Object.fromEntries(
+      Object.entries(row).map(([key, value]) => [normalizeHeader(key), cellText(value)]),
+    );
+    const email = EMAIL_ALIASES.map(alias => normalized[alias]).find(Boolean)
+      ?? Object.entries(normalized).find(([key]) => headerMatches(key, EMAIL_ALIASES))?.[1]
+      ?? "";
+    const password = PASS_ALIASES.map(alias => normalized[alias]).find(Boolean)
+      ?? Object.entries(normalized).find(([key]) => headerMatches(key, PASS_ALIASES))?.[1]
+      ?? "";
+    const totp = TOTP_ALIASES.map(alias => normalized[alias]).find(Boolean)
+      ?? Object.entries(normalized).find(([key]) => headerMatches(key, TOTP_ALIASES))?.[1]
+      ?? "";
+    const credential = buildCredential(email, password, totp);
+    if (credential) credentials.push(credential);
+  }
+  return credentials;
+}
+
 export function parseCredentialsFromWorkbook(workbook: XLSX.WorkBook): ParsedCredential[] {
   const sheetName = workbook.SheetNames[0];
   if (!sheetName) return [];
   const sheet = workbook.Sheets[sheetName];
   if (!sheet) return [];
 
+  // Prefer raw rows — works for headerless sheets (col A=email, B=pass, C=2fa).
+  const matrixRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" });
+  const fromMatrix = parseRows(matrixRows);
+  if (fromMatrix.length > 0) return fromMatrix;
+
   const objectRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "" });
-  if (objectRows.length > 0) {
-    const credentials: ParsedCredential[] = [];
-    for (const row of objectRows) {
-      const normalized = Object.fromEntries(
-        Object.entries(row).map(([key, value]) => [normalizeHeader(key), cellText(value)]),
-      );
-      const email = EMAIL_ALIASES.map(alias => normalized[alias]).find(Boolean)
-        ?? Object.entries(normalized).find(([key]) => EMAIL_ALIASES.some(alias => key.includes(alias)))?.[1]
-        ?? "";
-      const password = PASS_ALIASES.map(alias => normalized[alias]).find(Boolean)
-        ?? Object.entries(normalized).find(([key]) => PASS_ALIASES.some(alias => key.includes(alias)))?.[1]
-        ?? "";
-      const totp = TOTP_ALIASES.map(alias => normalized[alias]).find(Boolean)
-        ?? Object.entries(normalized).find(([key]) => TOTP_ALIASES.some(alias => key.includes(alias)))?.[1]
-        ?? "";
-      const credential = buildCredential(email, password, totp);
-      if (credential) credentials.push(credential);
-    }
-    if (credentials.length > 0) return credentials;
+  if (objectRows.length > 0 && objectKeysLookLikeHeaders(Object.keys(objectRows[0] ?? {}))) {
+    const fromObjects = parseObjectRows(objectRows);
+    if (fromObjects.length > 0) return fromObjects;
   }
 
-  const matrixRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" });
-  return parseRows(matrixRows);
+  return [];
 }
 
 export async function parseCredentialsFromFile(file: File): Promise<ParsedCredential[]> {

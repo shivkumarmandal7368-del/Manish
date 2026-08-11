@@ -734,7 +734,7 @@ function BrowserChecker({ action = "check" }: {
     try {
       const credentials = await parseCredentialsFromFile(file);
       if (credentials.length === 0) {
-        setUploadError("File mein valid credentials nahi mile. Columns: Email, Password, 2FA Secret");
+        setUploadError("File mein valid credentials nahi mile. Column A=Email, B=Password, C=2FA — header optional");
         setUploadedFileName(null);
         return;
       }
@@ -1454,8 +1454,8 @@ function BrowserChecker({ action = "check" }: {
                 <p className="text-[10px] font-mono text-red-400/80">{uploadError}</p>
               )}
               <p className="text-[10px] font-mono text-muted-foreground/70">
-                File columns: <span className="text-foreground/80">Email</span>, <span className="text-foreground/80">Password</span>, <span className="text-foreground/80">2FA Secret</span>
-                {" "}— ya neeche <span className="text-foreground/80">email:pass:2fa</span> format paste karo.
+                File: Column A = Email, B = Password, C = 2FA (header row optional)
+                {" "}— ya neeche <span className="text-foreground/80">email:pass:2fa</span> paste karo.
               </p>
             </div>
             <Textarea
