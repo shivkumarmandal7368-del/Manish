@@ -33,4 +33,9 @@ export function getTelegramLibs() {
   return libs;
 }
 
+export function getTelegramUtils() {
+  const telegram = require("telegram") as typeof import("telegram");
+  return telegram.utils;
+}
+
 export type { TelegramClient };

@@ -1,4 +1,5 @@
 import type { TelegramExcelRow } from "./telegramExcel.js";
+import { getTelegramUtils } from "./telegramLoader.js";
 
 export type TelegramMessageItem = {
   id: number;
@@ -27,11 +28,22 @@ type TaskBlock = {
   textParts: string[];
 };
 
-/** GramJS: `.message` raw text; `.text` getter kabhi empty string deta hai bina client ke */
-export function messageText(msg: { text?: string; message?: string | null }): string {
+/** GramJS: `.message` / `.rawText` — `.text` getter kabhi empty deta hai */
+export function messageText(msg: {
+  text?: string;
+  message?: string | null;
+  rawText?: string;
+}): string {
   const fromMessage = typeof msg.message === "string" ? msg.message.trim() : "";
+  const fromRaw = typeof msg.rawText === "string" ? msg.rawText.trim() : "";
   const fromText = typeof msg.text === "string" ? msg.text.trim() : "";
-  return fromMessage || fromText;
+  return fromMessage || fromRaw || fromText;
+}
+
+export function isTaskStartMessage(text: string): boolean {
+  if (isTaskGmailMessage(text)) return true;
+  const f = parseFieldsFromText(text);
+  return Boolean(f.email && f.password);
 }
 
 export function isTaskGmailMessage(text: string): boolean {
@@ -87,7 +99,7 @@ function splitBlocks(items: TelegramMessageItem[]): TaskBlock[] {
   for (const item of sorted) {
     const text = item.text ?? "";
 
-    if (text && isTaskGmailMessage(text)) {
+    if (text && isTaskStartMessage(text)) {
       if (current) blocks.push(current);
       current = {
         taskMessageId: item.id,
@@ -122,7 +134,7 @@ export function analyzeTaskItems(
   pendingWithQr: number;
   skippedProcessed: number;
 } {
-  const taskGmailMessages = items.filter(i => i.text && isTaskGmailMessage(i.text)).length;
+  const taskGmailMessages = items.filter(i => i.text && isTaskStartMessage(i.text)).length;
   const allBlocks = splitBlocks(items);
   const pending = allBlocks.filter(b => {
     if (processedIds?.has(b.taskMessageId)) return false;
@@ -230,12 +242,34 @@ export function toMessageItems(
     id?: number;
     text?: string;
     message?: string | null;
+    rawText?: string;
     photo?: unknown;
     document?: unknown;
     media?: unknown;
     out?: boolean;
+    fromId?: unknown;
+    senderId?: unknown;
   }>,
+  opts?: { myUserId?: string },
 ): TelegramMessageItem[] {
+  let resolveOutgoing: (msg: { out?: boolean; fromId?: unknown; senderId?: unknown }) => boolean;
+  if (opts?.myUserId) {
+    const myId = opts.myUserId;
+    resolveOutgoing = (msg) => {
+      if (msg.out === true) return true;
+      const from = msg.fromId ?? msg.senderId;
+      if (!from) return false;
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        return getTelegramUtils().getPeerId(from as any).toString() === myId;
+      } catch {
+        return false;
+      }
+    };
+  } else {
+    resolveOutgoing = (msg) => Boolean(msg.out);
+  }
+
   return messages.map(msg => {
     const id = msg.id ?? 0;
     const text = messageText(msg);
@@ -243,7 +277,7 @@ export function toMessageItems(
       id,
       ...(text ? { text } : {}),
       hasMedia: messageHasMedia(msg),
-      isOutgoing: Boolean(msg.out),
+      isOutgoing: resolveOutgoing(msg),
     };
   });
 }

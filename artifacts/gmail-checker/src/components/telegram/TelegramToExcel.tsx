@@ -92,11 +92,22 @@ export function TelegramToExcel() {
       }
 
       const healthRes = await apiFetch("/api/healthz", { timeoutMs: 10_000 });
-      const health = await parseApiJson<{ status?: string; telegram?: string; telegramAuthVersion?: number }>(healthRes);
-      pushLog(setUiLogs, `Health: ${health.status}, telegram=${health.telegram ?? "?"}, authV=${health.telegramAuthVersion ?? "OLD"}`);
-      if (!health.telegramAuthVersion || health.telegramAuthVersion < 4) {
+      const health = await parseApiJson<{
+        status?: string;
+        telegram?: string;
+        telegramAuthVersion?: number;
+        telegramParserVersion?: number;
+      }>(healthRes);
+      pushLog(
+        setUiLogs,
+        `Health: ${health.status}, telegram=${health.telegram ?? "?"}, authV=${health.telegramAuthVersion ?? "OLD"}, parserV=${health.telegramParserVersion ?? "OLD"}`,
+      );
+      if (!health.telegramParserVersion || health.telegramParserVersion < 2) {
+        setError("Purana API parser — Shell: bash scripts/shell-start.sh --build api");
+        pushLog(setUiLogs, `WARN: parserV=${health.telegramParserVersion ?? "OLD"} — need v2 (git pull + rebuild)`);
+      } else if (!health.telegramAuthVersion || health.telegramAuthVersion < 5) {
         setError("Purana API chal raha hai — Shell: bash scripts/restart-api.sh");
-        pushLog(setUiLogs, `WARN: API authV=${health.telegramAuthVersion ?? "OLD"} — restart chahiye (need v4)`);
+        pushLog(setUiLogs, `WARN: API authV=${health.telegramAuthVersion ?? "OLD"} — restart chahiye (need v5)`);
       }
       if (health.telegram === "error") {
         pushLog(setUiLogs, "WARN: Telegram lib not loaded — Shell: pnpm install");

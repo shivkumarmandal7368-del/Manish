@@ -13,7 +13,8 @@ import {
   type TelegramConfig,
 } from "./telegramStore.js";
 import { appendRowsToExcel, readExcelPreview, readExistingEmails } from "./telegramExcel.js";
-import { parseTaskMessages, toMessageItems, analyzeTaskItems, isTaskGmailMessage, messageText } from "./telegramMessageParser.js";
+import { parseTaskMessages, toMessageItems, analyzeTaskItems, isTaskStartMessage, messageText } from "./telegramMessageParser.js";
+import { TELEGRAM_PARSER_VERSION } from "./telegramParserVersion.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
 import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./telegramErrors.js";
 import { telegramLog } from "./telegramLogger.js";
@@ -342,16 +343,25 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
       "info",
       "sync",
       "Messages fetched",
-      `count=${messages.length} batches=${batches} target=${config.chatTarget}`,
+      `count=${messages.length} batches=${batches} target=${config.chatTarget} parserV=${TELEGRAM_PARSER_VERSION}`,
     );
 
-    const taskLike = messages.filter(m => {
-      const t = messageText(m as { text?: string; message?: string | null });
-      return isTaskGmailMessage(t) || /task\s*password/i.test(t);
+    const me = await client.getMe();
+    const myUserId = me.id?.toString() ?? "";
+
+    const rawTaskStarts = messages.filter(m => {
+      const t = messageText(m as { text?: string; message?: string | null; rawText?: string });
+      return isTaskStartMessage(t);
     });
+    await telegramLog("info", "sync", "Raw Task messages", `count=${rawTaskStarts.length}`);
+
+    const taskLike = rawTaskStarts;
     await telegramLog("info", "sync", "Task-like messages", `count=${taskLike.length}`);
 
-    const items = toMessageItems(messages);
+    const items = toMessageItems(messages, { myUserId });
+    const userPhotos = items.filter(i => i.isOutgoing && i.hasMedia).length;
+    await telegramLog("info", "sync", "User photo messages", `count=${userPhotos}`);
+
     const stats = analyzeTaskItems(items, processedIds);
     await telegramLog(
       "info",
@@ -359,6 +369,26 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
       "Task blocks",
       `gmailMsgs=${stats.taskGmailMessages} blocks=${stats.totalBlocks} pending=${stats.pendingBlocks} withQr=${stats.pendingWithQr} skippedProcessed=${stats.skippedProcessed} processedIds=${processedIds.size}`,
     );
+
+    if (rawTaskStarts.length > 0 && stats.taskGmailMessages === 0) {
+      await telegramLog("error", "sync", "Parser text mismatch", "raw tasks found but items empty — report this");
+    }
+
+    if (stats.taskGmailMessages === 0) {
+      const gmailHint = messages
+        .map(m => messageText(m as { text?: string; message?: string | null; rawText?: string }))
+        .find(t => /task\s*:/i.test(t) && /@gmail\.com/i.test(t));
+      if (gmailHint) {
+        await telegramLog("info", "sync", "Task format sample", gmailHint.slice(0, 200).replace(/\s+/g, " "));
+      } else {
+        await telegramLog(
+          "warn",
+          "sync",
+          "No Task: gmail messages in scan",
+          "5000 msgs mein bot ka Task: email format nahi mila",
+        );
+      }
+    }
 
     const imageCache = new Map<number, Buffer>();
     let imagesDownloaded = 0;
@@ -384,7 +414,7 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
     };
 
     const taskSamples = items
-      .filter(i => i.text && isTaskGmailMessage(i.text))
+      .filter(i => i.text && isTaskStartMessage(i.text))
       .slice(0, 3)
       .map(i => `[${i.id}] ${(i.text ?? "").slice(0, 120).replace(/\s+/g, " ")}`)
       .join(" | ");
