@@ -3,6 +3,11 @@ import * as XLSX from "xlsx"
 import { useCheckEmails, useGetEmailStats, useLoginCheckEmails } from "@workspace/api-client-react"
 import type { EmailResult, EmailStats, LoginResult, BrowserLoginResult } from "@workspace/api-client-react"
 import { getBrowserResultCategory } from "@/lib/browserResultCategory"
+import {
+  credentialsToInputText,
+  parseCredentialsFromFile,
+  type ParsedCredential,
+} from "@/lib/parseCredentialFile"
 
 // Extended result type: adds "checking" in-flight status + per-account timing + original credentials
 type ExtBrowserResult = Omit<BrowserLoginResult, "status"> & {
@@ -87,7 +92,7 @@ import { Progress } from "@/components/ui/progress"
 import {
   Download, Terminal, CheckCircle2, XCircle, AlertTriangle,
   HelpCircle, Activity, ShieldAlert, KeyRound, Smartphone,
-  Lock, MailCheck, MailX, RefreshCw, Globe, Loader2, Trash2, PauseCircle, PlayCircle, Zap, Copy
+  Lock, MailCheck, MailX, RefreshCw, Globe, Loader2, Trash2, PauseCircle, PlayCircle, Zap, Copy, Upload
 } from "lucide-react"
 
 type SmtpFilter = "all" | "valid" | "invalid" | "disabled" | "catch_all" | "unknown";
@@ -561,6 +566,8 @@ function BrowserChecker({ action = "check" }: {
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [logsCopied, setLogsCopied] = useState(false);
   const [appPasswordBanner, setAppPasswordBanner] = useState<{ email: string; password: string } | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [results, setResults] = useState<ExtBrowserResult[]>(() => {
     const saved = lsGet(LS.results, []) as ExtBrowserResult[];
@@ -597,6 +604,7 @@ function BrowserChecker({ action = "check" }: {
   );
   const appendModeRef    = useRef(false);
   const debugEndRef      = useRef<HTMLDivElement | null>(null);
+  const credentialFileRef = useRef<HTMLInputElement | null>(null);
   // connStatusRef mirrors connStatus state — lets event handlers read the current
   // value without stale closure issues (e.g. visibilitychange, which is mounted once).
   const connStatusRef    = useRef<"idle"|"connecting"|"connected"|"reconnecting"|"disconnected">("idle");
@@ -710,6 +718,38 @@ function BrowserChecker({ action = "check" }: {
       if (!email || !password) return null;
       return { email, password, ...(totp ? { totp } : {}) };
     }).filter(Boolean) as Array<{ email: string; password: string; totp?: string }>;
+
+  const getActiveCredentials = () => parseCredentials(inputText);
+
+  const applyUploadedCredentials = (credentials: ParsedCredential[], fileName: string) => {
+    setInputText(credentialsToInputText(credentials));
+    setUploadedFileName(fileName);
+    setUploadError(null);
+  };
+
+  const handleCredentialFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const credentials = await parseCredentialsFromFile(file);
+      if (credentials.length === 0) {
+        setUploadError("File mein valid credentials nahi mile. Columns: Email, Password, 2FA Secret");
+        setUploadedFileName(null);
+        return;
+      }
+      applyUploadedCredentials(credentials, file.name);
+    } catch (error) {
+      setUploadError(error instanceof Error ? error.message : "File read nahi ho payi");
+      setUploadedFileName(null);
+    }
+  };
+
+  const clearUploadedCredentials = () => {
+    setUploadedFileName(null);
+    setUploadError(null);
+    if (credentialFileRef.current) credentialFileRef.current.value = "";
+  };
 
   const applyJobState = (job: any) => {
     if (Array.isArray(job.debugEvents)) {
@@ -954,7 +994,7 @@ function BrowserChecker({ action = "check" }: {
   };
 
   const handleCheck = async () => {
-    const credentials = parseCredentials(inputText);
+    const credentials = getActiveCredentials();
     if (credentials.length === 0) return;
 
     // ── Proxy readiness check ───────────────────────────────────────────────
@@ -1368,11 +1408,61 @@ function BrowserChecker({ action = "check" }: {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="text-[10px] font-mono uppercase tracking-widest text-muted-foreground">
+                  Credentials (paste ya file upload)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={credentialFileRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                    className="hidden"
+                    onChange={handleCredentialFileUpload}
+                    disabled={isChecking}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="font-mono text-[10px] h-7 px-2"
+                    disabled={isChecking}
+                    onClick={() => credentialFileRef.current?.click()}
+                  >
+                    <Upload className="w-3 h-3 mr-1" />
+                    UPLOAD EXCEL / CSV
+                  </Button>
+                  {uploadedFileName && (
+                    <button
+                      type="button"
+                      onClick={clearUploadedCredentials}
+                      className="text-[10px] font-mono px-2 py-1 rounded border border-border text-muted-foreground hover:text-foreground"
+                      disabled={isChecking}
+                    >
+                      CLEAR FILE
+                    </button>
+                  )}
+                </div>
+              </div>
+              {uploadedFileName && (
+                <p className="text-[10px] font-mono text-green-400/80">
+                  Loaded {getActiveCredentials().length} account(s) from {uploadedFileName}
+                </p>
+              )}
+              {uploadError && (
+                <p className="text-[10px] font-mono text-red-400/80">{uploadError}</p>
+              )}
+              <p className="text-[10px] font-mono text-muted-foreground/70">
+                File columns: <span className="text-foreground/80">Email</span>, <span className="text-foreground/80">Password</span>, <span className="text-foreground/80">2FA Secret</span>
+                {" "}— ya neeche <span className="text-foreground/80">email:pass:2fa</span> format paste karo.
+              </p>
+            </div>
             <Textarea
               placeholder={"email@gmail.com:password\nemail2@gmail.com:password:2FA_SECRET"}
               className="min-h-[180px] resize-y bg-background/50 font-mono text-sm leading-relaxed"
               value={inputText}
-              onChange={e => setInputText(e.target.value)}
+              onChange={e => { setInputText(e.target.value); setUploadError(null); }}
               disabled={isChecking}
             />
 
@@ -1380,7 +1470,7 @@ function BrowserChecker({ action = "check" }: {
             {(() => {
               const proxies = parseProxies(proxyText);
               const count = proxies.length;
-              const creds = parseCredentials(inputText).length;
+              const creds = getActiveCredentials().length;
               return (
                 <div className={cn(
                   "rounded-lg border p-2.5 text-[11px] font-mono space-y-1",
@@ -1517,7 +1607,7 @@ function BrowserChecker({ action = "check" }: {
               </Button>
             ) : (
               <Button className="w-full font-mono font-medium tracking-wide" size="lg"
-                onClick={handleCheck} disabled={!inputText.trim()}>
+                onClick={handleCheck} disabled={getActiveCredentials().length === 0}>
                 {isAppPasswordAction ? (
                   <><KeyRound className="w-4 h-4 mr-2" />LOGIN & CREATE APP PASSWORD</>
                 ) : (
