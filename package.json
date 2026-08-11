@@ -7,6 +7,7 @@
     "shell:start": "bash scripts/shell-start.sh",
     "shell:api": "bash scripts/shell-start.sh api",
     "shell:web": "bash scripts/shell-start.sh web",
+    "restart:api": "bash scripts/restart-api.sh",
     "build": "pnpm run typecheck && pnpm -r --if-present run build",
     "typecheck:libs": "tsc --build",
     "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./scripts\" --if-present run typecheck"

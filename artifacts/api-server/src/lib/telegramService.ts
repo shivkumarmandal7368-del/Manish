@@ -16,6 +16,8 @@ import { parseTaskMessages, toMessageItems } from "./telegramMessageParser.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
 import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./telegramErrors.js";
 import { telegramLog } from "./telegramLogger.js";
+import { TELEGRAM_AUTH_VERSION } from "./telegramAuthVersion.js";
+import { TELEGRAM_PATHS } from "./telegramPaths.js";
 
 let pendingAuthClient: TelegramClient | null = null;
 
@@ -140,8 +142,12 @@ export async function saveTelegramConfig(input: {
   await telegramLog("info", "config", "Config saved", `chat=${input.chatTarget.replace(/^@/, "")}`);
 }
 
-export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
-  await telegramLog("info", "auth", "Send code request", phone);
+export async function sendTelegramCode(phone: string): Promise<{
+  ok: true;
+  isCodeViaApp: boolean;
+  deliveryHint: string;
+}> {
+  await telegramLog("info", "auth", `Send code request (auth v${TELEGRAM_AUTH_VERSION})`, phone);
   await disconnectPendingAuth();
   await clearSession();
 
@@ -149,13 +155,15 @@ export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
   const client = await buildClient(config, { emptySession: true });
 
   try {
+    const forceSms = phone.replace(/\D/g, "").startsWith("91");
     const result = await client.sendCode(
       { apiId: config.apiId, apiHash: config.apiHash },
       phone,
+      forceSms,
     );
 
-    // Auth key disk par save — verify same session use kare (reconnect/restart safe)
     await persistSession(client);
+    const sessionStr = await loadSession();
 
     await saveConfig({ ...config, phone });
     await saveAuthState({
@@ -164,14 +172,19 @@ export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
       phoneCodeHash: result.phoneCodeHash,
     });
     pendingAuthClient = client;
+
+    const deliveryHint = result.isCodeViaApp
+      ? "Telegram app kholo → 'Telegram' chat → Login code message"
+      : "Phone par SMS aaya hoga — wahi 5 digit code daalo";
+
     await telegramLog(
       "info",
       "auth",
       "Code sent successfully",
-      `${phone} | viaApp=${result.isCodeViaApp ? "yes" : "no"}`,
+      `${phone} | viaApp=${result.isCodeViaApp ? "yes" : "no"} | sessionLen=${sessionStr.length} | path=${TELEGRAM_PATHS.session}`,
     );
 
-    return { ok: true };
+    return { ok: true, isCodeViaApp: result.isCodeViaApp, deliveryHint };
   } catch (err: unknown) {
     await safeDisconnect(client);
     const message = formatTelegramError(err);
@@ -193,6 +206,8 @@ export async function verifyTelegramCode(code: string): Promise<{ needsPassword:
   if (cleanCode.length < 5) {
     throw new Error("Telegram code 5 digits ka hota hai — sirf number daalo");
   }
+
+  await telegramLog("info", "auth", `Verify code (auth v${TELEGRAM_AUTH_VERSION})`, `len=${cleanCode.length}`);
 
   const { client, disconnectWhenDone } = await getVerifyClient(config);
 

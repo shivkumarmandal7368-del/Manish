@@ -107,8 +107,8 @@ router.post("/telegram/auth/send-code", async (req, res) => {
         : normalized;
 
   try {
-    await sendTelegramCode(withPlus);
-    res.json({ ok: true });
+    const result = await sendTelegramCode(withPlus);
+    res.json(result);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(400).json({ error: message });

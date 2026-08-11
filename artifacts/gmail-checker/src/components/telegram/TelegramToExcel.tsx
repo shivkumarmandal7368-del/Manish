@@ -92,8 +92,12 @@ export function TelegramToExcel() {
       }
 
       const healthRes = await apiFetch("/api/healthz", { timeoutMs: 10_000 });
-      const health = await parseApiJson<{ status?: string; telegram?: string }>(healthRes);
-      pushLog(setUiLogs, `Health: ${health.status}, telegram=${health.telegram ?? "?"}`);
+      const health = await parseApiJson<{ status?: string; telegram?: string; telegramAuthVersion?: number }>(healthRes);
+      pushLog(setUiLogs, `Health: ${health.status}, telegram=${health.telegram ?? "?"}, authV=${health.telegramAuthVersion ?? "OLD"}`);
+      if (!health.telegramAuthVersion || health.telegramAuthVersion < 3) {
+        setError("Purana API chal raha hai — Shell: bash scripts/restart-api.sh");
+        pushLog(setUiLogs, "WARN: API restart zaroori — bash scripts/restart-api.sh");
+      }
       if (health.telegram === "error") {
         pushLog(setUiLogs, "WARN: Telegram lib not loaded — Shell: pnpm install");
       }
@@ -181,12 +185,12 @@ export function TelegramToExcel() {
         body: JSON.stringify({ phone: normalizedPhone }),
         timeoutMs: 90_000,
       });
-      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+      const data = await parseApiJson<{ ok?: boolean; error?: string; deliveryHint?: string; isCodeViaApp?: boolean }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setInfo("Telegram ne code bheja — app mein check karo.");
+      setInfo(data.deliveryHint ?? "Telegram ne code bheja — app/SMS check karo.");
       setCode("");
-      pushLog(setUiLogs, "Code sent OK — Telegram app se naya code copy karo, turant VERIFY dabao");
-      await refreshStatus();
+      pushLog(setUiLogs, `Code sent OK (${data.isCodeViaApp ? "Telegram app" : "SMS"}) — turant VERIFY dabao`);
+      await fetchServerLogs();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Code send failed";
       setError(msg);

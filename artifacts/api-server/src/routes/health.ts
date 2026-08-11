@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { TELEGRAM_AUTH_VERSION } from "../lib/telegramAuthVersion.js";
 
 const router: IRouter = Router();
 
@@ -11,7 +12,7 @@ router.get("/healthz", async (_req, res) => {
   } catch {
     telegram = "error";
   }
-  res.json({ status: "ok", telegram });
+  res.json({ status: "ok", telegram, telegramAuthVersion: TELEGRAM_AUTH_VERSION });
 });
 
 export default router;
