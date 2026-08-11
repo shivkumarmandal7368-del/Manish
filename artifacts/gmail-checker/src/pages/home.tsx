@@ -37,6 +37,13 @@ type BrowserDebugEvent = {
   proxyUsername?: string;
   proxyEndpoint?: string;
 };
+
+/** Google shows app passwords as four groups of four letters: xxxx xxxx xxxx xxxx */
+function formatAppPasswordDisplay(value: string): string {
+  const compact = value.replace(/\s+/g, "").toLowerCase();
+  if (!/^[a-z]{16}$/.test(compact)) return value;
+  return `${compact.slice(0, 4)} ${compact.slice(4, 8)} ${compact.slice(8, 12)} ${compact.slice(12, 16)}`;
+}
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
@@ -1117,7 +1124,7 @@ function BrowserChecker({ action = "check" }: {
 
   const copyAppPassword = async (email: string, password: string) => {
     try {
-      await navigator.clipboard.writeText(password);
+      await navigator.clipboard.writeText(formatAppPasswordDisplay(password));
       setCopiedAppPasswordFor(email);
       window.setTimeout(() => setCopiedAppPasswordFor(current => current === email ? null : current), 1600);
     } catch {
@@ -1166,7 +1173,7 @@ function BrowserChecker({ action = "check" }: {
       return Boolean(password);
     });
     download(
-      rows.map(r => `${r.email}:${resolveAppPassword(r)}`).join("\n"),
+      rows.map(r => `${r.email}:${formatAppPasswordDisplay(resolveAppPassword(r)!)}`).join("\n"),
       "google_app_passwords.txt",
       "text/plain",
     );
@@ -1208,7 +1215,7 @@ function BrowserChecker({ action = "check" }: {
             <p className="text-xs font-mono uppercase tracking-wider text-green-300/80">App password created</p>
             <p className="text-sm text-green-100/90 truncate">{appPasswordBanner.email}</p>
             <p className="font-mono text-lg font-bold tracking-[0.35em] text-green-300 mt-1">
-              {appPasswordBanner.password.replace(/(.{4})/g, "$1 ").trim()}
+              {formatAppPasswordDisplay(appPasswordBanner.password)}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -1858,7 +1865,7 @@ function BrowserChecker({ action = "check" }: {
                         <TableCell className="font-mono text-xs">
                           {resolveAppPassword(r) ? (
                             <div className="flex items-center gap-2">
-                              <span className="text-green-400 font-bold tracking-widest">{resolveAppPassword(r)}</span>
+                              <span className="text-green-400 font-bold tracking-widest">{formatAppPasswordDisplay(resolveAppPassword(r)!)}</span>
                               <button
                                 type="button"
                                 onClick={() => copyAppPassword(r.email, resolveAppPassword(r)!)}
