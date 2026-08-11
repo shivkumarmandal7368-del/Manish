@@ -9,9 +9,11 @@ export type TelegramMessageItem = {
 };
 
 const GMAIL_REGEX = /[a-zA-Z0-9._%+\-]+@gmail\.com/i;
-const TASK_START = /^\s*task\s*:?\s*$/i;
-const PASSWORD_REGEX = /(?:task\s*)?password\s*[:=]\s*([^\s\n\r]+)/i;
-const PASSWORD_FALLBACK = /\bpass(?:word)?\s*[:=]\s*([^\s\n\r]+)/i;
+/** Gmail Farmer PRO: "Task (Gmail): user@gmail.com" */
+const TASK_GMAIL_LINE = /task\s*\(gmail\)\s*:\s*([a-zA-Z0-9._%+\-]+@gmail\.com)/i;
+/** Gmail Farmer PRO: "Task Password: xxxxx" */
+const TASK_PASSWORD_LINE = /task\s*password\s*:\s*(\S+)/i;
+const PASSWORD_FALLBACK = /(?:task\s*)?password\s*[:=]\s*([^\s\n\r]+)/i;
 
 type TaskBlock = {
   messageIds: number[];
@@ -25,22 +27,27 @@ function messageText(msg: { text?: string; message?: string | null }): string {
 }
 
 function extractGmail(text: string): string | null {
+  const taskLine = text.match(TASK_GMAIL_LINE);
+  if (taskLine?.[1]) return taskLine[1].toLowerCase();
   const match = text.match(GMAIL_REGEX);
   return match ? match[0].toLowerCase() : null;
 }
 
 function extractPassword(text: string): string | null {
-  for (const re of [PASSWORD_REGEX, PASSWORD_FALLBACK]) {
-    const match = text.match(re);
-    const value = match?.[1]?.trim().replace(/[`'"]/g, "");
-    if (value && !value.includes("@")) return value;
-  }
+  const taskPwd = text.match(TASK_PASSWORD_LINE);
+  if (taskPwd?.[1]) return taskPwd[1].trim().replace(/[`'"]/g, "");
+
+  const match = text.match(PASSWORD_FALLBACK);
+  const value = match?.[1]?.trim().replace(/[`'"]/g, "");
+  if (value && !value.includes("@")) return value;
   return null;
 }
 
+/** Gmail Farmer PRO task message ya purana "Task" format */
 function isTaskStart(text: string): boolean {
+  if (/task\s*\(gmail\)\s*:/i.test(text)) return true;
   const firstLine = text.split(/\r?\n/)[0]?.trim() ?? "";
-  return TASK_START.test(firstLine) || /^\s*task\s*$/i.test(text);
+  return /^\s*task\s*:?\s*$/i.test(firstLine);
 }
 
 function parseFieldsFromText(text: string): {
@@ -95,18 +102,20 @@ function splitBlocks(items: TelegramMessageItem[]): TaskBlock[] {
         .slice(1)
         .join("\n")
         .trim();
-      current = startBlock(item, afterTask || undefined);
+      const hasInlineTask = parseFieldsFromText(text).email;
+      current = startBlock(item, hasInlineTask ? text : (afterTask || undefined));
       continue;
     }
 
     if (!current) {
       const fields = parseFieldsFromText(text);
-      if (fields.email || fields.password || item.hasMedia) {
+      if (fields.email || fields.password || item.imageBuffer) {
         current = startBlock(item, text || undefined);
       }
       continue;
     }
 
+    // Naya task shuru hone se pehle — agla Task message aayega
     appendToBlock(current, item);
   }
 
@@ -123,19 +132,21 @@ async function blockToRow(block: TaskBlock): Promise<TelegramExcelRow | null> {
     twoFa = await extractTwoFaFromImages(block.imageBuffers);
   }
 
-  if (!fields.email || !fields.password) return null;
+  // Excel mein tabhi — Gmail + Pass + 2FA secret (QR se) teeno hon
+  if (!fields.email || !fields.password || !twoFa) return null;
 
   return {
     email: fields.email,
     password: fields.password,
-    twoFa: twoFa ?? "",
+    twoFa,
     messageIds: [...new Set(block.messageIds)],
   };
 }
 
 /**
- * GmailFProBot / farmer bot blocks:
- *   Task → gmail → task password: ... → QR screenshot (2FA secret via OCR)
+ * Gmail Farmer PRO flow:
+ *   Bot: Task (Gmail) + Task Password
+ *   User: QR screenshot → secret via QR decode (otpauth)
  */
 export async function parseTaskMessages(
   messages: TelegramMessageItem[],

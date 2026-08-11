@@ -98,6 +98,10 @@ export async function appendProcessedIds(ids: number[]): Promise<void> {
   await writeJsonFile(TELEGRAM_PATHS.processedIds, [...current].sort((a, b) => a - b));
 }
 
+export async function clearProcessedIds(): Promise<void> {
+  await writeJsonFile(TELEGRAM_PATHS.processedIds, []);
+}
+
 export function excelExists(): Promise<boolean> {
   return readFile(TELEGRAM_PATHS.excel)
     .then(() => true)

@@ -104,6 +104,8 @@ async function buildAll() {
       "electron",
       "telegram",
       "tesseract.js",
+      "jimp",
+      "jsqr",
     ],
     sourcemap: "linked",
     plugins: [

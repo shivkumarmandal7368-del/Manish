@@ -9,7 +9,7 @@ export type TelegramExcelRow = {
   messageIds: number[];
 };
 
-const HEADERS = ["Email", "Password", "2FA"];
+const HEADERS = ["Gmail", "Pass", "2FA Secret"];
 
 async function ensureDir(): Promise<void> {
   await mkdir(TELEGRAM_DATA_DIR, { recursive: true });
@@ -38,7 +38,12 @@ export async function appendRowsToExcel(newRows: TelegramExcelRow[]): Promise<nu
   await ensureDir();
 
   const existing = await readExistingRows();
-  const appended = newRows.map(r => [r.email, r.password, r.twoFa]);
+  const existingEmails = new Set(existing.map(r => r[0]?.toLowerCase()).filter(Boolean));
+
+  const uniqueNew = newRows.filter(r => !existingEmails.has(r.email.toLowerCase()));
+  if (uniqueNew.length === 0) return 0;
+
+  const appended = uniqueNew.map(r => [r.email, r.password, r.twoFa]);
   const allRows = [...existing, ...appended];
 
   const worksheet = XLSX.utils.aoa_to_sheet([HEADERS, ...allRows]);

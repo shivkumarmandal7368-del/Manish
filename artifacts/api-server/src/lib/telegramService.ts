@@ -7,6 +7,7 @@ import {
   saveAuthState,
   loadProcessedIds,
   appendProcessedIds,
+  clearProcessedIds,
   excelExists,
   clearSession,
   type TelegramConfig,
@@ -297,12 +298,13 @@ export async function verifyTelegramPassword(password: string): Promise<void> {
   }
 }
 
-export async function syncTelegramMessages(limit = 500): Promise<{
+export async function syncTelegramMessages(limit = 1000): Promise<{
   scanned: number;
   appended: number;
   skippedDuplicates: number;
   tasksParsed: number;
   withTwoFa: number;
+  skippedIncomplete: number;
 }> {
   const config = await getConfigOrThrow();
   const client = await buildClient(config);
@@ -350,7 +352,7 @@ export async function syncTelegramMessages(limit = 500): Promise<{
     }
 
     const rows = await parseTaskMessages(items, processedIds);
-    const withTwoFa = rows.filter(r => r.twoFa.length > 0).length;
+    const withTwoFa = rows.length;
 
     const appended = await appendRowsToExcel(rows);
     const allIds = rows.flatMap(r => r.messageIds);
@@ -362,7 +364,7 @@ export async function syncTelegramMessages(limit = 500): Promise<{
       "info",
       "sync",
       "Sync done",
-      `parsed=${rows.length} appended=${appended} images=${imageBuffers.size} 2fa=${withTwoFa}`,
+      `parsed=${rows.length} appended=${appended} images=${imageBuffers.size} skippedDup=${skippedDuplicates}`,
     );
 
     return {
@@ -371,6 +373,7 @@ export async function syncTelegramMessages(limit = 500): Promise<{
       skippedDuplicates,
       tasksParsed: rows.length,
       withTwoFa,
+      skippedIncomplete: 0,
     };
   } finally {
     await safeDisconnect(client);
@@ -381,4 +384,10 @@ export async function logoutTelegram(): Promise<void> {
   await disconnectPendingAuth();
   await clearSession();
   await saveAuthState({ step: "needs_phone", phone: undefined, phoneCodeHash: undefined, lastError: undefined });
+}
+
+/** Dubara purani messages scan karne ke liye — Excel safe rehti hai, sirf pointer reset */
+export async function resetTelegramScanPointer(): Promise<void> {
+  await clearProcessedIds();
+  await telegramLog("info", "sync", "Scan pointer reset — next SYNC dubara messages check karega");
 }

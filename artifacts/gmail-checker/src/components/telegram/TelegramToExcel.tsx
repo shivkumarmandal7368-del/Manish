@@ -314,6 +314,23 @@ export function TelegramToExcel() {
     }
   };
 
+  const resetScan = async () => {
+    if (!window.confirm("Scan pointer reset? Purani messages dubara check hongi (Excel duplicate Gmail skip hogi).")) return;
+    pushLog(setUiLogs, "RESET SCAN POINTER...");
+    try {
+      const res = await apiFetch("/api/telegram/reset-scan", { method: "POST" });
+      const data = await parseApiJson<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setInfo(data.message ?? "Scan pointer reset");
+      pushLog(setUiLogs, "Scan pointer reset OK");
+      await refreshStatus();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Reset failed";
+      setError(msg);
+      pushLog(setUiLogs, `ERROR: ${msg}`);
+    }
+  };
+
   const downloadExcel = () => {
     window.open(apiUrl("/api/telegram/excel"), "_blank");
   };
@@ -469,10 +486,18 @@ export function TelegramToExcel() {
           <Button variant="outline" onClick={downloadExcel} disabled={rowCount === 0} className="font-mono">
             <Download className="w-4 h-4 mr-2" />DOWNLOAD EXCEL ({rowCount})
           </Button>
+          <Button variant="ghost" size="sm" onClick={() => void resetScan()} className="font-mono text-xs text-amber-400">
+            Reset scan
+          </Button>
           <Button variant="ghost" size="sm" onClick={() => void refreshStatus()} className="font-mono text-xs">
             Refresh
           </Button>
         </div>
+
+        <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
+          SYNC: last 1000 bot messages scan → Task (Gmail) + Pass + tumhara QR photo → Excel (Gmail, Pass, 2FA secret).
+          Jo pehle Excel mein hai wo skip. Naye tasks automatically next SYNC pe aayenge. Processed msgs: {status?.processedMessageCount ?? 0}.
+        </p>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}
         {info && <p className="text-sm font-mono text-green-400/90">{info}</p>}
@@ -505,9 +530,9 @@ export function TelegramToExcel() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="font-mono text-xs">Email</TableHead>
-                    <TableHead className="font-mono text-xs">Password</TableHead>
-                    <TableHead className="font-mono text-xs">2FA</TableHead>
+                    <TableHead className="font-mono text-xs">Gmail</TableHead>
+                    <TableHead className="font-mono text-xs">Pass</TableHead>
+                    <TableHead className="font-mono text-xs">2FA Secret</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
