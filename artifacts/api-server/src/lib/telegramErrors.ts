@@ -11,7 +11,10 @@ export function formatTelegramError(err: unknown): string {
       return "Phone number galat hai — +918797518348 format mein daalo";
     }
     if (code === "PHONE_NUMBER_FLOOD" || /FLOOD/i.test(code)) {
-      return "Bahut zyada attempts — thodi der baad dubara try karo";
+      return "Bahut zyada attempts — 30-60 min wait karo, phir ek baar SEND CODE dabao";
+    }
+    if (code === "SEND_CODE_UNAVAILABLE" || /SEND_CODE_UNAVAILABLE/i.test(e.message ?? "")) {
+      return "Telegram abhi code nahi bhej sakta — 15-30 min wait karo. Telegram app mein 'Telegram' chat check karo, purana code ho to use karo";
     }
     if (code === "PHONE_CODE_EXPIRED" || /PHONE_CODE_EXPIRED/i.test(e.message ?? "")) {
       return "Code expire ho gaya — SEND CODE dubara dabao, naya code Telegram se copy karo (purana code mat daalo)";

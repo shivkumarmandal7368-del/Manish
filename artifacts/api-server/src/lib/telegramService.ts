@@ -20,6 +20,8 @@ import { TELEGRAM_AUTH_VERSION } from "./telegramAuthVersion.js";
 import { TELEGRAM_PATHS } from "./telegramPaths.js";
 
 let pendingAuthClient: TelegramClient | null = null;
+let lastSendCodeAt = 0;
+const SEND_CODE_COOLDOWN_MS = 45_000;
 
 async function disconnectPendingAuth(): Promise<void> {
   if (pendingAuthClient) {
@@ -148,6 +150,13 @@ export async function sendTelegramCode(phone: string): Promise<{
   deliveryHint: string;
 }> {
   await telegramLog("info", "auth", `Send code request (auth v${TELEGRAM_AUTH_VERSION})`, phone);
+
+  const now = Date.now();
+  if (now - lastSendCodeAt < SEND_CODE_COOLDOWN_MS) {
+    const waitSec = Math.ceil((SEND_CODE_COOLDOWN_MS - (now - lastSendCodeAt)) / 1000);
+    throw new Error(`Thoda wait karo — ${waitSec} sec baad SEND CODE dabao`);
+  }
+
   await disconnectPendingAuth();
   await clearSession();
 
@@ -155,12 +164,13 @@ export async function sendTelegramCode(phone: string): Promise<{
   const client = await buildClient(config, { emptySession: true });
 
   try {
-    const forceSms = phone.replace(/\D/g, "").startsWith("91");
+    // forceSMS=false — ResendCode se SEND_CODE_UNAVAILABLE aata tha (+91 par)
     const result = await client.sendCode(
       { apiId: config.apiId, apiHash: config.apiHash },
       phone,
-      forceSms,
     );
+
+    lastSendCodeAt = Date.now();
 
     await persistSession(client);
     const sessionStr = await loadSession();
