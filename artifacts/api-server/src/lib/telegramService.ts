@@ -13,7 +13,7 @@ import {
   type TelegramConfig,
 } from "./telegramStore.js";
 import { appendRowsToExcel, readExcelPreview } from "./telegramExcel.js";
-import { parseTaskMessages, toMessageItems, countTaskBlocks } from "./telegramMessageParser.js";
+import { parseTaskMessages, toMessageItems, countTaskBlocks, countBlocksWithQr } from "./telegramMessageParser.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
 import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./telegramErrors.js";
 import { telegramLog } from "./telegramLogger.js";
@@ -352,8 +352,14 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
     await telegramLog("info", "sync", "Task-like messages", `count=${taskLike.length}`);
 
     const items = toMessageItems(messages);
-    const blocksToProcess = countTaskBlocks(items.filter(m => !processedIds.has(m.id)));
-    await telegramLog("info", "sync", "Task blocks to process", `count=${blocksToProcess}`);
+    const blocksToProcess = countTaskBlocks(items, processedIds);
+    const blocksWithQr = countBlocksWithQr(items, processedIds);
+    await telegramLog(
+      "info",
+      "sync",
+      "Task blocks to process",
+      `tasks=${blocksToProcess} withUserQr=${blocksWithQr}`,
+    );
 
     const imageCache = new Map<number, Buffer>();
     let imagesDownloaded = 0;
