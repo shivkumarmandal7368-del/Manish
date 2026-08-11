@@ -21,3 +21,17 @@ class AppPasswordHelperTests(unittest.TestCase):
     def test_rejects_non_app_password_values(self):
         self.assertIsNone(CHECKER.normalize_app_password("not-a-password"))
         self.assertIsNone(CHECKER.normalize_app_password("abcd efgh ijkl"))
+
+    def test_detects_app_passwords_page(self):
+        self.assertTrue(
+            CHECKER.is_app_passwords_page(
+                "https://myaccount.google.com/apppasswords",
+                "App passwords help you sign in",
+            )
+        )
+        self.assertFalse(
+            CHECKER.is_app_passwords_page(
+                "https://mail.google.com/mail/u/0/#inbox",
+                "inbox compose",
+            )
+        )
