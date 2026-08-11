@@ -441,6 +441,68 @@ def human_type(element, text: str):
         time.sleep(delay)
 
 
+def reliable_type(driver, element, text: str) -> bool:
+    """
+    Type into Google login fields using native input events. This avoids the
+    brittle xdotool path on private Xvfb displays and looks more like mobile
+    keyboard input than bulk send_keys.
+    """
+    from selenium.common.exceptions import StaleElementReferenceException
+
+    def _set_value(el) -> bool:
+        driver.execute_script("""
+            var el = arguments[0];
+            var value = String(arguments[1] || '');
+            el.focus();
+            try {
+                var proto = window.HTMLInputElement.prototype;
+                var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+                setter.call(el, '');
+                setter.call(el, value);
+            } catch (e) {
+                el.value = value;
+            }
+            el.dispatchEvent(new InputEvent('input', {
+                bubbles: true,
+                cancelable: true,
+                inputType: 'insertText',
+                data: value,
+            }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+        """, el, text)
+        rand_sleep(80, 180)
+        try:
+            val = driver.execute_script("return arguments[0].value || '';", el) or ""
+            return len(val) >= max(1, len(text) - 2)
+        except Exception:
+            return True
+
+    for _attempt in range(3):
+        try:
+            touch_click(driver, element)
+            rand_sleep(80, 160)
+            if _set_value(element):
+                return True
+        except StaleElementReferenceException:
+            time.sleep(0.12)
+
+    try:
+        driver.execute_cdp_cmd("Input.insertText", {"text": text})
+        rand_sleep(100, 200)
+        val = driver.execute_script("return arguments[0].value || '';", element) or ""
+        if len(val) >= max(1, len(text) - 2):
+            return True
+    except Exception:
+        pass
+
+    human_type(element, text)
+    try:
+        val = driver.execute_script("return arguments[0].value || '';", element) or ""
+        return len(val) >= max(1, len(text) - 2)
+    except Exception:
+        return False
+
+
 # ── xdotool availability check (cached at module level) ──────────────────────
 _XDOTOOL_PATH: str | None = None
 _XDOTOOL_CHECKED = False
@@ -3326,7 +3388,7 @@ def _create_app_password(
             app_name_input.clear()
         except Exception:
             pass
-        clipboard_type(driver, app_name_input, label)
+        reliable_type(driver, app_name_input, label)
         driver.execute_script(
             "arguments[0].dispatchEvent(new Event('input', { bubbles: true }));"
             "arguments[0].dispatchEvent(new Event('change', { bubbles: true }));",
@@ -3704,6 +3766,11 @@ def _do_login(
 
     # ── Step 1: Navigate to sign-in entry point ─────────────────────────────
     debug_step("Google")
+    try:
+        driver.get("https://www.google.com/")
+        rand_sleep(1200, 2200)
+    except Exception:
+        pass
     if login_target == "app_password":
         log(f"{email} — Step 1: opening myaccount.google.com/apppasswords (sign-in then App Passwords)")
         _entry_url = APP_PASSWORD_URL
@@ -3732,7 +3799,7 @@ def _do_login(
         shot = screenshot_b64()
         return {
             "status": "verification_required",
-            "reason": "Google rejected sign-in (automation detected). Use a residential proxy.",
+            "reason": "Google rejected sign-in (automation detected). Auto-retrying with fresh proxy session + device.",
             "totpCode": totp_code,
             "debugScreenshot": shot,
         }
@@ -3889,8 +3956,9 @@ def _do_login(
             email_field = wait_for_any(EMAIL_SELECTORS, timeout=6) or email_field
 
     rand_sleep(80, 160)
-    clipboard_type(driver, email_field, email)   # instant paste — xdotool clipboard
-    rand_sleep(100, 200)
+    if not reliable_type(driver, email_field, email):
+        log(f"{email} — reliable_type could not confirm email field value; continuing")
+    rand_sleep(350, 750)
     # Click the "Next" button via touch — more human than Keys.ENTER (detectable as Selenium)
     _email_next = wait_for_any([
         '#identifierNext button', '#identifierNext', '[jsname="LgbsSe"]',
@@ -3939,7 +4007,7 @@ def _do_login(
         shot = screenshot_b64()
         return {
             "status": "verification_required",
-            "reason": "Google rejected sign-in (automation detected). Use a residential proxy.",
+            "reason": "Google rejected sign-in (automation detected). Auto-retrying with fresh proxy session + device.",
             "totpCode": totp_code,
             "debugScreenshot": shot,
         }
@@ -3996,8 +4064,9 @@ def _do_login(
 
     touch_click(driver, pw_field)    # TouchEvent — real phone fires touch not mouse
     rand_sleep(80, 160)
-    clipboard_type(driver, pw_field, password)   # instant paste — xdotool clipboard
-    rand_sleep(100, 180)
+    if not reliable_type(driver, pw_field, password):
+        log(f"{email} — reliable_type could not confirm password field value; continuing")
+    rand_sleep(350, 700)
     # Click the "Next" button via touch — more human than Keys.ENTER (detectable as Selenium)
     _pw_next = wait_for_any([
         '#passwordNext button', '#passwordNext', '[jsname="LgbsSe"]',
@@ -4398,8 +4467,8 @@ def _do_login(
             rand_sleep(60, 120)
             tf.clear()
             rand_sleep(40, 80)
-            clipboard_type(driver, tf, fresh)
-            rand_sleep(100, 200)
+            reliable_type(driver, tf, fresh)
+            rand_sleep(250, 450)
             _next_clicked = False
             try:
                 _next_clicked = bool(driver.execute_script("""

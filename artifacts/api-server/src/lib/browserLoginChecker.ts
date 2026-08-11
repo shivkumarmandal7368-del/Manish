@@ -10,6 +10,24 @@ const PYTHON_SCRIPT = join(__dirname, "..", "gmail_uc_checker.py");
 // Timeout per account. Python main() does 1 initial attempt + up to 3 retries,
 // each up to ~120 s → worst-case ~480 s. Use 600 s so all retries can complete.
 const TIMEOUT_MS = 600_000;
+const MAX_AUTOMATION_RETRIES = 3;
+
+function isAutomationBlock(result: BrowserLoginResult): boolean {
+  const reason = (result.reason ?? "").toLowerCase();
+  if (result.status !== "verification_required") return false;
+  return (
+    reason.includes("automation detected")
+    || reason.includes("rejected sign-in")
+    || reason.includes("signin/rejected")
+    || reason.includes("browser or app may not")
+    || reason.includes("couldn't sign you in")
+    || reason.includes("identifier stall")
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 export type BrowserLoginStatus =
   | "opened"
@@ -474,61 +492,99 @@ export async function browserLoginCheck(
       }
 
       const baseProxy = getProxy(idx);
-      // Inject a unique sticky-session ID so the entire Chrome login for this
-      // account uses ONE fixed exit IP. Without this, a rotating proxy changes
-      // IP mid-session (between page loads) which Google flags as suspicious.
-      const sessionId = randomSessionId();
-      const preparedProxy = baseProxy
-        ? prepareAccountProxy(baseProxy, sessionId)
-        : undefined;
-      const assignedProxy = preparedProxy?.proxyUrl;
-      console.log(
-        `[BROWSER] Account → proxy slot ${
-          proxies && proxies.length > 0 ? (idx % proxies.length) + 1 : "single"
-        } | sticky=${preparedProxy?.stickyMode ?? "none"} | session=${preparedProxy?.sessionId ?? "none"} | fresh=${freshProfile}`,
-      );
-      // Notify frontend that this account is now actively being checked
-      const proxyDescription = describeProxy(assignedProxy);
-      onAccountStart?.({
+      let result: BrowserLoginResult | null = null;
+      let lastPreparedProxy: ReturnType<typeof prepareAccountProxy> | undefined;
+
+      for (let attempt = 0; attempt < MAX_AUTOMATION_RETRIES; attempt++) {
+        if (signal?.aborted) break;
+
+        // Inject a unique sticky-session ID so the entire Chrome login for this
+        // account uses ONE fixed exit IP. On automation retries, rotate session +
+        // wipe the device profile for a fresh fingerprint.
+        const sessionId = randomSessionId();
+        const preparedProxy = baseProxy
+          ? prepareAccountProxy(baseProxy, sessionId)
+          : undefined;
+        lastPreparedProxy = preparedProxy;
+        const assignedProxy = preparedProxy?.proxyUrl;
+        const useFreshProfile = freshProfile || attempt > 0;
+
+        console.log(
+          `[BROWSER] Account → proxy slot ${
+            proxies && proxies.length > 0 ? (idx % proxies.length) + 1 : "single"
+          } | sticky=${preparedProxy?.stickyMode ?? "none"} | session=${preparedProxy?.sessionId ?? "none"} | fresh=${useFreshProfile} | attempt=${attempt + 1}/${MAX_AUTOMATION_RETRIES}`,
+        );
+
+        if (attempt === 0) {
+          const proxyDescription = describeProxy(assignedProxy);
+          onAccountStart?.({
+            email: cred.email,
+            sessionId: preparedProxy?.sessionId,
+            ...proxyDescription,
+          });
+          onDebug?.({
+            timestamp: Date.now(),
+            account: cred.email,
+            level: "info",
+            category: "account",
+            event: "account_start",
+            message: action === "create_app_password"
+              ? "App Password browser session started"
+              : "Account browser check started",
+            ...(preparedProxy?.sessionId ? { sessionId: preparedProxy.sessionId } : {}),
+            ...proxyDescription,
+          });
+        } else {
+          onDebug?.({
+            timestamp: Date.now(),
+            account: cred.email,
+            level: "warn",
+            category: "account",
+            event: "automation_retry",
+            message: `Google automation block — retry ${attempt + 1}/${MAX_AUTOMATION_RETRIES} with fresh proxy session + device`,
+            retry: attempt,
+            retries: MAX_AUTOMATION_RETRIES,
+            ...(preparedProxy?.sessionId ? { sessionId: preparedProxy.sessionId } : {}),
+            ...describeProxy(assignedProxy),
+          });
+        }
+
+        result = await checkOneAccount(
+          cred.email, cred.password, cred.totp,
+          assignedProxy, useFreshProfile,
+          preparedProxy?.requiresStableExitIp,
+          preparedProxy?.sessionId,
+          preparedProxy?.stickyMode,
+          action,
+          appPasswordLabel,
+          killSet,
+          onDebug,
+        ).catch(
+          (err: unknown) => ({
+            email: cred.email,
+            status: "unknown" as BrowserLoginStatus,
+            category: "unknown" as BrowserResultCategory,
+            reason: `Browser check failed: ${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`,
+            totpCode: null,
+          }),
+        );
+
+        if (!isAutomationBlock(result) || attempt === MAX_AUTOMATION_RETRIES - 1) break;
+        await sleep(2000 + attempt * 1500);
+      }
+
+      const finalResult = result ?? {
         email: cred.email,
-        sessionId: preparedProxy?.sessionId,
-        ...proxyDescription,
-      });
-      onDebug?.({
-        timestamp: Date.now(),
-        account: cred.email,
-        level: "info",
-        category: "account",
-        event: "account_start",
-        message: action === "create_app_password"
-          ? "App Password browser session started"
-          : "Account browser check started",
-        ...(preparedProxy?.sessionId ? { sessionId: preparedProxy.sessionId } : {}),
-        ...proxyDescription,
-      });
-      const result = await checkOneAccount(
-        cred.email, cred.password, cred.totp,
-        assignedProxy, freshProfile,
-        preparedProxy?.requiresStableExitIp,
-        preparedProxy?.sessionId,
-        preparedProxy?.stickyMode,
-        action,
-        appPasswordLabel,
-        killSet,  // pass kill-set so proc is registered for immediate SIGKILL on abort
-        onDebug,
-      ).catch(
-        (err: unknown) => ({
-          email: cred.email,
-          status: "unknown" as BrowserLoginStatus,
-          category: "unknown" as BrowserResultCategory,
-          reason: `Browser check failed: ${err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200)}`,
-          totpCode: null,
-        }),
-      );
+        status: "unknown" as BrowserLoginStatus,
+        category: "unknown" as BrowserResultCategory,
+        reason: "Browser check did not return a result",
+        totpCode: null,
+      };
+
       // Attach session ID so UI can show proof of per-account IP
       const enriched = {
-        ...result,
-        proxySession: preparedProxy?.sessionId,
+        ...finalResult,
+        proxySession: lastPreparedProxy?.sessionId ?? finalResult.proxySession,
       };
       onAccountComplete?.(enriched);
       return enriched;
