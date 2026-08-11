@@ -142,7 +142,12 @@ export async function verifyTelegramCode(code: string): Promise<{ needsPassword:
   const config = await getConfigOrThrow();
   const auth = await loadAuthState();
   if (!auth.phone || !auth.phoneCodeHash) {
-    throw new Error("Pehle phone number se code bhejo");
+    throw new Error("Pehle SEND CODE dabao — code expire ho chuka hai");
+  }
+
+  const cleanCode = normalizeTelegramCode(code);
+  if (cleanCode.length < 5) {
+    throw new Error("Telegram code 5 digits ka hota hai — sirf number daalo");
   }
 
   const client = await buildClient(config);
@@ -152,7 +157,7 @@ export async function verifyTelegramCode(code: string): Promise<{ needsPassword:
       new Api.auth.SignIn({
         phoneNumber: auth.phone,
         phoneCodeHash: auth.phoneCodeHash,
-        phoneCode: code,
+        phoneCode: cleanCode,
       }),
     );
     await persistSession(client);
@@ -168,7 +173,13 @@ export async function verifyTelegramCode(code: string): Promise<{ needsPassword:
       return { needsPassword: true };
     }
 
-    await saveAuthState({ ...auth, lastError: errorMessage });
+    await saveAuthState({
+      ...auth,
+      lastError: errorMessage,
+      ...(errorMessage.includes("expire") || errorMessage.includes("EXPIRED")
+        ? { step: "needs_code" as const, phoneCodeHash: undefined }
+        : {}),
+    });
     throw new Error(errorMessage);
   } finally {
     if (pendingAuthClient !== client) {

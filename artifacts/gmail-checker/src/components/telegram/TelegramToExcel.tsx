@@ -42,9 +42,22 @@ export function TelegramToExcel() {
   const [copied, setCopied] = useState(false);
 
   const [telegramReady, setTelegramReady] = useState<boolean | null>(null);
+  const [apiOnline, setApiOnline] = useState<boolean | null>(null);
+
+  const checkApiOnline = useCallback(async () => {
+    const reachable = await isApiReachable();
+    setApiOnline(reachable);
+    return reachable;
+  }, []);
 
   const checkTelegramReady = useCallback(async () => {
     try {
+      const online = await checkApiOnline();
+      if (!online) {
+        setTelegramReady(false);
+        pushLog(setUiLogs, "API server offline — Replit mein Run (Project) dabao");
+        return;
+      }
       const res = await apiFetch("/api/telegram/ready", { timeoutMs: 15_000 });
       const text = await res.text();
       let data: { ok?: boolean; error?: string } = {};
@@ -58,7 +71,7 @@ export function TelegramToExcel() {
       setTelegramReady(false);
       pushLog(setUiLogs, `Telegram check: ${e instanceof Error ? e.message : "unknown"}`);
     }
-  }, []);
+  }, [checkApiOnline]);
 
   const fetchServerLogs = useCallback(async () => {
     try {
@@ -73,6 +86,11 @@ export function TelegramToExcel() {
   const refreshStatus = useCallback(async () => {
     try {
       pushLog(setUiLogs, "Status check...");
+      const online = await checkApiOnline();
+      if (!online) {
+        throw new Error("API server reach nahi ho rahi — Replit mein Run (▶ Project) dabao, API Server workflow start hona chahiye.");
+      }
+
       const healthRes = await apiFetch("/api/healthz", { timeoutMs: 10_000 });
       const health = await parseApiJson<{ status?: string; telegram?: string }>(healthRes);
       pushLog(setUiLogs, `Health: ${health.status}, telegram=${health.telegram ?? "?"}`);
@@ -92,12 +110,16 @@ export function TelegramToExcel() {
       setError(msg);
       pushLog(setUiLogs, `ERROR: ${msg}`);
     }
-  }, [fetchServerLogs]);
+  }, [fetchServerLogs, checkApiOnline]);
 
   useEffect(() => {
     void refreshStatus();
     void checkTelegramReady();
-  }, [refreshStatus, checkTelegramReady]);
+    const timer = window.setInterval(() => {
+      void checkApiOnline();
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [refreshStatus, checkTelegramReady, checkApiOnline]);
 
   const saveConfig = async () => {
     setLoading(true);
@@ -105,6 +127,10 @@ export function TelegramToExcel() {
     setInfo("");
     pushLog(setUiLogs, "SAVE CONFIG...");
     try {
+      const reachable = await isApiReachable();
+      if (!reachable) {
+        throw new Error("API server reach nahi ho rahi — Replit mein Run (▶ Project) dabao.");
+      }
       const hash = apiHash.trim();
       if (hash.length !== 32) {
         throw new Error(`API Hash ${hash.length}/32 chars — poora hash paste karo`);
@@ -289,6 +315,28 @@ export function TelegramToExcel() {
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {apiOnline === false && (
+        <div className="lg:col-span-3 rounded-lg border border-red-500/40 bg-red-500/10 p-4 space-y-2">
+          <p className="text-sm font-mono text-red-300 font-semibold">
+            API Server band hai — Telegram kaam nahi karega jab tak restart na ho.
+          </p>
+          <p className="text-xs font-mono text-red-200/80 leading-relaxed">
+            Replit mein <strong>Run (▶)</strong> dabao → <strong>Project</strong> workflow choose karo.
+            Dono chalne chahiye: <strong>API Server</strong> (:8080) + <strong>web</strong> (:5173).
+            Test: <code className="text-red-100">/api/healthz</code> → {`{"status":"ok"}`}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            className="font-mono text-xs border-red-500/40"
+            onClick={() => void refreshStatus()}
+          >
+            <RefreshCw className="w-3 h-3 mr-1" />
+            API check dubara karo
+          </Button>
+        </div>
+      )}
+
       <div className="lg:col-span-1 space-y-4">
         <Card className="border-border bg-card/50">
           <CardHeader className="pb-3">
@@ -343,12 +391,18 @@ export function TelegramToExcel() {
               </>
             )}
             <div className="flex items-center gap-2 text-xs font-mono flex-wrap">
-              <span>API:</span>
-              {telegramReady === null
+              <span>Server:</span>
+              {apiOnline === null
                 ? <Badge variant="outline">CHECKING...</Badge>
+                : apiOnline
+                  ? <Badge className="bg-green-500/20 text-green-400 border-green-500/30">ONLINE</Badge>
+                  : <Badge className="bg-red-500/20 text-red-400 border-red-500/30">OFFLINE</Badge>}
+              <span>Telegram:</span>
+              {telegramReady === null
+                ? <Badge variant="outline">...</Badge>
                 : telegramReady
                   ? <Badge className="bg-green-500/20 text-green-400 border-green-500/30">READY</Badge>
-                  : <Badge className="bg-red-500/20 text-red-400 border-red-500/30">NOT READY</Badge>}
+                  : <Badge className="bg-amber-500/20 text-amber-400 border-amber-500/30">NOT LOADED</Badge>}
               <span>Login:</span>
               {authorized
                 ? <Badge className="bg-green-500/20 text-green-400 border-green-500/30">CONNECTED</Badge>
