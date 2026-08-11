@@ -26,6 +26,10 @@ export function formatTelegramError(err: unknown): string {
   return String(err);
 }
 
+export function normalizeTelegramCode(raw: string): string {
+  return raw.replace(/\D/g, "").trim();
+}
+
 export async function safeDisconnect(client: { disconnect: () => Promise<void> }): Promise<void> {
   try {
     await client.disconnect();
