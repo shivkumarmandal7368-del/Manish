@@ -124,8 +124,14 @@ export async function saveTelegramConfig(input: {
   chatTarget: string;
   phone?: string;
 }): Promise<void> {
-  await disconnectPendingAuth();
   const existing = await loadConfig();
+  const auth = await loadAuthState();
+  const alreadyLoggedIn = auth.step === "ready" && (await loadSession()).length > 0;
+
+  if (!alreadyLoggedIn) {
+    await disconnectPendingAuth();
+  }
+
   await saveConfig({
     apiId: input.apiId,
     apiHash: input.apiHash,
@@ -133,13 +139,12 @@ export async function saveTelegramConfig(input: {
     phone: input.phone ?? existing?.phone,
   });
 
-  const auth = await loadAuthState();
   const nextStep = input.phone ? "needs_phone" : auth.step;
   await saveAuthState({
     ...auth,
-    step: auth.step === "ready" ? "ready" : (input.phone ? "needs_code" : nextStep),
+    step: alreadyLoggedIn ? "ready" : (auth.step === "ready" ? "ready" : (input.phone ? "needs_code" : nextStep)),
     lastError: undefined,
-    ...(auth.step !== "ready" ? { phoneCodeHash: undefined } : {}),
+    ...(!alreadyLoggedIn && auth.step !== "ready" ? { phoneCodeHash: undefined } : {}),
   });
   await telegramLog("info", "config", "Config saved", `chat=${input.chatTarget.replace(/^@/, "")}`);
 }
@@ -292,10 +297,12 @@ export async function verifyTelegramPassword(password: string): Promise<void> {
   }
 }
 
-export async function syncTelegramMessages(limit = 200): Promise<{
+export async function syncTelegramMessages(limit = 500): Promise<{
   scanned: number;
   appended: number;
   skippedDuplicates: number;
+  tasksParsed: number;
+  withTwoFa: number;
 }> {
   const config = await getConfigOrThrow();
   const client = await buildClient(config);
@@ -310,19 +317,40 @@ export async function syncTelegramMessages(limit = 200): Promise<{
     const messages = await client.getMessages(entity, { limit });
     const processedIds = await loadProcessedIds();
 
+    await telegramLog("info", "sync", "Messages fetched", `count=${messages.length} target=${config.chatTarget}`);
+
     const imageBuffers = new Map<number, Buffer>();
     for (const msg of messages) {
       if (!msg.id || processedIds.has(msg.id)) continue;
-      if (msg.photo) {
-        const buffer = await client.downloadMedia(msg, {});
-        if (buffer && Buffer.isBuffer(buffer)) {
-          imageBuffers.set(msg.id, buffer);
+      const hasPhoto = Boolean((msg as { photo?: unknown }).photo);
+      const doc = (msg as { document?: { mimeType?: string } }).document;
+      const isImageDoc = Boolean(doc?.mimeType?.startsWith("image/"));
+      if (hasPhoto || isImageDoc) {
+        try {
+          const buffer = await client.downloadMedia(msg, {});
+          if (buffer && Buffer.isBuffer(buffer)) {
+            imageBuffers.set(msg.id, buffer);
+          }
+        } catch (err: unknown) {
+          await telegramLog("warn", "sync", "Image download failed", `msg=${msg.id} ${formatTelegramError(err)}`);
         }
       }
     }
 
+    await telegramLog("info", "sync", "Images downloaded", `count=${imageBuffers.size}`);
+
     const items = toMessageItems(messages, imageBuffers);
+    const sampleTexts = items
+      .filter(i => i.text)
+      .slice(0, 3)
+      .map(i => `[${i.id}] ${(i.text ?? "").slice(0, 80)}`)
+      .join(" | ");
+    if (sampleTexts) {
+      await telegramLog("info", "sync", "Sample messages", sampleTexts);
+    }
+
     const rows = await parseTaskMessages(items, processedIds);
+    const withTwoFa = rows.filter(r => r.twoFa.length > 0).length;
 
     const appended = await appendRowsToExcel(rows);
     const allIds = rows.flatMap(r => r.messageIds);
@@ -330,10 +358,19 @@ export async function syncTelegramMessages(limit = 200): Promise<{
 
     const skippedDuplicates = messages.filter(m => m.id && processedIds.has(m.id)).length;
 
+    await telegramLog(
+      "info",
+      "sync",
+      "Sync done",
+      `parsed=${rows.length} appended=${appended} images=${imageBuffers.size} 2fa=${withTwoFa}`,
+    );
+
     return {
       scanned: messages.length,
       appended,
       skippedDuplicates,
+      tasksParsed: rows.length,
+      withTwoFa,
     };
   } finally {
     await safeDisconnect(client);
@@ -343,5 +380,5 @@ export async function syncTelegramMessages(limit = 200): Promise<{
 export async function logoutTelegram(): Promise<void> {
   await disconnectPendingAuth();
   await clearSession();
-  await saveAuthState({ step: "needs_phone" });
+  await saveAuthState({ step: "needs_phone", phone: undefined, phoneCodeHash: undefined, lastError: undefined });
 }

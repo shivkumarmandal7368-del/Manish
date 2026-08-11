@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Copy, Download, Loader2, MessageSquare, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { Copy, Download, Loader2, LogOut, MessageSquare, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 
 type TelegramStatus = {
   configured: boolean;
@@ -265,12 +265,22 @@ export function TelegramToExcel() {
       const res = await apiFetch("/api/telegram/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ limit: 300 }),
+        body: JSON.stringify({ limit: 500 }),
+        timeoutMs: 120_000,
       });
-      const data = await parseApiJson<{ appended?: number; scanned?: number; skippedDuplicates?: number; error?: string }>(res);
+      const data = await parseApiJson<{
+        appended?: number;
+        scanned?: number;
+        skippedDuplicates?: number;
+        tasksParsed?: number;
+        withTwoFa?: number;
+        error?: string;
+      }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setInfo(`${data.appended ?? 0} nayi row Excel mein append hui (${data.scanned ?? 0} messages scan, ${data.skippedDuplicates ?? 0} duplicate skip).`);
-      pushLog(setUiLogs, `Sync done — ${data.appended ?? 0} rows appended`);
+      setInfo(
+        `${data.appended ?? 0} row Excel mein (${data.tasksParsed ?? 0} task parse, ${data.withTwoFa ?? 0} with 2FA). Scanned ${data.scanned ?? 0} msgs.`,
+      );
+      pushLog(setUiLogs, `Sync done — ${data.appended ?? 0} rows, 2FA=${data.withTwoFa ?? 0}`);
       await refreshStatus();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Sync failed";
@@ -279,6 +289,28 @@ export function TelegramToExcel() {
       await fetchServerLogs();
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const logout = async () => {
+    if (!window.confirm("Telegram se logout karna hai? Dubara login karna padega.")) return;
+    setLoading(true);
+    setError("");
+    pushLog(setUiLogs, "LOGOUT...");
+    try {
+      const res = await apiFetch("/api/telegram/logout", { method: "POST" });
+      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setInfo("Logout ho gaya. Dubara login ke liye SEND CODE dabao.");
+      setCode("");
+      pushLog(setUiLogs, "Logged out OK");
+      await refreshStatus();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Logout failed";
+      setError(msg);
+      pushLog(setUiLogs, `ERROR: ${msg}`);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -414,6 +446,17 @@ export function TelegramToExcel() {
                 ? <Badge className="bg-green-500/20 text-green-400 border-green-500/30">CONNECTED</Badge>
                 : <Badge variant="outline">{status?.authStep?.toUpperCase() ?? "NOT LOGGED IN"}</Badge>}
             </div>
+            {authorized && (
+              <Button
+                variant="outline"
+                className="w-full font-mono text-red-400 border-red-500/40 hover:bg-red-500/10"
+                onClick={() => void logout()}
+                disabled={loading}
+              >
+                <LogOut className="w-4 h-4 mr-2" />
+                LOGOUT
+              </Button>
+            )}
           </CardContent>
         </Card>
       </div>

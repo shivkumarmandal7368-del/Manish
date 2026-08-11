@@ -1,6 +1,6 @@
-const BASE32_GROUP = /(?:[A-Z2-7]{4}\s+){3,}[A-Z2-7]{2,8}/gi;
-const BASE32_CONTINUOUS = /[A-Z2-7]{16,}/gi;
-const OTPAUTH_SECRET = /secret=([A-Z2-7]+)/i;
+const BASE32_GROUP = /(?:[A-Za-z2-7]{4}\s+){3,}[A-Za-z2-7]{2,8}/gi;
+const BASE32_CONTINUOUS = /[A-Za-z2-7]{16,}/gi;
+const OTPAUTH_SECRET = /secret=([A-Za-z2-7]+)/i;
 
 function normalizeSecret(raw: string): string {
   return raw.replace(/\s+/g, "").toUpperCase();

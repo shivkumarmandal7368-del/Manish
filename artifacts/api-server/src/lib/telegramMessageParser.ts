@@ -4,21 +4,25 @@ import type { TelegramExcelRow } from "./telegramExcel.js";
 export type TelegramMessageItem = {
   id: number;
   text?: string;
-  hasPhoto: boolean;
+  hasMedia: boolean;
   imageBuffer?: Buffer;
 };
 
 const GMAIL_REGEX = /[a-zA-Z0-9._%+\-]+@gmail\.com/i;
-const TASK_MARKER = /^task$/i;
-const PASSWORD_REGEX = /task\s*password\s*:\s*(.+)/i;
-const PASSWORD_FALLBACK = /password\s*:\s*(.+)/i;
+const TASK_START = /^\s*task\s*:?\s*$/i;
+const PASSWORD_REGEX = /(?:task\s*)?password\s*[:=]\s*([^\s\n\r]+)/i;
+const PASSWORD_FALLBACK = /\bpass(?:word)?\s*[:=]\s*([^\s\n\r]+)/i;
 
-type PendingTask = {
+type TaskBlock = {
   messageIds: number[];
-  email?: string;
-  password?: string;
-  twoFa?: string;
+  textParts: string[];
+  imageBuffers: Buffer[];
 };
+
+function messageText(msg: { text?: string; message?: string | null }): string {
+  const raw = msg.text ?? msg.message ?? "";
+  return typeof raw === "string" ? raw.trim() : "";
+}
 
 function extractGmail(text: string): string | null {
   const match = text.match(GMAIL_REGEX);
@@ -26,104 +30,149 @@ function extractGmail(text: string): string | null {
 }
 
 function extractPassword(text: string): string | null {
-  const match = text.match(PASSWORD_REGEX) ?? text.match(PASSWORD_FALLBACK);
-  const value = match?.[1]?.trim();
-  return value || null;
-}
-
-function isTaskMarker(text: string): boolean {
-  return TASK_MARKER.test(text.trim());
-}
-
-async function tryExtractTwoFa(item: TelegramMessageItem): Promise<string | null> {
-  if (item.text) {
-    const fromText = extractTwoFaFromText(item.text);
-    if (fromText) return fromText;
-  }
-  if (item.hasPhoto && item.imageBuffer) {
-    const { extractTwoFaFromImage } = await import("./telegramOcr.js");
-    return extractTwoFaFromImage(item.imageBuffer);
+  for (const re of [PASSWORD_REGEX, PASSWORD_FALLBACK]) {
+    const match = text.match(re);
+    const value = match?.[1]?.trim().replace(/[`'"]/g, "");
+    if (value && !value.includes("@")) return value;
   }
   return null;
 }
 
+function isTaskStart(text: string): boolean {
+  const firstLine = text.split(/\r?\n/)[0]?.trim() ?? "";
+  return TASK_START.test(firstLine) || /^\s*task\s*$/i.test(text);
+}
+
+function parseFieldsFromText(text: string): {
+  email?: string;
+  password?: string;
+  twoFa?: string;
+} {
+  const email = extractGmail(text);
+  const password = extractPassword(text);
+  const twoFa = extractTwoFaFromText(text) ?? undefined;
+  return {
+    ...(email ? { email } : {}),
+    ...(password ? { password } : {}),
+    ...(twoFa ? { twoFa } : {}),
+  };
+}
+
+async function extractTwoFaFromImages(buffers: Buffer[]): Promise<string | null> {
+  const { extractTwoFaFromImage } = await import("./telegramOcr.js");
+  for (const buffer of buffers) {
+    const secret = await extractTwoFaFromImage(buffer);
+    if (secret) return secret;
+  }
+  return null;
+}
+
+function startBlock(item: TelegramMessageItem, carryText?: string): TaskBlock {
+  const block: TaskBlock = { messageIds: [item.id], textParts: [], imageBuffers: [] };
+  if (carryText) block.textParts.push(carryText);
+  if (item.imageBuffer) block.imageBuffers.push(item.imageBuffer);
+  return block;
+}
+
+function appendToBlock(block: TaskBlock, item: TelegramMessageItem): void {
+  block.messageIds.push(item.id);
+  if (item.text) block.textParts.push(item.text);
+  if (item.imageBuffer) block.imageBuffers.push(item.imageBuffer);
+}
+
+function splitBlocks(items: TelegramMessageItem[]): TaskBlock[] {
+  const sorted = [...items].sort((a, b) => a.id - b.id);
+  const blocks: TaskBlock[] = [];
+  let current: TaskBlock | null = null;
+
+  for (const item of sorted) {
+    const text = item.text ?? "";
+
+    if (text && isTaskStart(text)) {
+      if (current) blocks.push(current);
+      const afterTask = text
+        .split(/\r?\n/)
+        .slice(1)
+        .join("\n")
+        .trim();
+      current = startBlock(item, afterTask || undefined);
+      continue;
+    }
+
+    if (!current) {
+      const fields = parseFieldsFromText(text);
+      if (fields.email || fields.password || item.hasMedia) {
+        current = startBlock(item, text || undefined);
+      }
+      continue;
+    }
+
+    appendToBlock(current, item);
+  }
+
+  if (current) blocks.push(current);
+  return blocks;
+}
+
+async function blockToRow(block: TaskBlock): Promise<TelegramExcelRow | null> {
+  const combined = block.textParts.join("\n");
+  const fields = parseFieldsFromText(combined);
+
+  let twoFa = fields.twoFa ?? null;
+  if (!twoFa && block.imageBuffers.length > 0) {
+    twoFa = await extractTwoFaFromImages(block.imageBuffers);
+  }
+
+  if (!fields.email || !fields.password) return null;
+
+  return {
+    email: fields.email,
+    password: fields.password,
+    twoFa: twoFa ?? "",
+    messageIds: [...new Set(block.messageIds)],
+  };
+}
+
 /**
- * Walk chat messages chronologically and build Excel rows from Task blocks:
- *   Task → gmail → task password: ... → screenshot (2FA)
+ * GmailFProBot / farmer bot blocks:
+ *   Task → gmail → task password: ... → QR screenshot (2FA secret via OCR)
  */
 export async function parseTaskMessages(
   messages: TelegramMessageItem[],
   processedIds: Set<number>,
 ): Promise<TelegramExcelRow[]> {
-  const sorted = [...messages]
-    .filter(m => !processedIds.has(m.id))
-    .sort((a, b) => a.id - b.id);
-
+  const fresh = messages.filter(m => m.id && !processedIds.has(m.id));
+  const blocks = splitBlocks(fresh);
   const rows: TelegramExcelRow[] = [];
-  let pending: PendingTask | null = null;
 
-  for (const item of sorted) {
-    const text = item.text?.trim() ?? "";
-
-    if (text && isTaskMarker(text)) {
-      pending = { messageIds: [item.id] };
-      continue;
-    }
-
-    if (!pending) continue;
-
-    pending.messageIds.push(item.id);
-
-    if (!pending.email && text) {
-      const email = extractGmail(text);
-      if (email) {
-        pending.email = email;
-        continue;
-      }
-    }
-
-    if (!pending.password && text) {
-      const password = extractPassword(text);
-      if (password) {
-        pending.password = password;
-        continue;
-      }
-    }
-
-    if (!pending.twoFa) {
-      const twoFa = await tryExtractTwoFa(item);
-      if (twoFa) {
-        pending.twoFa = twoFa;
-      }
-    }
-
-    if (pending.email && pending.password && pending.twoFa) {
-      rows.push({
-        email: pending.email,
-        password: pending.password,
-        twoFa: pending.twoFa,
-        messageIds: [...pending.messageIds],
-      });
-      pending = null;
-    }
+  for (const block of blocks) {
+    const row = await blockToRow(block);
+    if (row) rows.push(row);
   }
 
   return rows;
 }
 
 export function toMessageItems(
-  messages: Array<{ id?: number; message?: string | null; photo?: unknown }>,
+  messages: Array<{
+    id?: number;
+    text?: string;
+    message?: string | null;
+    photo?: unknown;
+    document?: unknown;
+    media?: unknown;
+  }>,
   imageBuffers: Map<number, Buffer>,
 ): TelegramMessageItem[] {
   return messages.map(msg => {
     const id = msg.id ?? 0;
-    const text = msg.message ?? undefined;
-    const hasPhoto = Boolean(msg.photo);
+    const text = messageText(msg);
+    const hasMedia = Boolean(msg.photo || msg.document || msg.media);
     const imageBuffer = imageBuffers.get(id);
     return {
       id,
       ...(text ? { text } : {}),
-      hasPhoto,
+      hasMedia,
       ...(imageBuffer ? { imageBuffer } : {}),
     };
   });
