@@ -10,7 +10,7 @@
 # Fast: pehli baar ~15-30 sec (build). Baad mein ~3-5 sec (skip build).
 # Shell band mat karo — band hote hi API/Web band ho jayenge.
 
-set -u
+set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -29,6 +29,15 @@ API_DIST="artifacts/api-server/dist/index.mjs"
 API_PORT="${PORT:-8080}"
 WEB_PORT="5173"
 
+ensure_deps() {
+  if [[ -f "$API_DIST" ]]; then return 0; fi
+  if [[ -d node_modules/esbuild ]] || [[ -d artifacts/api-server/node_modules/esbuild ]]; then
+    return 0
+  fi
+  echo "[shell] node_modules missing — pnpm install chal raha hai..."
+  pnpm install --frozen-lockfile 2>/dev/null || pnpm install
+}
+
 need_build() {
   if $FORCE_BUILD; then return 0; fi
   if [[ ! -f "$API_DIST" ]]; then return 0; fi
@@ -40,8 +49,14 @@ need_build() {
 }
 
 build_api() {
+  ensure_deps
   echo "[shell] Building API..."
   (cd artifacts/api-server && node ./build.mjs)
+  if [[ ! -f "$API_DIST" ]]; then
+    echo "[shell] ERROR: Build ke baad bhi file nahi mili: $API_DIST"
+    echo "[shell] Try: cd ~/workspace && pnpm install && bash scripts/shell-start.sh --build api"
+    exit 1
+  fi
   echo "[shell] Build done."
 }
 
@@ -60,7 +75,7 @@ wait_api() {
 run_api() {
   export PORT="$API_PORT"
   export NODE_ENV="${NODE_ENV:-development}"
-  exec node --enable-source-maps artifacts/api-server/dist/index.mjs
+  exec node --enable-source-maps "$API_DIST"
 }
 
 run_web() {
@@ -77,6 +92,11 @@ start_api_bg() {
 case "$MODE" in
   api)
     if need_build; then build_api; else echo "[shell] Skip build (already up to date)"; fi
+    if [[ ! -f "$API_DIST" ]]; then
+      echo "[shell] ERROR: $API_DIST missing — pehle build chalao:"
+      echo "  bash scripts/shell-start.sh --build api"
+      exit 1
+    fi
     echo "[shell] Starting API only — shell band mat karo"
     run_api
     ;;
@@ -86,6 +106,11 @@ case "$MODE" in
     ;;
   all|*)
     if need_build; then build_api; else echo "[shell] Skip build (fast start)"; fi
+    if [[ ! -f "$API_DIST" ]]; then
+      echo "[shell] ERROR: $API_DIST missing — pehle build chalao:"
+      echo "  bash scripts/shell-start.sh --build"
+      exit 1
+    fi
     echo "[shell] Starting API + Web — is shell ko band mat karo"
     start_api_bg
     trap 'echo "[shell] Stopping API..."; kill $API_PID 2>/dev/null' EXIT INT TERM

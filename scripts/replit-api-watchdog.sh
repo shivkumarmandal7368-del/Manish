@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Replit: API Server ko crash ke baad auto-restart karta hai.
-set -u
+set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -8,12 +8,18 @@ cd "$ROOT"
 export PORT="${PORT:-8080}"
 export NODE_ENV="${NODE_ENV:-development}"
 
+API_DIST="artifacts/api-server/dist/index.mjs"
+
 echo "[api-watchdog] Python deps..."
 pip install -q -r artifacts/api-server/requirements.txt 2>/dev/null || true
 
 build_api() {
   echo "[api-watchdog] Building API Server..."
   (cd artifacts/api-server && node ./build.mjs)
+  if [[ ! -f "$API_DIST" ]]; then
+    echo "[api-watchdog] ERROR: build failed — $API_DIST missing"
+    exit 1
+  fi
 }
 
 wait_for_health() {
@@ -32,7 +38,7 @@ build_api
 
 while true; do
   echo "[api-watchdog] Starting API on :${PORT} ($(date -Iseconds))"
-  node --enable-source-maps artifacts/api-server/dist/index.mjs &
+  node --enable-source-maps "$API_DIST" &
   API_PID=$!
 
   wait_for_health || true

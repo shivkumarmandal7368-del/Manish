@@ -14,7 +14,13 @@ sleep 1
 echo "=== Building API ==="
 (cd artifacts/api-server && node ./build.mjs)
 
-echo "=== Starting API (telegram auth v3) ==="
+if [[ ! -f artifacts/api-server/dist/index.mjs ]]; then
+  echo "ERROR: Build failed — dist/index.mjs missing"
+  echo "Try: pnpm install && bash scripts/restart-api.sh"
+  exit 1
+fi
+
+echo "=== Starting API (telegram auth v4) ==="
 export PORT=8080
 export NODE_ENV=development
 exec node --enable-source-maps artifacts/api-server/dist/index.mjs
