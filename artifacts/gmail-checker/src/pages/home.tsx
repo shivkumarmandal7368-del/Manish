@@ -1714,6 +1714,9 @@ function BrowserChecker({ action = "check" }: {
                     <TableHead className="font-mono text-xs min-w-[110px]">PASSWORD</TableHead>
                     <TableHead className="font-mono text-xs min-w-[140px]">2FA SECRET</TableHead>
                     <TableHead className="font-mono text-xs w-[130px]">RESULT</TableHead>
+                    {isAppPasswordAction && (
+                      <TableHead className="font-mono text-xs min-w-[180px]">APP PASSWORD</TableHead>
+                    )}
                     <TableHead className="font-mono text-xs min-w-[160px]">REASON</TableHead>
                     {displayed.some(r => r.durationMs != null) && (
                       <TableHead className="font-mono text-xs w-[65px]">TIME</TableHead>
@@ -1753,6 +1756,24 @@ function BrowserChecker({ action = "check" }: {
                         {r.totpSecret ?? <span className="text-muted-foreground opacity-30">—</span>}
                       </TableCell>
                       <TableCell><BrowserStatusBadge status={r.status} /></TableCell>
+                      {isAppPasswordAction && (
+                        <TableCell className="font-mono text-xs">
+                          {r.appPassword ? (
+                            <div className="flex items-center gap-2">
+                              <span className="text-green-400 font-bold tracking-widest">{r.appPassword}</span>
+                              <button
+                                type="button"
+                                onClick={() => copyAppPassword(r.email, r.appPassword!)}
+                                className="text-[10px] px-1.5 py-0.5 rounded border border-green-500/40 text-green-400 hover:bg-green-500/10"
+                              >
+                                {copiedAppPasswordFor === r.email ? "COPIED" : "COPY"}
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground opacity-30">—</span>
+                          )}
+                        </TableCell>
+                      )}
                       <TableCell className="text-muted-foreground break-words">
                         {r.status === "checking"
                           ? <span className="text-blue-400/70 text-[11px] flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" />Chrome launching…</span>

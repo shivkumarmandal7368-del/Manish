@@ -2806,7 +2806,9 @@ def check_gmail(
         # ── Final Chrome exit audit, before browser cleanup/logout ─────────────
         # This is deliberately in Chrome rather than requests: no second
         # process may open an upstream proxy connection for the active account.
-        if proxy:
+        # Skip the final proxy audit for App Password jobs — it reloads a new page,
+        # costs several seconds, and can rotate the provider exit IP after success.
+        if proxy and action != "create_app_password":
             debug_step("Final Exit")
             driver.get("https://api.ipify.org/?format=json")
             time.sleep(0.5)
@@ -2932,10 +2934,8 @@ def _create_app_password(
             text = ""
         return url, text if isinstance(text, str) else ""
 
-    def first_named_input():
-        """Find a visible app-name text input, including one inside shadow DOM."""
-        try:
-            return driver.execute_script("""
+    def _shadow_collect_js() -> str:
+        return """
                 function collect(root, selector, out) {
                     out.push.apply(out, Array.from(root.querySelectorAll(selector)));
                     Array.from(root.querySelectorAll('*')).forEach(function(node) {
@@ -2949,29 +2949,118 @@ def _create_app_password(
                     return style.display !== 'none' && style.visibility !== 'hidden'
                         && rect.width > 0 && rect.height > 0;
                 }
+        """
+
+    def first_named_input():
+        """Find the App Password name field on myaccount.google.com/apppasswords."""
+        try:
+            return driver.execute_script(_shadow_collect_js() + """
+                function hintFor(el) {
+                    return [
+                        el.getAttribute('aria-label'), el.getAttribute('placeholder'),
+                        el.getAttribute('name'), el.id
+                    ].join(' ').toLowerCase();
+                }
                 var inputs = [];
                 collect(document, 'input, textarea', inputs);
-                inputs = inputs.filter(function(el) {
+                for (var i = 0; i < inputs.length; i++) {
+                    var el = inputs[i];
+                    if (!visible(el)) continue;
                     var type = (el.getAttribute('type') || 'text').toLowerCase();
-                    if (!visible(el) || ['text', 'search'].indexOf(type) === -1) return false;
-                    if (el.id === 'identifierId' || el.name === 'identifier') return false;
-                    var hint = [
-                        el.getAttribute('aria-label'), el.getAttribute('placeholder'),
-                        el.getAttribute('name'), el.id
-                    ].join(' ').toLowerCase();
-                    if (/email|phone|password|identifier/.test(hint)) return false;
-                    return true;
-                });
-                return inputs.find(function(el) {
-                    var hint = [
-                        el.getAttribute('aria-label'), el.getAttribute('placeholder'),
-                        el.getAttribute('name'), el.id
-                    ].join(' ').toLowerCase();
-                    return /app|name|label|device/.test(hint);
-                }) || null;
+                    if (['text', 'search', ''].indexOf(type) === -1) continue;
+                    if (el.id === 'identifierId' || el.name === 'identifier') continue;
+                    var hint = hintFor(el);
+                    if (/email|phone|identifier/.test(hint)) continue;
+                    if (/app\\s*name|name for it|device name/.test(hint)) return el;
+                }
+                var labels = [];
+                collect(document, 'label, span, div, p', labels);
+                for (var j = 0; j < labels.length; j++) {
+                    var label = labels[j];
+                    var text = (label.innerText || label.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                    if (text !== 'app name' && text.indexOf('app name') === -1) continue;
+                    var forId = label.getAttribute('for');
+                    if (forId) {
+                        var linked = document.getElementById(forId);
+                        if (linked && visible(linked)) return linked;
+                    }
+                    var parent = label.closest('div, form, section, li');
+                    if (parent) {
+                        var local = [];
+                        collect(parent, 'input, textarea', local);
+                        for (var k = 0; k < local.length; k++) {
+                            if (visible(local[k])) return local[k];
+                        }
+                    }
+                }
+                var body = ((document.body && document.body.innerText) || '').toLowerCase();
+                if (body.indexOf('type a name for it below') !== -1) {
+                    var visibleInputs = inputs.filter(function(el) {
+                        var type = (el.getAttribute('type') || 'text').toLowerCase();
+                        return visible(el) && ['text', 'search', ''].indexOf(type) !== -1
+                            && el.id !== 'identifierId' && el.name !== 'identifier';
+                    });
+                    if (visibleInputs.length) return visibleInputs[visibleInputs.length - 1];
+                }
+                return null;
             """)
         except Exception:
             return None
+
+    def find_app_name_input():
+        """JS + Selenium fallback for Google's App Password name field."""
+        from selenium.webdriver.common.by import By
+
+        app_name_input = first_named_input()
+        if app_name_input:
+            return app_name_input
+        selectors = [
+            (By.CSS_SELECTOR, 'input[aria-label="App name"]'),
+            (By.CSS_SELECTOR, 'input[aria-label*="App name"]'),
+            (By.CSS_SELECTOR, 'input[aria-label*="app name"]'),
+            (By.XPATH, "//label[contains(normalize-space(.), 'App name')]/following::input[1]"),
+            (By.XPATH, "//*[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'type a name for it below')]/following::input[1]"),
+        ]
+        for by, selector in selectors:
+            try:
+                el = driver.find_element(by, selector)
+                if el.is_displayed():
+                    return el
+            except Exception:
+                pass
+        return None
+
+    def delete_existing_app_passwords() -> int:
+        """Delete existing app passwords before creating a new one."""
+        try:
+            deleted = int(driver.execute_script(_shadow_collect_js() + """
+                function labelFor(el) {
+                    return (el.getAttribute('aria-label') || el.innerText || el.textContent || '')
+                        .replace(/\\s+/g, ' ').trim().toLowerCase();
+                }
+                var deleted = 0;
+                var buttons = [];
+                collect(document, 'button, [role="button"]', buttons);
+                for (var i = 0; i < buttons.length; i++) {
+                    var btn = buttons[i];
+                    if (!visible(btn)) continue;
+                    var label = labelFor(btn);
+                    if (!label || label.indexOf('create') !== -1) continue;
+                    if (/delete|remove|revoke|trash/.test(label)) {
+                        btn.click();
+                        deleted++;
+                    }
+                }
+                return deleted;
+            """) or 0)
+        except Exception:
+            deleted = 0
+        if deleted:
+            log(f"{email} — Deleted {deleted} existing app password(s)")
+            time.sleep(0.4)
+            click_action(["delete", "remove", "revoke", "ok", "yes"])
+            time.sleep(0.5)
+        return deleted
 
     def click_action(labels: list[str]) -> bool:
         """Click a named visible control across regular and shadow DOM."""
@@ -3124,13 +3213,15 @@ def _create_app_password(
             "debugScreenshot": screenshot_b64(),
         }
 
-    input_deadline = time.time() + 15
+    delete_existing_app_passwords()
+
+    input_deadline = time.time() + 20
     app_name_input = None
     while time.time() < input_deadline:
-        app_name_input = first_named_input()
+        app_name_input = find_app_name_input()
         if app_name_input:
             break
-        time.sleep(0.25)
+        time.sleep(0.2)
 
     if not app_name_input:
         return {
@@ -3141,12 +3232,18 @@ def _create_app_password(
         }
 
     try:
+        driver.execute_script("arguments[0].scrollIntoView({block:'center'});", app_name_input)
         touch_click(driver, app_name_input)
         try:
             app_name_input.clear()
         except Exception:
             pass
         clipboard_type(driver, app_name_input, label)
+        driver.execute_script(
+            "arguments[0].dispatchEvent(new Event('input', { bubbles: true }));"
+            "arguments[0].dispatchEvent(new Event('change', { bubbles: true }));",
+            app_name_input,
+        )
     except Exception as exc:
         return {
             "status": "unknown",
@@ -3158,8 +3255,14 @@ def _create_app_password(
     # Google has used both "Create" and "Generate" button copy. Only these
     # positive action labels are considered; this avoids accidental deletion of
     # an existing app password listed on the same page.
-    time.sleep(0.3)
-    if not click_action(["create", "generate"]):
+    create_clicked = False
+    create_deadline = time.time() + 8
+    while time.time() < create_deadline:
+        if click_action(["create", "generate"]):
+            create_clicked = True
+            break
+        time.sleep(0.2)
+    if not create_clicked:
         return {
             "status": "unknown",
             "reason": "App Password name was entered, but Google did not show a Create button",
@@ -4594,16 +4697,19 @@ def _do_login(
             break
 
         if login_target == "app_password":
-            _ready, _final_url, _final_text, _err = wait_for_app_passwords_page(
-                driver, email,
-            )
-            if not _ready:
-                return {
-                    "status": "unknown",
-                    "reason": _err or "App Passwords page did not load after login",
-                    "totpCode": totp_code,
-                    "debugScreenshot": screenshot_b64(),
-                }
+            if is_app_passwords_page(_final_url, _final_text):
+                log(f"{email} — Login finished on App Passwords page")
+            else:
+                _ready, _final_url, _final_text, _err = wait_for_app_passwords_page(
+                    driver, email,
+                )
+                if not _ready:
+                    return {
+                        "status": "unknown",
+                        "reason": _err or "App Passwords page did not load after login",
+                        "totpCode": totp_code,
+                        "debugScreenshot": screenshot_b64(),
+                    }
 
         _final_screenshot = screenshot_b64()
         log(f"{email} — Final post-password page ({reason}): {_final_url[:120]}")
