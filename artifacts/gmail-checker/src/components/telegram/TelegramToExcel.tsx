@@ -265,8 +265,8 @@ export function TelegramToExcel() {
       const res = await apiFetch("/api/telegram/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ limit: 500 }),
-        timeoutMs: 120_000,
+        body: JSON.stringify({ limit: 5000 }),
+        timeoutMs: 300_000,
       });
       const data = await parseApiJson<{
         appended?: number;
@@ -274,11 +274,16 @@ export function TelegramToExcel() {
         skippedDuplicates?: number;
         tasksParsed?: number;
         withTwoFa?: number;
+        taskMessagesFound?: number;
+        batches?: number;
         error?: string;
       }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      const taskHint = (data.taskMessagesFound ?? 0) === 0
+        ? " — koi Task (Gmail) message nahi mila, purane msgs scan karo ya sahi bot check karo"
+        : "";
       setInfo(
-        `${data.appended ?? 0} row Excel mein (${data.tasksParsed ?? 0} task parse, ${data.withTwoFa ?? 0} with 2FA). Scanned ${data.scanned ?? 0} msgs.`,
+        `${data.appended ?? 0} row Excel mein (${data.tasksParsed ?? 0} complete, ${data.taskMessagesFound ?? 0} task msgs, ${data.scanned ?? 0} scanned)${taskHint}`,
       );
       pushLog(setUiLogs, `Sync done — ${data.appended ?? 0} rows, 2FA=${data.withTwoFa ?? 0}`);
       await refreshStatus();
@@ -495,7 +500,7 @@ export function TelegramToExcel() {
         </div>
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
-          SYNC: last 1000 bot messages scan → Task (Gmail) + Pass + tumhara QR photo → Excel (Gmail, Pass, 2FA secret).
+          SYNC: last <strong>5000</strong> messages (deep scan) → Task (Gmail) + Pass + tumhara QR photo → Excel.
           Jo pehle Excel mein hai wo skip. Naye tasks automatically next SYNC pe aayenge. Processed msgs: {status?.processedMessageCount ?? 0}.
         </p>
 

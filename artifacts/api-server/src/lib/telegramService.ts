@@ -298,13 +298,15 @@ export async function verifyTelegramPassword(password: string): Promise<void> {
   }
 }
 
-export async function syncTelegramMessages(limit = 1000): Promise<{
+export async function syncTelegramMessages(limit = 5000): Promise<{
   scanned: number;
   appended: number;
   skippedDuplicates: number;
   tasksParsed: number;
   withTwoFa: number;
   skippedIncomplete: number;
+  taskMessagesFound: number;
+  batches: number;
 }> {
   const config = await getConfigOrThrow();
   const client = await buildClient(config);
@@ -316,14 +318,42 @@ export async function syncTelegramMessages(limit = 1000): Promise<{
 
   try {
     const entity = await client.getEntity(config.chatTarget);
-    const messages = await client.getMessages(entity, { limit });
     const processedIds = await loadProcessedIds();
 
-    await telegramLog("info", "sync", "Messages fetched", `count=${messages.length} target=${config.chatTarget}`);
+    const messages: Awaited<ReturnType<typeof client.getMessages>> = [];
+    let offsetId: number | undefined;
+    let batches = 0;
+    const batchSize = 100;
+
+    while (messages.length < limit) {
+      const batch = await client.getMessages(entity, {
+        limit: Math.min(batchSize, limit - messages.length),
+        ...(offsetId ? { offsetId } : {}),
+      });
+      batches += 1;
+      if (!batch.length) break;
+      messages.push(...batch);
+      const oldest = batch[batch.length - 1];
+      if (!oldest?.id || batch.length < batchSize) break;
+      offsetId = oldest.id;
+    }
+
+    await telegramLog(
+      "info",
+      "sync",
+      "Messages fetched",
+      `count=${messages.length} batches=${batches} target=${config.chatTarget}`,
+    );
+
+    const taskLike = messages.filter(m => {
+      const t = String((m as { message?: string }).message ?? "");
+      return /task\s*\(gmail\)/i.test(t) || /@gmail\.com/i.test(t);
+    });
+    await telegramLog("info", "sync", "Task-like messages", `count=${taskLike.length}`);
 
     const imageBuffers = new Map<number, Buffer>();
     for (const msg of messages) {
-      if (!msg.id || processedIds.has(msg.id)) continue;
+      if (!msg.id) continue;
       const hasPhoto = Boolean((msg as { photo?: unknown }).photo);
       const doc = (msg as { document?: { mimeType?: string } }).document;
       const isImageDoc = Boolean(doc?.mimeType?.startsWith("image/"));
@@ -342,13 +372,20 @@ export async function syncTelegramMessages(limit = 1000): Promise<{
     await telegramLog("info", "sync", "Images downloaded", `count=${imageBuffers.size}`);
 
     const items = toMessageItems(messages, imageBuffers);
-    const sampleTexts = items
-      .filter(i => i.text)
+    const taskSamples = items
+      .filter(i => i.text && (/task\s*\(gmail\)/i.test(i.text) || /@gmail\.com/i.test(i.text)))
       .slice(0, 3)
-      .map(i => `[${i.id}] ${(i.text ?? "").slice(0, 80)}`)
+      .map(i => `[${i.id}] ${(i.text ?? "").slice(0, 100)}`)
       .join(" | ");
-    if (sampleTexts) {
-      await telegramLog("info", "sync", "Sample messages", sampleTexts);
+    if (taskSamples) {
+      await telegramLog("info", "sync", "Task samples", taskSamples);
+    } else {
+      const anySample = items
+        .filter(i => i.text)
+        .slice(0, 2)
+        .map(i => `[${i.id}] ${(i.text ?? "").slice(0, 60)}`)
+        .join(" | ");
+      await telegramLog("warn", "sync", "No Task (Gmail) in scan — referral spam? Scan limit badhao ya purane msgs check karo", anySample);
     }
 
     const rows = await parseTaskMessages(items, processedIds);
@@ -364,7 +401,7 @@ export async function syncTelegramMessages(limit = 1000): Promise<{
       "info",
       "sync",
       "Sync done",
-      `parsed=${rows.length} appended=${appended} images=${imageBuffers.size} skippedDup=${skippedDuplicates}`,
+      `parsed=${rows.length} appended=${appended} images=${imageBuffers.size} taskMsgs=${taskLike.length} skippedDup=${skippedDuplicates}`,
     );
 
     return {
@@ -374,6 +411,8 @@ export async function syncTelegramMessages(limit = 1000): Promise<{
       tasksParsed: rows.length,
       withTwoFa,
       skippedIncomplete: 0,
+      taskMessagesFound: taskLike.length,
+      batches,
     };
   } finally {
     await safeDisconnect(client);

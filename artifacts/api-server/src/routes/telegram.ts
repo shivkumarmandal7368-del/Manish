@@ -153,10 +153,10 @@ router.post("/telegram/auth/verify-password", async (req, res) => {
 });
 
 router.post("/telegram/sync", async (req, res) => {
-  const limit = Number(req.body?.limit ?? 500);
+  const limit = Number(req.body?.limit ?? 5000);
   try {
     await telegramLog("info", "sync", "Sync started");
-    const result = await syncTelegramMessages(Number.isFinite(limit) ? limit : 500);
+    const result = await syncTelegramMessages(Number.isFinite(limit) ? limit : 5000);
     res.json(result);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
