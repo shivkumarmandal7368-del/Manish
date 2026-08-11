@@ -22,6 +22,8 @@ import {
   listJobs,
   getActiveJob,
   subscribeToJob,
+  enrichJobEventWithTransientSecrets,
+  enrichJobResultWithTransientSecrets,
   type Job,
 } from "../lib/jobStore.js";
 import { startJob, abortJob, pauseJob, resumeJob } from "../lib/jobRunner.js";
@@ -149,7 +151,7 @@ router.get("/jobs/:id/stream", (req: Request, res: Response) => {
   // re-process events they already handled).
   const pastEvents = job.events.slice(since);
   for (const event of pastEvents) {
-    sendEvent(event);
+    sendEvent(enrichJobEventWithTransientSecrets(job.id, event));
   }
 
   // A paused job may still have in-flight browser tabs. Keep the stream open
@@ -164,7 +166,7 @@ router.get("/jobs/:id/stream", (req: Request, res: Response) => {
 
   // Subscribe to live events for running jobs.
   const unsubscribe = subscribeToJob(job.id, (event) => {
-    sendEvent(event);
+    sendEvent(enrichJobEventWithTransientSecrets(job.id, event));
     // Close the SSE stream once the job reaches a terminal state.
     if (
       event.type === "done" ||
@@ -249,7 +251,7 @@ function sanitizeJob(job: Job): object {
     checkingEmails: job.checkingEmails,
     // Defense in depth: JobStore already strips generated App Passwords before
     // persistence, but never expose one from a legacy/corrupt job file.
-    results: job.results.map(({ appPassword: _appPassword, ...result }) => result),
+    results: job.results.map((result) => enrichJobResultWithTransientSecrets(job.id, result)),
     debugEvents: job.events.filter(event => event.type === "debug"),
     /** Number of events logged so far — used by the frontend for ?since=N */
     eventsCount: job.events.length,

@@ -3242,6 +3242,47 @@ def _create_app_password(
         except Exception:
             return ""
 
+    def try_copy_button_password() -> str | None:
+        """Click Google's copy control and read the generated password from clipboard."""
+        try:
+            clicked = bool(driver.execute_script(_shadow_collect_js() + """
+                var labels = ['copy', 'copy password', 'copy app password'];
+                var buttons = [];
+                collect(document, 'button, [role="button"], a', buttons);
+                for (var i = 0; i < buttons.length; i++) {
+                    var el = buttons[i];
+                    if (!visible(el)) continue;
+                    var text = (el.innerText || el.textContent || el.getAttribute('aria-label') || '')
+                        .replace(/\\s+/g, ' ').trim().toLowerCase();
+                    if (!text) continue;
+                    for (var j = 0; j < labels.length; j++) {
+                        if (text.indexOf(labels[j]) !== -1) {
+                            el.click();
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            """))
+            if not clicked:
+                return None
+            time.sleep(0.4)
+            clip = driver.execute_async_script("""
+                var done = arguments[arguments.length - 1];
+                if (!navigator.clipboard || !navigator.clipboard.readText) {
+                    done('');
+                    return;
+                }
+                navigator.clipboard.readText()
+                    .then(function(text) { done(text || ''); })
+                    .catch(function() { done(''); });
+            """)
+            if isinstance(clip, str):
+                return normalize_app_password(clip)
+        except Exception:
+            pass
+        return None
+
     def extract_generated_password(baseline_text: str, app_name: str) -> str | None:
         """
         Read the generated value only from Google's success UI. Reject page copy
@@ -3304,6 +3345,11 @@ def _create_app_password(
                     for (var j = 0; j < matches.length; j++) {
                         var fromText = isCandidate(matches[j]);
                         if (fromText) return fromText;
+                    }
+                    var compactMatches = text.replace(/[^A-Za-z]/g, ' ').match(/\\b[a-z]{16}\\b/ig) || [];
+                    for (var k = 0; k < compactMatches.length; k++) {
+                        var fromCompact = isCandidate(compactMatches[k]);
+                        if (fromCompact) return fromCompact;
                     }
                     return null;
                 }
@@ -3469,9 +3515,9 @@ def _create_app_password(
     baseline_text = capture_page_text_snapshot()
 
     # Give Google's modal a moment to render the generated password.
-    time.sleep(0.8)
+    time.sleep(1.2)
 
-    password_deadline = time.time() + 20
+    password_deadline = time.time() + 30
     while time.time() < password_deadline:
         app_password = extract_generated_password(baseline_text, label)
         if app_password:
@@ -3483,7 +3529,17 @@ def _create_app_password(
                 "appPassword": app_password,
                 "debugScreenshot": screenshot_b64(),
             }
-        time.sleep(0.25)
+        app_password = try_copy_button_password()
+        if app_password:
+            log(f"{email} — App password captured from copy button")
+            return {
+                "status": "opened",
+                "reason": "App password created successfully",
+                "totpCode": totp_code,
+                "appPassword": app_password,
+                "debugScreenshot": screenshot_b64(),
+            }
+        time.sleep(0.35)
 
     url, text = page_state()
     if any(marker in text for marker in unavailable_markers):

@@ -938,10 +938,14 @@ function BrowserChecker({ action = "check" }: {
     } else if (evt.type === "result") {
       const { type: _t, ...result } = evt;
       const cred = credsMapRef.current[result.email];
+      const preservedAppPassword =
+        result.appPassword
+        ?? liveAppPasswordsRef.current[result.email];
       const withCreds: ExtBrowserResult = {
         ...result,
         password:   cred?.password,
         totpSecret: cred?.totpSecret,
+        ...(preservedAppPassword ? { appPassword: preservedAppPassword } : {}),
       };
       if (withCreds.appPassword) {
         liveAppPasswordsRef.current[result.email] = withCreds.appPassword;
@@ -950,8 +954,16 @@ function BrowserChecker({ action = "check" }: {
       }
       setResults(prev => {
         const idx = prev.findIndex(r => r.email === result.email);
-        if (idx !== -1) { const n = [...prev]; n[idx] = withCreds; return n; }
-        return [...prev, withCreds];
+        const existingPassword = idx !== -1 ? prev[idx]?.appPassword : undefined;
+        const mergedPassword =
+          withCreds.appPassword
+          ?? existingPassword
+          ?? liveAppPasswordsRef.current[result.email];
+        const mergedResult: ExtBrowserResult = mergedPassword
+          ? { ...withCreds, appPassword: mergedPassword }
+          : withCreds;
+        if (idx !== -1) { const n = [...prev]; n[idx] = mergedResult; return n; }
+        return [...prev, mergedResult];
       });
     } else if (evt.type === "paused") {
       setJobStatus("paused");

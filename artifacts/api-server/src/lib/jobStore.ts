@@ -8,9 +8,9 @@
  * In-memory: subscriber callbacks for SSE broadcasting.
  * On-disk:   job state, redacted results, and event log.
  *
- * Generated Google App Passwords are deliberately transient. They are sent
- * only to SSE subscribers connected at the moment the browser result arrives;
- * neither a job result nor an event replay may retain that secret.
+ * Generated Google App Passwords are not written to disk. They are kept in a
+ * process-memory map so live SSE, reconnect replay, and GET /api/jobs can still
+ * return them to the UI during the current server session.
  */
 
 import { readFile, writeFile, mkdir, readdir, unlink } from "node:fs/promises";
@@ -48,6 +48,7 @@ export interface JobResult {
   fingerprint?: string;
   proxySession?: string;
   durationMs?: number;
+  appPassword?: string;
 }
 
 export interface Job {
@@ -90,6 +91,40 @@ const jobs = new Map<string, Job>();
 
 /** In-memory SSE subscriber sets — not persisted */
 const subscribers = new Map<string, Set<(event: JobEvent) => void>>();
+
+/**
+ * Generated App Passwords are kept in RAM only for the lifetime of this process.
+ * Disk persistence and event replay stay redacted; API/SSE responses are enriched
+ * from this map so reconnects and refresh do not wipe passwords from the UI.
+ */
+const transientAppPasswords = new Map<string, Map<string, string>>();
+
+function rememberTransientAppPassword(jobId: string, email: string, appPassword: string): void {
+  let byEmail = transientAppPasswords.get(jobId);
+  if (!byEmail) {
+    byEmail = new Map();
+    transientAppPasswords.set(jobId, byEmail);
+  }
+  byEmail.set(email, appPassword);
+}
+
+export function getTransientAppPassword(jobId: string, email: string): string | undefined {
+  return transientAppPasswords.get(jobId)?.get(email);
+}
+
+export function enrichJobEventWithTransientSecrets(jobId: string, event: JobEvent): JobEvent {
+  if (event.type !== "result") return event;
+  const email = typeof event.email === "string" ? event.email : "";
+  if (!email) return event;
+  const secret = getTransientAppPassword(jobId, email);
+  if (!secret) return event;
+  return { ...event, appPassword: secret };
+}
+
+export function enrichJobResultWithTransientSecrets(jobId: string, result: JobResult): JobResult {
+  const secret = getTransientAppPassword(jobId, result.email);
+  return secret ? { ...result, appPassword: secret } : result;
+}
 
 /**
  * App Passwords are one-time display secrets. Strip them before an event or
@@ -217,6 +252,15 @@ export function getActiveJob(): Job | undefined {
 export function emitJobEvent(jobId: string, event: JobEvent): void {
   const job = jobs.get(jobId);
   if (!job) return;
+
+  if (
+    event.type === "result"
+    && typeof event.email === "string"
+    && typeof event.appPassword === "string"
+    && event.appPassword
+  ) {
+    rememberTransientAppPassword(jobId, event.email, event.appPassword);
+  }
 
   // Persist and replay only the redacted event. The raw event is intentionally
   // broadcast below so an already-connected UI can show/copy the generated
