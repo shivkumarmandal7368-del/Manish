@@ -2223,6 +2223,26 @@ def normalize_app_password(value: object) -> str | None:
     return None
 
 
+APP_PASSWORD_URL = "https://myaccount.google.com/apppasswords"
+
+APP_PASSWORD_UNAVAILABLE_MARKERS = (
+    "2-step verification is required",
+    "turn on 2-step verification",
+    "app passwords aren't available",
+    "app passwords are not available",
+    "app passwords is not available",
+    "advanced protection",
+    "managed by your organization",
+)
+
+
+def is_app_passwords_page(url: str, text: str) -> bool:
+    """Return whether the browser is on Google's App Passwords management page."""
+    low_url = (url or "").lower()
+    low_text = (text or "").lower()
+    return "apppassword" in low_url or "app passwords" in low_text
+
+
 def ensure_xvfb() -> str | None:
     """Start Xvfb on :99 if DISPLAY is not set. Returns display string or None."""
     display = os.environ.get("DISPLAY")
@@ -2673,14 +2693,17 @@ def check_gmail(
     _login_result: dict = {}
     try:
         debug_step("Google")
-        _login_result = _do_login(driver, email, password, totp_code, totp_secret, fresh_profile)
+        login_target = "app_password" if action == "create_app_password" else "gmail"
+        _login_result = _do_login(
+            driver, email, password, totp_code, totp_secret, fresh_profile,
+            login_target=login_target,
+        )
         if action == "create_app_password" and _login_result.get("status") == "opened":
-            # The Gmail sign-in code above leaves this exact Chrome profile,
-            # fingerprint, authenticated proxy connection, and Google session
-            # alive. App Password creation therefore runs in the same browser
-            # context rather than starting a second sign-in flow.
+            # App Password mode signs in through myaccount.google.com/apppasswords
+            # and keeps this exact Chrome session alive for password creation.
             _login_result = _create_app_password(
-                driver, email, _login_result.get("totpCode") or totp_code, app_password_label
+                driver, email, _login_result.get("totpCode") or totp_code,
+                app_password_label, skip_navigation=True,
             )
 
         # ── Final Chrome exit audit, before browser cleanup/logout ─────────────
@@ -2778,6 +2801,7 @@ def _create_app_password(
     email: str,
     totp_code: str | None,
     label: str,
+    skip_navigation: bool = False,
 ) -> dict:
     """
     Create a Google App Password in the already-authenticated Chrome session.
@@ -2920,20 +2944,38 @@ def _create_app_password(
             return None
 
     debug_step("App Passwords")
-    log(f"{email} — Navigating authenticated session to myaccount.google.com/apppasswords")
-    try:
-        driver.get(APP_PASSWORD_URL)
-    except TimeoutException:
-        # Eager page loading can time out through slow residential proxies while
-        # the usable App Password UI has already rendered.
-        log(f"{email} — App Password page reached the load limit; inspecting rendered page")
-    except Exception as exc:
-        return {
-            "status": "unknown",
-            "reason": f"Could not open App Passwords page: {str(exc)[:220]}",
-            "totpCode": totp_code,
-            "debugScreenshot": screenshot_b64(),
-        }
+    if skip_navigation:
+        _cur_url, _cur_text = page_state()
+        if is_app_passwords_page(_cur_url, _cur_text):
+            log(f"{email} — Already on App Passwords page after direct sign-in; creating password")
+        else:
+            log(f"{email} — Sign-in finished but App Passwords page not visible yet; navigating there")
+            try:
+                driver.get(APP_PASSWORD_URL)
+            except TimeoutException:
+                log(f"{email} — App Password page reached the load limit; inspecting rendered page")
+            except Exception as exc:
+                return {
+                    "status": "unknown",
+                    "reason": f"Could not open App Passwords page: {str(exc)[:220]}",
+                    "totpCode": totp_code,
+                    "debugScreenshot": screenshot_b64(),
+                }
+    else:
+        log(f"{email} — Navigating authenticated session to myaccount.google.com/apppasswords")
+        try:
+            driver.get(APP_PASSWORD_URL)
+        except TimeoutException:
+            # Eager page loading can time out through slow residential proxies while
+            # the usable App Password UI has already rendered.
+            log(f"{email} — App Password page reached the load limit; inspecting rendered page")
+        except Exception as exc:
+            return {
+                "status": "unknown",
+                "reason": f"Could not open App Passwords page: {str(exc)[:220]}",
+                "totpCode": totp_code,
+                "debugScreenshot": screenshot_b64(),
+            }
 
     page_deadline = time.time() + 35
     url, text = page_state()
@@ -2961,15 +3003,7 @@ def _create_app_password(
             "debugScreenshot": screenshot_b64(),
         }
 
-    unavailable_markers = (
-        "2-step verification is required",
-        "turn on 2-step verification",
-        "app passwords aren't available",
-        "app passwords are not available",
-        "app passwords is not available",
-        "advanced protection",
-        "managed by your organization",
-    )
+    unavailable_markers = APP_PASSWORD_UNAVAILABLE_MARKERS
     if any(marker in text for marker in unavailable_markers):
         return {
             "status": "2fa_required",
@@ -3052,7 +3086,15 @@ def _create_app_password(
 
 # ── Login flow ────────────────────────────────────────────────────────────────
 
-def _do_login(driver, email: str, password: str, totp_code: str | None, totp_secret: str | None = None, fresh_profile: bool = False) -> dict:
+def _do_login(
+    driver,
+    email: str,
+    password: str,
+    totp_code: str | None,
+    totp_secret: str | None = None,
+    fresh_profile: bool = False,
+    login_target: str = "gmail",
+) -> dict:
     from selenium.common.exceptions import TimeoutException
     from selenium.webdriver.common.by import By
     from selenium.webdriver.common.keys import Keys
@@ -3119,6 +3161,23 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                 "reason": "Google presented a reCAPTCHA challenge",
                 "totpCode": totp_code,
                 "debugScreenshot": final_screenshot or screenshot_b64(),
+            }
+
+        # App Password mode: success is the App Passwords page, not Gmail inbox.
+        if login_target == "app_password" and is_app_passwords_page(url, text):
+            if any(marker in text for marker in APP_PASSWORD_UNAVAILABLE_MARKERS):
+                return {
+                    "status": "2fa_required",
+                    "reason": "App Passwords are unavailable for this Google account (2-Step Verification, Advanced Protection, or Workspace policy)",
+                    "totpCode": totp_code,
+                    "debugScreenshot": final_screenshot or screenshot_b64(),
+                }
+            shot = final_screenshot or screenshot_b64()
+            return {
+                "status": "opened",
+                "reason": "App Passwords page opened successfully ✅",
+                "totpCode": totp_code,
+                "debugScreenshot": shot,
             }
 
         host = get_hostname(url)
@@ -3331,15 +3390,20 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             time.sleep(0.15)
         return None
 
-    # ── Step 1: Navigate to Gmail sign-in ────────────────────────────────────
+    # ── Step 1: Navigate to sign-in entry point ─────────────────────────────
     debug_step("Google")
-    log(f"{email} — Step 1: navigating to sign-in page")
-    try:
-        driver.get(
+    if login_target == "app_password":
+        log(f"{email} — Step 1: navigating to App Passwords sign-in page")
+        _entry_url = APP_PASSWORD_URL
+    else:
+        log(f"{email} — Step 1: navigating to Gmail sign-in page")
+        _entry_url = (
             "https://accounts.google.com/v3/signin/identifier"
             "?continue=https%3A%2F%2Fmail.google.com%2Fmail%2F"
             "&service=mail&flowName=GlifWebSignIn&flowEntry=ServiceLogin"
         )
+    try:
+        driver.get(_entry_url)
     except TimeoutException:
         # With eager navigation this only happens when the proxy stalls after
         # the page starts. The identifier field may already be usable, so let
@@ -3361,21 +3425,28 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
             "debugScreenshot": shot,
         }
 
-    # Already-authenticated session in persistent profile — skip straight to Gmail
+    # Already-authenticated session in persistent profile — skip credential entry
     # Do NOT fall through to Steps 2-4 (no email field on these pages)
     if "signin/continue" in url or "accounts.google.com/o/oauth2/auth" in url:
-        log(f"{email} — Session still active (signin/continue), navigating to Gmail directly")
+        if login_target == "app_password":
+            log(f"{email} — Session still active (signin/continue), navigating to App Passwords directly")
+            _shortcut_destination = APP_PASSWORD_URL
+            _shortcut_success = is_app_passwords_page
+        else:
+            log(f"{email} — Session still active (signin/continue), navigating to Gmail directly")
+            _shortcut_destination = "https://mail.google.com/mail/u/0/#inbox"
+            _shortcut_success = lambda u, t: "mail.google.com" in get_hostname(u)
         try:
-            driver.get("https://mail.google.com/mail/u/0/#inbox")
+            driver.get(_shortcut_destination)
             rand_sleep(2500, 3500)
         except Exception:
             pass
-        # Mini interstitial loop — dismiss recovery/uplevelingstep pages then land on Gmail
+        # Mini interstitial loop — dismiss recovery/uplevelingstep pages then land on target
         _uplevel_hits = 0
         for _si in range(8):
             url, text = page_state()
             log(f"{email} — [shortcut loop {_si}] {url[:70]}")
-            if "mail.google.com" in get_hostname(url):
+            if _shortcut_success(url, text):
                 break
             result = classify(url, text)
             if result:
@@ -3401,8 +3472,8 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                         """)
                     except Exception:
                         pass
-                elif _uplevel_hits == 2:
-                    # Try Gmail HTML version
+                elif _uplevel_hits == 2 and login_target != "app_password":
+                    # Try Gmail HTML version (browser-check mode only)
                     try:
                         driver.get("https://mail.google.com/mail/h/?zy=e")
                         rand_sleep(2000, 3000)
@@ -3437,7 +3508,7 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
                     pass
             elif "signin/continue" in url:
                 try:
-                    driver.get("https://mail.google.com/mail/u/0/#inbox")
+                    driver.get(_shortcut_destination)
                 except Exception:
                     pass
             else:
@@ -3454,9 +3525,14 @@ def _do_login(driver, email: str, password: str, totp_code: str | None, totp_sec
         if result:
             return result
         shot = screenshot_b64()
+        _fail_reason = (
+            "Session active but App Passwords page not reached after interstitials"
+            if login_target == "app_password"
+            else "Session active but Gmail not reached after interstitials"
+        )
         return {
             "status": "unknown",
-            "reason": f"Session active but Gmail not reached after interstitials: {url[:80]}",
+            "reason": f"{_fail_reason}: {url[:80]}",
             "totpCode": totp_code,
             "debugScreenshot": shot,
         }

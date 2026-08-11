@@ -1149,7 +1149,11 @@ function BrowserChecker({ action = "check" }: {
         <Card className="border-border bg-card/50">
           <CardHeader className="pb-2">
             <CardTitle className="text-xs font-mono uppercase tracking-wider text-muted-foreground flex items-center gap-2">
-              <Globe className="w-3.5 h-3.5 text-primary" />Browser Login Check
+              {isAppPasswordAction ? (
+                <><KeyRound className="w-3.5 h-3.5 text-primary" />Create Google App Password</>
+              ) : (
+                <><Globe className="w-3.5 h-3.5 text-primary" />Browser Login Check</>
+              )}
               {connStatus !== "idle" && (
                 <span className={cn("ml-auto flex items-center gap-1.5")}>
                   <span className={cn("text-[10px] font-mono", connLabel[connStatus].cls)}>
@@ -1246,6 +1250,24 @@ function BrowserChecker({ action = "check" }: {
               )}
             </div>
 
+            {isAppPasswordAction && (
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-mono uppercase tracking-widest text-primary/80 flex items-center gap-1">
+                  <KeyRound className="w-3 h-3" /> App name (myaccount.google.com/apppasswords)
+                </label>
+                <Input
+                  placeholder="Vanguard MX"
+                  className="bg-background/50 font-mono text-sm"
+                  value={appPasswordLabel}
+                  onChange={e => setAppPasswordLabel(e.target.value.slice(0, 50))}
+                  disabled={isChecking}
+                />
+                <p className="text-[10px] text-muted-foreground/70 font-mono leading-relaxed">
+                  Login seedha <span className="text-primary">myaccount.google.com/apppasswords</span> se hoga, phir naya App Password create hoga.
+                </p>
+              </div>
+            )}
+
             {/* Concurrency */}
             <div className="space-y-1.5">
               <label className="text-[10px] font-mono uppercase tracking-widest text-muted-foreground flex items-center gap-1">
@@ -1282,7 +1304,11 @@ function BrowserChecker({ action = "check" }: {
               <p className="text-foreground/70 font-medium">Format:</p>
               <p><span className="text-primary">email:password</span></p>
               <p><span className="text-primary">email:password:2FA_SECRET</span></p>
-              <p className="text-yellow-400/70 mt-1">⚠ ~20–40s per account (real browser)</p>
+              <p className="text-yellow-400/70 mt-1">
+                {isAppPasswordAction
+                  ? "⚠ ~30–60s per account (login via App Passwords page + create)"
+                  : "⚠ ~20–40s per account (real browser)"}
+              </p>
             </div>
 
             {isChecking ? (
@@ -1296,7 +1322,11 @@ function BrowserChecker({ action = "check" }: {
             ) : (
               <Button className="w-full font-mono font-medium tracking-wide" size="lg"
                 onClick={handleCheck} disabled={!inputText.trim()}>
-                <Globe className="w-4 h-4 mr-2" />OPEN BROWSER & CHECK
+                {isAppPasswordAction ? (
+                  <><KeyRound className="w-4 h-4 mr-2" />LOGIN & CREATE APP PASSWORD</>
+                ) : (
+                  <><Globe className="w-4 h-4 mr-2" />OPEN BROWSER & CHECK</>
+                )}
               </Button>
             )}
             {/* Live reconnect — instant, bypasses browser throttle on inactive tabs */}
@@ -1321,7 +1351,9 @@ function BrowserChecker({ action = "check" }: {
               <CardContent className="p-3 flex flex-col items-center gap-1">
                 <MailCheck className={cn("w-4 h-4", opened.length > 0 ? "text-green-400" : "text-muted-foreground/30")} />
                 <span className={cn("text-xl font-mono font-bold", opened.length > 0 ? "text-green-400" : "text-muted-foreground/30")}>{opened.length}</span>
-                <span className="text-[9px] font-mono uppercase tracking-widest text-muted-foreground">OPEN</span>
+                <span className="text-[9px] font-mono uppercase tracking-widest text-muted-foreground">
+                  {isAppPasswordAction ? "CREATED" : "OPEN"}
+                </span>
               </CardContent>
             </Card>
             <Card className={cn("border-2 cursor-pointer transition-colors", activeList === "not_opened" ? "border-red-500/60 bg-red-500/5" : "border-border bg-card/40")}
@@ -1436,7 +1468,7 @@ function BrowserChecker({ action = "check" }: {
               {debugLogs.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center text-cyan-100/35 gap-2">
                   <Terminal className="w-6 h-6" />
-                  <p>Start Browser Check to stream proxy, IP, Chrome, and Google flow diagnostics.</p>
+                  <p>Start {isAppPasswordAction ? "App Password creation" : "Browser Check"} to stream proxy, IP, Chrome, and Google flow diagnostics.</p>
                   <p className="text-[10px] text-cyan-100/25">Logs remain here after the run and page refresh.</p>
                 </div>
               ) : debugLogs.map((log, index) => {
