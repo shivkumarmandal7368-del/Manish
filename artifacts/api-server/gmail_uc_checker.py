@@ -3118,19 +3118,36 @@ def _create_app_password(
                     var normalized = String(value || '').replace(/\\s+/g, '');
                     return /^[a-z]{16}$/i.test(normalized) ? normalized : null;
                 }
-                var inputs = [];
-                collect(document, 'input', inputs);
-                for (var i = 0; i < inputs.length; i++) {
-                    var fromInput = appPassword(inputs[i].value);
-                    if (fromInput) return fromInput;
+                function visible(el) {
+                    if (!el) return false;
+                    var style = window.getComputedStyle(el);
+                    var rect = el.getBoundingClientRect();
+                    return style.display !== 'none' && style.visibility !== 'hidden'
+                        && rect.width > 0 && rect.height > 0;
                 }
-                var text = ((document.body && (document.body.innerText || document.body.textContent)) || '');
-                var matches = text.match(/\\b(?:[a-z]{4}\\s*){4}\\b/ig) || [];
-                for (var j = 0; j < matches.length; j++) {
-                    var fromText = appPassword(matches[j]);
-                    if (fromText) return fromText;
+                function scanRoot(root) {
+                    var inputs = [];
+                    collect(root, 'input', inputs);
+                    for (var i = 0; i < inputs.length; i++) {
+                        if (!visible(inputs[i])) continue;
+                        var fromInput = appPassword(inputs[i].value);
+                        if (fromInput) return fromInput;
+                    }
+                    var text = ((root.innerText || root.textContent) || '');
+                    var matches = text.match(/\\b(?:[a-z]{4}\\s*){4}\\b/ig) || [];
+                    for (var j = 0; j < matches.length; j++) {
+                        var fromText = appPassword(matches[j]);
+                        if (fromText) return fromText;
+                    }
+                    return null;
                 }
-                return null;
+                var dialogs = [];
+                collect(document, '[role="dialog"], [aria-modal="true"], c-wiz, material-dialog', dialogs);
+                for (var d = 0; d < dialogs.length; d++) {
+                    var fromDialog = scanRoot(dialogs[d]);
+                    if (fromDialog) return fromDialog;
+                }
+                return scanRoot(document.body || document.documentElement);
             """)
             return normalize_app_password(candidate)
         except Exception:
@@ -3270,16 +3287,20 @@ def _create_app_password(
             "debugScreenshot": screenshot_b64(),
         }
 
+    # Give Google's modal a moment to render the generated password.
+    time.sleep(0.6)
+
     password_deadline = time.time() + 15
     while time.time() < password_deadline:
         app_password = extract_generated_password()
         if app_password:
-            # Never log, screenshot, or persist this one-time secret in Python.
+            log(f"{email} — App password captured from page")
             return {
                 "status": "opened",
                 "reason": "App password created successfully",
                 "totpCode": totp_code,
                 "appPassword": app_password,
+                "debugScreenshot": screenshot_b64(),
             }
         time.sleep(0.25)
 

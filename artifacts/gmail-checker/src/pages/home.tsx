@@ -519,6 +519,8 @@ function BrowserChecker({ action = "check" }: {
     lsGet(LS.appPasswordLabel, "Vanguard MX")
   );
   const [copiedAppPasswordFor, setCopiedAppPasswordFor] = useState<string | null>(null);
+  const [logsCopied, setLogsCopied] = useState(false);
+  const [appPasswordBanner, setAppPasswordBanner] = useState<{ email: string; password: string } | null>(null);
 
   const [results, setResults] = useState<ExtBrowserResult[]>(() =>
     (lsGet(LS.results, []) as ExtBrowserResult[]).map(r =>
@@ -542,6 +544,8 @@ function BrowserChecker({ action = "check" }: {
   const reconnectTimer   = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pausePollTimer   = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeJobIdRef   = useRef<string | null>(jobId);
+  /** Survives applyJobState() merges from redacted server snapshots. */
+  const liveAppPasswordsRef = useRef<Record<string, string>>({});
   const appendModeRef    = useRef(false);
   const debugEndRef      = useRef<HTMLDivElement | null>(null);
   // connStatusRef mirrors connStatus state — lets event handlers read the current
@@ -665,7 +669,13 @@ function BrowserChecker({ action = "check" }: {
           totpSecret:  cred?.totpSecret,
         };
         const idx = merged.findIndex(x => x.email === r.email);
-        if (idx !== -1) merged[idx] = withCreds; else merged.push(withCreds);
+        const preservedAppPassword =
+          withCreds.appPassword ?? (idx !== -1 ? merged[idx]?.appPassword : undefined)
+          ?? liveAppPasswordsRef.current[r.email];
+        const mergedResult: ExtBrowserResult = preservedAppPassword
+          ? { ...withCreds, appPassword: preservedAppPassword }
+          : withCreds;
+        if (idx !== -1) merged[idx] = mergedResult; else merged.push(mergedResult);
       }
       for (const email of (job.checkingEmails ?? [])) {
         if (!merged.some(x => x.email === email))
@@ -836,6 +846,11 @@ function BrowserChecker({ action = "check" }: {
         password:   cred?.password,
         totpSecret: cred?.totpSecret,
       };
+      if (withCreds.appPassword) {
+        liveAppPasswordsRef.current[result.email] = withCreds.appPassword;
+        setAppPasswordBanner({ email: result.email, password: withCreds.appPassword });
+        setActiveList("opened");
+      }
       setResults(prev => {
         const idx = prev.findIndex(r => r.email === result.email);
         if (idx !== -1) { const n = [...prev]; n[idx] = withCreds; return n; }
@@ -1095,6 +1110,9 @@ function BrowserChecker({ action = "check" }: {
     return map[status] ?? status;
   };
 
+  const resolveAppPassword = (result: ExtBrowserResult) =>
+    result.appPassword ?? liveAppPasswordsRef.current[result.email];
+
   const copyAppPassword = async (email: string, password: string) => {
     try {
       await navigator.clipboard.writeText(password);
@@ -1105,10 +1123,48 @@ function BrowserChecker({ action = "check" }: {
     }
   };
 
+  const formatDebugLogsForCopy = (logs: BrowserDebugEvent[]) =>
+    logs.map(log => {
+      const time = new Date(log.timestamp).toLocaleTimeString([], { hour12: false });
+      const details = [
+        log.step ? `step=${log.step}` : null,
+        log.sessionId ? `sticky=${log.sessionId}` : null,
+        log.proxyUsername ? `proxy_user=${log.proxyUsername}` : null,
+        log.proxyEndpoint ? `endpoint=${log.proxyEndpoint}` : null,
+        log.ip ? `ip=${log.ip}` : null,
+        log.previousIp ? `previous=${log.previousIp}` : null,
+        log.retry != null ? `retries=${log.retry}${log.retries != null ? `/${log.retries}` : ""}` : null,
+        log.durationMs != null ? `step_time=${(log.durationMs / 1000).toFixed(1)}s` : null,
+        log.totalDurationMs != null ? `total=${(log.totalDurationMs / 1000).toFixed(1)}s` : null,
+      ].filter(Boolean);
+      const lines = [
+        time,
+        log.category,
+        `[${log.account}] ${log.message}`,
+      ];
+      if (details.length > 0) lines.push(details.join(" · "));
+      if (log.url) lines.push(`url=${log.url}`);
+      return lines.join("\n");
+    }).join("\n\n");
+
+  const copyAllDebugLogs = async () => {
+    if (debugLogs.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(formatDebugLogsForCopy(debugLogs));
+      setLogsCopied(true);
+      window.setTimeout(() => setLogsCopied(false), 1600);
+    } catch {
+      setLogsCopied(false);
+    }
+  };
+
   const downloadAppPasswords = () => {
-    const rows = results.filter((r): r is ExtBrowserResult & { appPassword: string } => Boolean(r.appPassword));
+    const rows = results.filter((r): r is ExtBrowserResult & { appPassword: string } => {
+      const password = resolveAppPassword(r);
+      return Boolean(password);
+    });
     download(
-      rows.map(r => `${r.email}:${r.appPassword}`).join("\n"),
+      rows.map(r => `${r.email}:${resolveAppPassword(r)}`).join("\n"),
       "google_app_passwords.txt",
       "text/plain",
     );
@@ -1143,6 +1199,37 @@ function BrowserChecker({ action = "check" }: {
   };
 
   return (
+    <div className="space-y-4">
+      {isAppPasswordAction && appPasswordBanner && (
+        <div className="rounded-lg border border-green-500/50 bg-green-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-mono uppercase tracking-wider text-green-300/80">App password created</p>
+            <p className="text-sm text-green-100/90 truncate">{appPasswordBanner.email}</p>
+            <p className="font-mono text-lg font-bold tracking-[0.35em] text-green-300 mt-1">
+              {appPasswordBanner.password.replace(/(.{4})/g, "$1 ").trim()}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="font-mono text-xs border-green-500/40 text-green-300 hover:bg-green-500/15"
+              onClick={() => copyAppPassword(appPasswordBanner.email, appPasswordBanner.password)}
+            >
+              <Copy className="w-3.5 h-3.5 mr-1" />
+              {copiedAppPasswordFor === appPasswordBanner.email ? "COPIED" : "COPY PASSWORD"}
+            </Button>
+            <button
+              type="button"
+              onClick={() => setAppPasswordBanner(null)}
+              className="text-[10px] font-mono px-2 py-1 rounded border border-green-500/25 text-green-200/70 hover:bg-green-500/10"
+            >
+              DISMISS
+            </button>
+          </div>
+        </div>
+      )}
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       {/* Input */}
       <div className="lg:col-span-1 space-y-3">
@@ -1451,6 +1538,15 @@ function BrowserChecker({ action = "check" }: {
               <span className="text-xs text-cyan-300/70">{debugOpen ? "▾" : "▸"}</span>
             </button>
             <div className="flex items-center gap-2 shrink-0">
+              {debugLogs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={copyAllDebugLogs}
+                  className="text-[10px] font-mono px-2 py-1 rounded border border-cyan-500/25 text-cyan-200/70 hover:bg-cyan-400/10 hover:text-cyan-100 transition-colors"
+                >
+                  {logsCopied ? "COPIED" : "COPY ALL"}
+                </button>
+              )}
               {isChecking && <span className="flex items-center gap-1.5 text-[10px] font-mono text-green-300"><span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />LIVE</span>}
               {debugLogs.length > 0 && (
                 <button
@@ -1758,12 +1854,12 @@ function BrowserChecker({ action = "check" }: {
                       <TableCell><BrowserStatusBadge status={r.status} /></TableCell>
                       {isAppPasswordAction && (
                         <TableCell className="font-mono text-xs">
-                          {r.appPassword ? (
+                          {resolveAppPassword(r) ? (
                             <div className="flex items-center gap-2">
-                              <span className="text-green-400 font-bold tracking-widest">{r.appPassword}</span>
+                              <span className="text-green-400 font-bold tracking-widest">{resolveAppPassword(r)}</span>
                               <button
                                 type="button"
-                                onClick={() => copyAppPassword(r.email, r.appPassword!)}
+                                onClick={() => copyAppPassword(r.email, resolveAppPassword(r)!)}
                                 className="text-[10px] px-1.5 py-0.5 rounded border border-green-500/40 text-green-400 hover:bg-green-500/10"
                               >
                                 {copiedAppPasswordFor === r.email ? "COPIED" : "COPY"}
@@ -1901,6 +1997,7 @@ function BrowserChecker({ action = "check" }: {
           </div>
         </Card>
       </div>
+    </div>
     </div>
   );
 }
