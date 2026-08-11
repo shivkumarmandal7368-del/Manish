@@ -2210,6 +2210,15 @@ def generate_totp(secret: str) -> str | None:
         return None
 
 
+APP_PASSWORD_FALSE_POSITIVES = frozenset({
+    # UI/help copy on Google's App Passwords page — not real generated secrets.
+    "specificpassword",
+    "appspecificpassword",
+    "applicationpassword",
+    "yourapppasswordhere",
+})
+
+
 def normalize_app_password(value: object) -> str | None:
     """
     Google shows an app password as four groups of four characters. Normalize
@@ -2219,9 +2228,24 @@ def normalize_app_password(value: object) -> str | None:
     if not isinstance(value, str):
         return None
     normalized = re.sub(r"\s+", "", value)
-    if re.fullmatch(r"[A-Za-z]{16}", normalized):
-        return normalized.lower()
-    return None
+    if not re.fullmatch(r"[A-Za-z]{16}", normalized):
+        return None
+    lowered = normalized.lower()
+    if lowered in APP_PASSWORD_FALSE_POSITIVES:
+        return None
+    return lowered
+
+
+INDIAN_APP_NAMES = (
+    "Aarav", "Vivaan", "Aditya", "Arjun", "Rohan", "Kabir", "Ishaan", "Reyansh",
+    "Vihaan", "Ayaan", "Dhruv", "Krishna", "Laksh", "Neel", "Om", "Shaurya",
+    "Ananya", "Diya", "Myra", "Kiara", "Pari", "Anika", "Navya", "Ira",
+    "Saanvi", "Aadhya", "Ishita", "Meera", "Riya", "Tara", "Zara", "Avni",
+    "Rahul", "Amit", "Suresh", "Rajesh", "Vikram", "Sanjay", "Manoj", "Ravi",
+    "Priya", "Neha", "Pooja", "Kavya", "Shreya", "Divya", "Nisha", "Sneha",
+    "Kiran", "Deepak", "Harish", "Gaurav", "Nitin", "Yash", "Harsh", "Kunal",
+    "Tanvi", "Simran", "Jaspreet", "Harleen", "Manpreet", "Gurleen", "Navdeep",
+)
 
 
 APP_PASSWORD_URL = "https://myaccount.google.com/apppasswords"
@@ -2273,10 +2297,11 @@ def is_app_passwords_page(url: str, text: str) -> bool:
 
 
 def resolve_app_password_label(label: str | None) -> str:
-    """Use a short random suffix so each generated App Password has a unique name."""
-    base = (label or "").strip() or "App"
-    suffix = secrets.token_hex(3)
-    return f"{base}-{suffix}"[:50]
+    """Pick a random Indian first name for the Google App Password label."""
+    custom = (label or "").strip()
+    if custom and custom.lower() not in {"vanguard mx", "app", "vanguard"}:
+        return custom[:50]
+    return random.choice(INDIAN_APP_NAMES)
 
 
 def read_page_state(driver) -> tuple[str, str]:
@@ -3101,22 +3126,31 @@ def _create_app_password(
         except Exception:
             return False
 
-    def extract_generated_password() -> str | None:
+    def capture_page_text_snapshot() -> str:
+        try:
+            text = driver.execute_script(
+                "return (document.body && (document.body.innerText || document.body.textContent)) || '';"
+            )
+            return text if isinstance(text, str) else ""
+        except Exception:
+            return ""
+
+    def extract_generated_password(baseline_text: str, app_name: str) -> str | None:
         """
-        Read the temporary generated value only from the rendered page. It is
-        returned to the live caller but never included in logs/screenshots.
+        Read the generated value only from Google's success UI. Reject page copy
+        such as 'app-specific password' that can look like 16 letters.
         """
+        baseline_compact = re.sub(r"\s+", "", baseline_text).lower()
+        app_name_compact = re.sub(r"\s+", "", app_name).lower()
         try:
             candidate = driver.execute_script("""
+                var baselineCompact = arguments[0];
+                var appNameCompact = arguments[1];
                 function collect(root, selector, out) {
                     out.push.apply(out, Array.from(root.querySelectorAll(selector)));
                     Array.from(root.querySelectorAll('*')).forEach(function(node) {
                         if (node.shadowRoot) collect(node.shadowRoot, selector, out);
                     });
-                }
-                function appPassword(value) {
-                    var normalized = String(value || '').replace(/\\s+/g, '');
-                    return /^[a-z]{16}$/i.test(normalized) ? normalized : null;
                 }
                 function visible(el) {
                     if (!el) return false;
@@ -3125,30 +3159,67 @@ def _create_app_password(
                     return style.display !== 'none' && style.visibility !== 'hidden'
                         && rect.width > 0 && rect.height > 0;
                 }
-                function scanRoot(root) {
+                function normalize(value) {
+                    return String(value || '').replace(/\\s+/g, '').toLowerCase();
+                }
+                function isCandidate(value) {
+                    var compact = normalize(value);
+                    if (!/^[a-z]{16}$/.test(compact)) return null;
+                    if (compact === appNameCompact) return null;
+                    if (baselineCompact.indexOf(compact) !== -1) return null;
+                    return compact;
+                }
+                function labelFor(el) {
+                    return (el.getAttribute('aria-label') || el.getAttribute('placeholder') || '')
+                        .replace(/\\s+/g, ' ').trim().toLowerCase();
+                }
+                function scanInputs(root) {
                     var inputs = [];
-                    collect(root, 'input', inputs);
+                    collect(root, 'input, textarea', inputs);
                     for (var i = 0; i < inputs.length; i++) {
-                        if (!visible(inputs[i])) continue;
-                        var fromInput = appPassword(inputs[i].value);
-                        if (fromInput) return fromInput;
+                        var el = inputs[i];
+                        if (!visible(el)) continue;
+                        var label = labelFor(el);
+                        if (label.indexOf('app name') !== -1) continue;
+                        var type = (el.getAttribute('type') || 'text').toLowerCase();
+                        if (type === 'password' || type === 'email' || type === 'search') continue;
+                        var readonly = el.readOnly || el.getAttribute('readonly') !== null
+                            || el.getAttribute('aria-readonly') === 'true';
+                        var fromInput = isCandidate(el.value);
+                        if (!fromInput) continue;
+                        if (readonly || label.indexOf('password') !== -1) return fromInput;
                     }
+                    return null;
+                }
+                function scanSpacedText(root) {
                     var text = ((root.innerText || root.textContent) || '');
-                    var matches = text.match(/\\b(?:[a-z]{4}\\s*){4}\\b/ig) || [];
+                    var matches = text.match(/\\b[a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}\\b/ig) || [];
                     for (var j = 0; j < matches.length; j++) {
-                        var fromText = appPassword(matches[j]);
+                        var fromText = isCandidate(matches[j]);
                         if (fromText) return fromText;
+                    }
+                    return null;
+                }
+                function scanRoot(root, requireDialogContext) {
+                    var fromInput = scanInputs(root);
+                    if (fromInput) return fromInput;
+                    var fromText = scanSpacedText(root);
+                    if (!fromText) return null;
+                    if (!requireDialogContext) return fromText;
+                    var context = ((root.innerText || root.textContent) || '').toLowerCase();
+                    if (/your app password|generated app password|app password generated|copy app password/.test(context)) {
+                        return fromText;
                     }
                     return null;
                 }
                 var dialogs = [];
                 collect(document, '[role="dialog"], [aria-modal="true"], c-wiz, material-dialog', dialogs);
                 for (var d = 0; d < dialogs.length; d++) {
-                    var fromDialog = scanRoot(dialogs[d]);
+                    var fromDialog = scanRoot(dialogs[d], true);
                     if (fromDialog) return fromDialog;
                 }
-                return scanRoot(document.body || document.documentElement);
-            """)
+                return scanRoot(document.body || document.documentElement, false);
+            """, baseline_compact, app_name_compact)
             return normalize_app_password(candidate)
         except Exception:
             return None
@@ -3261,6 +3332,7 @@ def _create_app_password(
             "arguments[0].dispatchEvent(new Event('change', { bubbles: true }));",
             app_name_input,
         )
+        log(f"{email} — App name set to {label}")
     except Exception as exc:
         return {
             "status": "unknown",
@@ -3287,12 +3359,14 @@ def _create_app_password(
             "debugScreenshot": screenshot_b64(),
         }
 
-    # Give Google's modal a moment to render the generated password.
-    time.sleep(0.6)
+    baseline_text = capture_page_text_snapshot()
 
-    password_deadline = time.time() + 15
+    # Give Google's modal a moment to render the generated password.
+    time.sleep(0.8)
+
+    password_deadline = time.time() + 20
     while time.time() < password_deadline:
-        app_password = extract_generated_password()
+        app_password = extract_generated_password(baseline_text, label)
         if app_password:
             log(f"{email} — App password captured from page")
             return {

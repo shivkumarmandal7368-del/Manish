@@ -516,7 +516,7 @@ function BrowserChecker({ action = "check" }: {
   const [debugLogs, setDebugLogs] = useState<BrowserDebugEvent[]>(() => lsGet(LS.debugLogs, []));
   const [debugOpen, setDebugOpen] = useState(true);
   const [appPasswordLabel, setAppPasswordLabel] = useState<string>(() =>
-    lsGet(LS.appPasswordLabel, "Vanguard MX")
+    lsGet(LS.appPasswordLabel, "")
   );
   const [copiedAppPasswordFor, setCopiedAppPasswordFor] = useState<string | null>(null);
   const [logsCopied, setLogsCopied] = useState(false);
@@ -891,7 +891,9 @@ function BrowserChecker({ action = "check" }: {
       ...(proxies.length > 1 ? { proxies } : proxies.length === 1 ? { proxy: proxies[0] } : {}),
       concurrency, freshProfile,
       action,
-      ...(isAppPasswordAction ? { appPasswordLabel: appPasswordLabel.trim().slice(0, 50) || "Vanguard MX" } : {}),
+      ...(isAppPasswordAction && appPasswordLabel.trim()
+        ? { appPasswordLabel: appPasswordLabel.trim().slice(0, 50) }
+        : {}),
     });
   };
 
@@ -1340,17 +1342,17 @@ function BrowserChecker({ action = "check" }: {
             {isAppPasswordAction && (
               <div className="space-y-1.5">
                 <label className="text-[10px] font-mono uppercase tracking-widest text-primary/80 flex items-center gap-1">
-                  <KeyRound className="w-3 h-3" /> App name (myaccount.google.com/apppasswords)
+                  <KeyRound className="w-3 h-3" /> App name (optional override)
                 </label>
                 <Input
-                  placeholder="Vanguard MX"
+                  placeholder="Random Indian name auto-use hoga"
                   className="bg-background/50 font-mono text-sm"
                   value={appPasswordLabel}
                   onChange={e => setAppPasswordLabel(e.target.value.slice(0, 50))}
                   disabled={isChecking}
                 />
                 <p className="text-[10px] text-muted-foreground/70 font-mono leading-relaxed">
-                  Pehle <span className="text-primary">myaccount.google.com/apppasswords</span> khulega → login hoga → sign-in ke baad seedha App Password section open hoga.
+                  Khali chhodo to har run par random Indian naam use hoga (Arjun, Priya, Rahul, etc.). Custom naam chahiye ho to yahan likho.
                 </p>
               </div>
             )}

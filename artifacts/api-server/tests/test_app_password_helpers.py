@@ -21,6 +21,17 @@ class AppPasswordHelperTests(unittest.TestCase):
     def test_rejects_non_app_password_values(self):
         self.assertIsNone(CHECKER.normalize_app_password("not-a-password"))
         self.assertIsNone(CHECKER.normalize_app_password("abcd efgh ijkl"))
+        self.assertIsNone(CHECKER.normalize_app_password("specificpassword"))
+
+    def test_resolve_app_password_label_uses_random_indian_name_by_default(self):
+        label = CHECKER.resolve_app_password_label("Vanguard MX")
+        self.assertIn(label, CHECKER.INDIAN_APP_NAMES)
+
+    def test_resolve_app_password_label_honors_custom_name(self):
+        self.assertEqual(
+            CHECKER.resolve_app_password_label("My Custom App"),
+            "My Custom App",
+        )
 
     def test_detects_app_passwords_page(self):
         self.assertTrue(
@@ -51,8 +62,3 @@ class AppPasswordHelperTests(unittest.TestCase):
                 "app_password", sign_in_url, "Sign in\nEmail or phone",
             )
         )
-
-    def test_resolve_app_password_label_adds_random_suffix(self):
-        label = CHECKER.resolve_app_password_label("Vanguard MX")
-        self.assertTrue(label.startswith("Vanguard MX-"))
-        self.assertLessEqual(len(label), 50)
