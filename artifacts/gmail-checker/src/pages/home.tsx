@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react"
+import * as XLSX from "xlsx"
 import { useCheckEmails, useGetEmailStats, useLoginCheckEmails } from "@workspace/api-client-react"
 import type { EmailResult, EmailStats, LoginResult, BrowserLoginResult } from "@workspace/api-client-react"
 import { getBrowserResultCategory } from "@/lib/browserResultCategory"
@@ -1280,17 +1281,21 @@ function BrowserChecker({ action = "check" }: {
     const headers = isAppPasswordAction
       ? ["Username", "Password", "2FA Secret", "App Password", "Result"]
       : ["Email", "Password", "2FA Secret", "Result"];
-    const escape = (v: string) =>
-      String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const headerRow = headers.map(h => `<th>${escape(h)}</th>`).join("");
-    const bodyRows = shaped.map(r => {
-      const cols = isAppPasswordAction
+    const data = shaped.map(r => (
+      isAppPasswordAction
         ? [r.username, r.password, r.totpSecret, r.appPassword, r.result]
-        : [r.username, r.password, r.totpSecret, r.result];
-      return `<tr>${cols.map(c => `<td>${escape(c)}</td>`).join("")}</tr>`;
-    }).join("");
-    const html = `<!DOCTYPE html><html><head><meta charset="UTF-8" /></head><body><table border="1"><thead><tr>${headerRow}</tr></thead><tbody>${bodyRows}</tbody></table></body></html>`;
-    download(html, name + ".xls", "application/vnd.ms-excel;charset=utf-8");
+        : [r.username, r.password, r.totpSecret, r.result]
+    ));
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Results");
+    const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+    downloadBlob(
+      new Blob([buffer], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }),
+      `${name}.xlsx`,
+    );
   };
 
   // Connection status indicator text/colour
@@ -1788,7 +1793,7 @@ function BrowserChecker({ action = "check" }: {
                 <Button variant="outline" size="sm"
                   onClick={() => downloadExcel(displayed.filter(r => r.status !== "checking"), `gmail_${activeList}`)}
                   disabled={displayed.filter(r => r.status !== "checking").length === 0} className="font-mono text-xs h-8 px-2">
-                  <Download className="w-3 h-3 mr-1" />.XLS
+                  <Download className="w-3 h-3 mr-1" />.XLSX
                 </Button>
                 <Button variant="outline" size="sm"
                   onClick={() => downloadJSON(displayed.filter(r => r.status !== "checking"), `gmail_${activeList}`)}
@@ -2161,6 +2166,10 @@ function BrowserChecker({ action = "check" }: {
 /* ───────────────────────── SHARED HELPERS ───────────────────────── */
 function download(text: string, filename: string, mime = "text/plain") {
   const blob = new Blob([text], { type: mime });
+  downloadBlob(blob, filename);
+}
+
+function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url; a.download = filename;
