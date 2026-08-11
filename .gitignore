@@ -53,3 +53,4 @@ Thumbs.db
 
 # Telegram user session + exported Excel (runtime data)
 artifacts/api-server/data/
+artifacts/data/
