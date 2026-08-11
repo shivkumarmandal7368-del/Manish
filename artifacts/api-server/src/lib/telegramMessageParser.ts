@@ -1,4 +1,3 @@
-import { extractTwoFaFromText } from "./telegramSecret.js";
 import type { TelegramExcelRow } from "./telegramExcel.js";
 
 export type TelegramMessageItem = {
@@ -129,12 +128,19 @@ async function blockToRow(
   };
 }
 
+export type ParseTaskResult = {
+  rows: TelegramExcelRow[];
+  /** Repeat Gmail blocks — QR scan skip, IDs processed taaki dubara na aaye */
+  skippedDuplicateMessageIds: number[];
+};
+
 export async function parseTaskMessages(
   messages: TelegramMessageItem[],
   processedIds: Set<number>,
   downloadImage: ImageDownloader,
   onProgress?: (done: number, total: number) => void,
-): Promise<TelegramExcelRow[]> {
+  knownEmails?: Set<string>,
+): Promise<ParseTaskResult> {
   const allBlocks = splitBlocks(messages);
   const blocks = allBlocks.filter(b => {
     if (processedIds.has(b.taskMessageId)) return false;
@@ -142,16 +148,30 @@ export async function parseTaskMessages(
     return f.email && f.password;
   });
 
+  const seenEmails = new Set(knownEmails ?? []);
   const rows: TelegramExcelRow[] = [];
+  const skippedDuplicateMessageIds: number[] = [];
   let done = 0;
   for (const block of blocks) {
+    const fields = parseFieldsFromText(block.textParts.join("\n"));
+    const email = fields.email?.toLowerCase();
+    if (email && seenEmails.has(email)) {
+      skippedDuplicateMessageIds.push(...block.messageIds);
+      done += 1;
+      onProgress?.(done, blocks.length);
+      continue;
+    }
+
     const row = await blockToRow(block, downloadImage);
-    if (row) rows.push(row);
+    if (row) {
+      rows.push(row);
+      seenEmails.add(row.email.toLowerCase());
+    }
     done += 1;
     onProgress?.(done, blocks.length);
   }
 
-  return rows;
+  return { rows, skippedDuplicateMessageIds };
 }
 
 export function toMessageItems(

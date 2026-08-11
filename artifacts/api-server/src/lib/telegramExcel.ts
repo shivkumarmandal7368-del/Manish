@@ -11,10 +11,6 @@ export type TelegramExcelRow = {
 
 const HEADERS = ["Gmail", "Pass", "2FA Secret"];
 
-function rowKey(gmail: string, pass: string, twoFa: string): string {
-  return `${gmail.toLowerCase()}|${pass}|${twoFa}`;
-}
-
 async function ensureDir(): Promise<void> {
   await mkdir(TELEGRAM_DATA_DIR, { recursive: true });
 }
@@ -37,20 +33,23 @@ async function readExistingRows(): Promise<string[][]> {
   }
 }
 
+export async function readExistingEmails(): Promise<Set<string>> {
+  const existing = await readExistingRows();
+  return new Set(
+    existing.map(r => String(r[0] ?? "").toLowerCase()).filter(Boolean),
+  );
+}
+
 export async function appendRowsToExcel(newRows: TelegramExcelRow[]): Promise<number> {
   if (newRows.length === 0) return 0;
   await ensureDir();
 
-  const existing = await readExistingRows();
-  const existingKeys = new Set(
-    existing.map(r => rowKey(String(r[0] ?? ""), String(r[1] ?? ""), String(r[2] ?? ""))),
-  );
+  const existingEmails = await readExistingEmails();
 
-  const uniqueNew = newRows.filter(
-    r => !existingKeys.has(rowKey(r.email, r.password, r.twoFa)),
-  );
+  const uniqueNew = newRows.filter(r => !existingEmails.has(r.email.toLowerCase()));
   if (uniqueNew.length === 0) return 0;
 
+  const existing = await readExistingRows();
   const appended = uniqueNew.map(r => [r.email, r.password, r.twoFa]);
   const allRows = [...existing, ...appended];
 

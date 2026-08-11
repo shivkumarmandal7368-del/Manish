@@ -12,7 +12,7 @@ import {
   clearSession,
   type TelegramConfig,
 } from "./telegramStore.js";
-import { appendRowsToExcel, readExcelPreview } from "./telegramExcel.js";
+import { appendRowsToExcel, readExcelPreview, readExistingEmails } from "./telegramExcel.js";
 import { parseTaskMessages, toMessageItems, countTaskBlocks, countBlocksWithQr } from "./telegramMessageParser.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
 import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./telegramErrors.js";
@@ -395,7 +395,8 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
 
     await telegramLog("info", "sync", "Parsing tasks + QR scan...", `blocks=${blocksToProcess}`);
 
-    const rows = await parseTaskMessages(
+    const existingEmails = await readExistingEmails();
+    const { rows, skippedDuplicateMessageIds } = await parseTaskMessages(
       items,
       processedIds,
       downloadImage,
@@ -404,16 +405,29 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
           await telegramLog("info", "sync", "Parse progress", `${done}/${total} blocks`);
         }
       },
+      existingEmails,
     );
     const withTwoFa = rows.length;
+
+    if (skippedDuplicateMessageIds.length > 0) {
+      await telegramLog(
+        "info",
+        "sync",
+        "Repeat Gmail tasks skipped",
+        `count=${skippedDuplicateMessageIds.length} msgIds`,
+      );
+    }
 
     await telegramLog("info", "sync", "Images downloaded", `count=${imagesDownloaded}`);
 
     const appended = await appendRowsToExcel(rows);
-    const allIds = rows.flatMap(r => r.messageIds);
+    const allIds = [
+      ...rows.flatMap(r => r.messageIds),
+      ...skippedDuplicateMessageIds,
+    ];
     await appendProcessedIds(allIds);
 
-    const skippedDuplicates = messages.filter(m => m.id && processedIds.has(m.id)).length;
+    const skippedDuplicates = skippedDuplicateMessageIds.length;
 
     await telegramLog(
       "info",
