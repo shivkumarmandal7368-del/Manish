@@ -8,6 +8,7 @@ import {
   parseCredentialsFromFile,
   type ParsedCredential,
 } from "@/lib/parseCredentialFile"
+import { apiFetch, isApiReachable } from "@/lib/apiBase"
 
 // Extended result type: adds "checking" in-flight status + per-account timing + original credentials
 type ExtBrowserResult = Omit<BrowserLoginResult, "status"> & {
@@ -679,7 +680,7 @@ function BrowserChecker({ action = "check" }: {
       if (reconnectTimer.current) { clearTimeout(reconnectTimer.current); reconnectTimer.current = null; }
       setConnStatus("connecting");
       try {
-        const res = await fetch(`/api/jobs/${id}`);
+        const res = await apiFetch(`/api/jobs/${id}`);
         if (!res.ok) { setConnStatus("disconnected"); return; }
         const { job } = await res.json();
         if (!job) { setConnStatus("disconnected"); return; }
@@ -791,7 +792,7 @@ function BrowserChecker({ action = "check" }: {
 
   const restoreJobFromServer = async (id: string) => {
     try {
-      const res = await fetch(`/api/jobs/${id}`);
+      const res = await apiFetch(`/api/jobs/${id}`);
       if (!res.ok) { setJobId(null); return; }
       const { job } = await res.json();
       if (!job) { setJobId(null); return; }
@@ -810,7 +811,7 @@ function BrowserChecker({ action = "check" }: {
     if (pausePollTimer.current) clearTimeout(pausePollTimer.current);
     pausePollTimer.current = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/jobs/${id}`);
+        const res = await apiFetch(`/api/jobs/${id}`);
         if (!res.ok) return;
         const { job } = await res.json();
         if (!job) return;
@@ -833,7 +834,7 @@ function BrowserChecker({ action = "check" }: {
     sseAbortRef.current = abort;
     (async () => {
       try {
-        const resp = await fetch(`/api/jobs/${id}/stream?since=${since}`, { signal: abort.signal });
+        const resp = await apiFetch(`/api/jobs/${id}/stream?since=${since}`, { signal: abort.signal });
         if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
         setConnStatus("connected");
         const reader = resp.body.getReader();
@@ -853,7 +854,7 @@ function BrowserChecker({ action = "check" }: {
         // Stream closed normally — re-fetch final job state so resumeReady is set
         // correctly for interrupted/paused jobs (e.g. after server restart).
         try {
-          const stateRes = await fetch(`/api/jobs/${id}`);
+          const stateRes = await apiFetch(`/api/jobs/${id}`);
           if (stateRes.ok) {
             const { job } = await stateRes.json();
             if (job) applyJobState(job);
@@ -877,7 +878,7 @@ function BrowserChecker({ action = "check" }: {
       if (activeJobIdRef.current !== id) return;
       setConnStatus("reconnecting");
       try {
-        const res = await fetch(`/api/jobs/${id}`);
+        const res = await apiFetch(`/api/jobs/${id}`);
         if (!res.ok) {
           // Server error — keep retrying
           if (activeJobIdRef.current === id) scheduleReconnect(id, attempt + 1);
@@ -910,7 +911,7 @@ function BrowserChecker({ action = "check" }: {
     if (reconnectTimer.current) { clearTimeout(reconnectTimer.current); reconnectTimer.current = null; }
     setConnStatus("connecting");
     try {
-      const res = await fetch(`/api/jobs/${currentId}`);
+      const res = await apiFetch(`/api/jobs/${currentId}`);
       if (!res.ok) { setConnStatus("disconnected"); return; }
       const { job } = await res.json();
       if (!job) { setConnStatus("disconnected"); return; }
@@ -993,44 +994,70 @@ function BrowserChecker({ action = "check" }: {
     });
   };
 
+  const runProxyCheck = async (): Promise<boolean> => {
+    const proxies = parseProxies(proxyText);
+    if (proxies.length === 0) {
+      setProxyCheckState("idle");
+      setProxyExitIp("");
+      setProxyCheckError("");
+      return true;
+    }
+
+    setProxyCheckState("checking");
+    setProxyExitIp("");
+    setProxyCheckError("");
+
+    const checkOneProxy = async (proxy: string, index: number) => {
+      try {
+        const res = await apiFetch("/api/proxy/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ proxy }),
+        });
+        const data = (await res.json()) as { ok: boolean; ip?: string; error?: string };
+        if (!res.ok && !data.error) {
+          return { idx: index + 1, ok: false as const, error: `API HTTP ${res.status}` };
+        }
+        return { idx: index + 1, ...data };
+      } catch {
+        const apiUp = await isApiReachable();
+        return {
+          idx: index + 1,
+          ok: false as const,
+          error: apiUp
+            ? "Proxy check request fail — dobara try karo"
+            : "API server band hai — Replit mein 'API Server' workflow START karo (port 8080). Tumhara proxy shayad theek hai!",
+        };
+      }
+    };
+
+    const proxyResults = await Promise.all(proxies.map((p, i) => checkOneProxy(p, i)));
+    const failed = proxyResults.filter((r) => !r.ok);
+    if (failed.length > 0) {
+      setProxyCheckState("fail");
+      setProxyCheckError(failed.map((f) => `Proxy ${f.idx}: ${f.error ?? "failed"}`).join(" | "));
+      return false;
+    }
+
+    setProxyCheckState("ok");
+    setProxyExitIp(proxyResults[0]?.ip ?? "");
+    return true;
+  };
+
+  const handleTestProxy = async () => {
+    if (parseProxies(proxyText).length === 0) return;
+    await runProxyCheck();
+  };
+
   const handleCheck = async () => {
     const credentials = getActiveCredentials();
     if (credentials.length === 0) return;
 
-    // ── Proxy readiness check ───────────────────────────────────────────────
-    // This only verifies that a proxy can be reached before starting a job. It
-    // is NOT the account's initial exit IP: each account locks and verifies its
-    // own Chrome exit IP after its sticky session is assigned.
     const proxies = parseProxies(proxyText);
     if (proxies.length > 0) {
-      setProxyCheckState("checking");
-      setProxyExitIp("");
-      setProxyCheckError("");
-      try {
-        // Check ALL proxies in parallel — not just the first one
-        const proxyResults: Array<{ idx: number; ok: boolean; ip?: string; error?: string }> = await Promise.all(
-          proxies.map((p, i) =>
-            fetch("/api/proxy/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ proxy: p }) })
-              .then(r => r.json() as Promise<{ ok: boolean; ip?: string; error?: string }>)
-              .then(d => ({ idx: i + 1, ...d }))
-              .catch(() => ({ idx: i + 1, ok: false as const, error: "Endpoint unreachable" }))
-          )
-        );
-        const failed = proxyResults.filter(r => !r.ok);
-        if (failed.length > 0) {
-          setProxyCheckState("fail");
-          setProxyCheckError(failed.map(f => `Proxy ${f.idx}: ${f.error ?? "failed"}`).join(" | "));
-          return; // ← BLOCK: do not start the job
-        }
-        setProxyCheckState("ok");
-        setProxyExitIp(proxyResults[0]?.ip ?? "");
-      } catch {
-        setProxyCheckState("fail");
-        setProxyCheckError("Proxy check endpoint unreachable");
-        return; // ← BLOCK
-      }
+      const proxyOk = await runProxyCheck();
+      if (!proxyOk) return;
     }
-    // ── End proxy readiness check ───────────────────────────────────────────
 
     // Build and persist credential map so exports survive page refresh
     const newCredsMap: Record<string, { password: string; totpSecret?: string }> = {};
@@ -1043,7 +1070,7 @@ function BrowserChecker({ action = "check" }: {
     setResults([]); setDebugLogs([]); setTotal(credentials.length); setReconnectedAt(null); setRestoredAt(null); setSelectedUnknown(new Set());
     setJobStatus("running"); setPauseRequested(false); setResumeReady(false);
     try {
-      const res = await fetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: buildBody(credentials) });
+      const res = await apiFetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: buildBody(credentials) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const { jobId: id } = await res.json();
       setJobId(id); activeJobIdRef.current = id; setIsRunning(true);
@@ -1056,7 +1083,7 @@ function BrowserChecker({ action = "check" }: {
     if (!currentId) return;
     setPauseRequested(true);
     try {
-      const res = await fetch(`/api/jobs/${currentId}/pause`, { method: "POST" });
+      const res = await apiFetch(`/api/jobs/${currentId}/pause`, { method: "POST" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
     } catch (e) {
       console.error("[BrowserChecker] pause:", e);
@@ -1069,13 +1096,13 @@ function BrowserChecker({ action = "check" }: {
     if (!currentId || !resumeReady) return;
     setResumeReady(false);
     try {
-      const res = await fetch(`/api/jobs/${currentId}/resume`, { method: "POST" });
+      const res = await apiFetch(`/api/jobs/${currentId}/resume`, { method: "POST" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setJobStatus("running");
       setIsRunning(true);
       // The previous paused stream has closed. Reconnect from the current
       // server event count so only new resume events are consumed.
-      const stateRes = await fetch(`/api/jobs/${currentId}`);
+      const stateRes = await apiFetch(`/api/jobs/${currentId}`);
       const { job } = await stateRes.json();
       connectToJobStream(currentId, job?.eventsCount ?? 0);
     } catch (e) {
@@ -1100,7 +1127,7 @@ function BrowserChecker({ action = "check" }: {
     const currentJobId = activeJobIdRef.current ?? jobId;
     activeJobIdRef.current = null;
     if (currentJobId) {
-      try { await fetch(`/api/jobs/${currentJobId}/cancel`, { method: "POST" }); } catch {}
+      try { await apiFetch(`/api/jobs/${currentJobId}/cancel`, { method: "POST" }); } catch {}
     }
 
     // 3. Wipe all LS keys — input, proxy, config, results, session — everything
@@ -1134,7 +1161,7 @@ function BrowserChecker({ action = "check" }: {
     appendModeRef.current = true;
     setTotal(t => t + creds.length);
     try {
-      const res = await fetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: buildBody(creds) });
+      const res = await apiFetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: buildBody(creds) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const { jobId: id } = await res.json();
       // Don't call setJobId — keep the original jobId in localStorage so a
@@ -1529,10 +1556,26 @@ function BrowserChecker({ action = "check" }: {
               )}
               {proxyCheckState === "fail" && (
                 <div className="rounded-md border border-red-500/40 bg-red-500/5 px-3 py-2 text-[11px] font-mono text-red-300 space-y-1">
-                  <p className="font-semibold">❌ Proxy fail — check ROKA GAYA</p>
+                  <p className="font-semibold">❌ Proxy check fail</p>
                   <p className="text-red-300/70 break-all">{proxyCheckError}</p>
-                  <p className="text-red-400/50 mt-1">ProxyScrape dashboard se sahi password daalo, phir dobara try karo</p>
+                  {proxyCheckError.includes("API server band") ? (
+                    <p className="text-red-400/50 mt-1">Replit → Workflows → &quot;API Server&quot; run karo. ProxyScrape data (149 MB) alag cheez hai — pehle backend chalu hona zaroori hai.</p>
+                  ) : (
+                    <p className="text-red-400/50 mt-1">ProxyScrape dashboard se credentials verify karo, phir TEST PROXY dabao.</p>
+                  )}
                 </div>
+              )}
+              {parseProxies(proxyText).length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-full font-mono text-[11px] uppercase tracking-wider"
+                  onClick={handleTestProxy}
+                  disabled={isChecking || proxyCheckState === "checking"}
+                >
+                  {proxyCheckState === "checking" ? "Testing proxy…" : "Test proxy"}
+                </Button>
               )}
             </div>
 
