@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { apiFetch, apiUrl } from "@/lib/apiBase";
+import { apiFetch, apiUrl, isApiReachable, normalizePhone, parseApiJson } from "@/lib/apiBase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -34,10 +34,16 @@ export function TelegramToExcel() {
 
   const refreshStatus = useCallback(async () => {
     try {
+      const reachable = await isApiReachable();
+      if (!reachable) {
+        setError("API server reach nahi ho rahi — Replit mein API Server restart karo.");
+        return;
+      }
       const res = await apiFetch("/api/telegram/status");
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as TelegramStatus;
+      const data = await parseApiJson<TelegramStatus>(res);
+      if (!res.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
       setStatus(data);
+      setError("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Status load failed");
     }
@@ -56,11 +62,11 @@ export function TelegramToExcel() {
         body: JSON.stringify({
           apiId: Number(apiId),
           apiHash: apiHash.trim(),
-          chatTarget: chatTarget.trim(),
-          ...(phone.trim() ? { phone: phone.trim() } : {}),
+          chatTarget: chatTarget.trim().replace(/^@/, ""),
+          ...(phone.trim() ? { phone: normalizePhone(phone) } : {}),
         }),
       });
-      const data = await res.json();
+      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setInfo("Config save ho gayi. Ab Telegram code bhejo.");
       await refreshStatus();
@@ -76,15 +82,21 @@ export function TelegramToExcel() {
       setError("Phone number daalo (+91...)");
       return;
     }
+    const normalizedPhone = normalizePhone(phone);
+    setPhone(normalizedPhone);
     setLoading(true);
     setError("");
     try {
+      const reachable = await isApiReachable();
+      if (!reachable) {
+        throw new Error("API server reach nahi ho rahi — Replit mein API Server workflow restart karo.");
+      }
       const res = await apiFetch("/api/telegram/auth/send-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: phone.trim() }),
+        body: JSON.stringify({ phone: normalizedPhone }),
       });
-      const data = await res.json();
+      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setInfo("Telegram ne code bheja — app mein check karo.");
       await refreshStatus();
@@ -104,7 +116,7 @@ export function TelegramToExcel() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code: code.trim() }),
       });
-      const data = await res.json();
+      const data = await parseApiJson<{ needsPassword?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       if (data.needsPassword) {
         setInfo("Telegram 2FA password chahiye — neeche daalo.");
@@ -128,7 +140,7 @@ export function TelegramToExcel() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ password: telegramPassword }),
       });
-      const data = await res.json();
+      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setInfo("Login complete! Ab SYNC dabao.");
       await refreshStatus();
@@ -149,9 +161,9 @@ export function TelegramToExcel() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ limit: 300 }),
       });
-      const data = await res.json();
+      const data = await parseApiJson<{ appended?: number; scanned?: number; skippedDuplicates?: number; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setInfo(`${data.appended} nayi row Excel mein append hui (${data.scanned} messages scan, ${data.skippedDuplicates} duplicate skip).`);
+      setInfo(`${data.appended ?? 0} nayi row Excel mein append hui (${data.scanned ?? 0} messages scan, ${data.skippedDuplicates ?? 0} duplicate skip).`);
       await refreshStatus();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Sync failed");

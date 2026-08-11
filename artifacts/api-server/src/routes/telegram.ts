@@ -48,8 +48,17 @@ router.post("/telegram/auth/send-code", async (req, res) => {
     return;
   }
 
+  const normalized = String(phone).trim().replace(/[\s\-()]/g, "");
+  const withPlus = normalized.startsWith("+")
+    ? normalized
+    : /^91\d{10}$/.test(normalized)
+      ? `+${normalized}`
+      : /^\d{10}$/.test(normalized)
+        ? `+91${normalized}`
+        : normalized;
+
   try {
-    await sendTelegramCode(String(phone).trim());
+    await sendTelegramCode(withPlus);
     res.json({ ok: true });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });

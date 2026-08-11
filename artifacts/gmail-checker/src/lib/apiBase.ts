@@ -1,8 +1,7 @@
 /**
- * Replit exposes the API server on port 80 (internal 8080) while the Vite UI
- * runs on port 5173. Mobile browsers hitting :5173 cannot reach /api through
- * the Vite dev proxy when that workflow is down or the proxy path fails — so we
- * call the API on the host's default port instead (CORS is enabled server-side).
+ * Replit: UI on :5173, API on /api (port 8080 internal).
+ * Mobile browsers may need same-origin (Vite proxy) OR default-port routing.
+ * Static web fallback can return index.html for /api — detect and retry.
  */
 export function resolveApiBase(): string {
   if (typeof window === "undefined") return "";
@@ -21,24 +20,60 @@ export function resolveApiBase(): string {
   return "";
 }
 
-/** Build an absolute or same-origin API path. */
+function normalizePath(path: string): string {
+  return path.startsWith("/") ? path : `/${path}`;
+}
+
+/** Ordered API URL candidates — first working JSON endpoint wins. */
+export function getApiUrlCandidates(path: string): string[] {
+  const normalized = normalizePath(path);
+  if (typeof window === "undefined") return [normalized];
+
+  const { hostname, port, protocol, origin } = window.location;
+  const isReplitHost =
+    hostname.endsWith(".repl.co") ||
+    hostname.endsWith(".replit.dev") ||
+    hostname.endsWith(".replit.app") ||
+    hostname.endsWith(".pike.replit.dev");
+
+  const candidates: string[] = [];
+
+  // Same-origin — Vite dev proxy forwards /api → localhost:8080
+  candidates.push(`${origin}${normalized}`);
+
+  if (isReplitHost && port === "5173") {
+    // Replit deployment router — /api may be on default HTTPS port
+    candidates.push(`${protocol}//${hostname}${normalized}`);
+  }
+
+  // Relative fallback (same host as current page)
+  candidates.push(normalized);
+
+  return [...new Set(candidates)];
+}
+
+/** Build primary API URL (first candidate). */
 export function apiUrl(path: string): string {
-  const base = resolveApiBase();
-  const normalized = path.startsWith("/") ? path : `/${path}`;
-  return base ? `${base}${normalized}` : normalized;
+  return getApiUrlCandidates(path)[0] ?? normalizePath(path);
+}
+
+async function responseLooksLikeHtml(res: Response): Promise<boolean> {
+  const type = res.headers.get("content-type") ?? "";
+  if (type.includes("text/html")) return true;
+  try {
+    const peek = await res.clone().text();
+    return peek.trimStart().startsWith("<!");
+  } catch {
+    return false;
+  }
 }
 
 /** Quick liveness probe — used to separate API-down from proxy-down errors. */
 export async function isApiReachable(): Promise<boolean> {
-  const candidates = [apiUrl("/api/healthz")];
-  if (resolveApiBase()) {
-    candidates.push("/api/healthz");
-  }
-
-  for (const url of candidates) {
+  for (const url of getApiUrlCandidates("/api/healthz")) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-      if (res.ok) return true;
+      if (res.ok && !(await responseLooksLikeHtml(res))) return true;
     } catch {
       // try next candidate
     }
@@ -50,5 +85,46 @@ export async function apiFetch(
   path: string,
   init?: RequestInit,
 ): Promise<Response> {
-  return fetch(apiUrl(path), init);
+  const candidates = getApiUrlCandidates(path);
+  let lastResponse: Response | null = null;
+
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url, init);
+      if (await responseLooksLikeHtml(res)) {
+        lastResponse = res;
+        continue;
+      }
+      return res;
+    } catch {
+      // try next candidate
+    }
+  }
+
+  if (lastResponse) return lastResponse;
+  throw new Error("API server reach nahi ho rahi — Replit mein API Server workflow restart karo");
+}
+
+/** Parse JSON safely; show clear error when HTML/error page returned. */
+export async function parseApiJson<T>(res: Response): Promise<T> {
+  const text = await res.text();
+  if (text.trimStart().startsWith("<!")) {
+    throw new Error(
+      "API ne HTML return kiya (server down ya purana deploy). Replit mein Pull + API Server restart karo.",
+    );
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(text.slice(0, 120) || `Invalid server response (HTTP ${res.status})`);
+  }
+}
+
+/** Normalize Indian phone numbers to E.164 (+91...). */
+export function normalizePhone(phone: string): string {
+  const trimmed = phone.trim().replace(/[\s\-()]/g, "");
+  if (trimmed.startsWith("+")) return trimmed;
+  if (/^91\d{10}$/.test(trimmed)) return `+${trimmed}`;
+  if (/^\d{10}$/.test(trimmed)) return `+91${trimmed}`;
+  return trimmed;
 }
