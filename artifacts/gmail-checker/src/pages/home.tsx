@@ -1263,7 +1263,7 @@ function BrowserChecker({ action = "check" }: {
                   disabled={isChecking}
                 />
                 <p className="text-[10px] text-muted-foreground/70 font-mono leading-relaxed">
-                  Login seedha <span className="text-primary">myaccount.google.com/apppasswords</span> se hoga, phir naya App Password create hoga.
+                  Pehle <span className="text-primary">myaccount.google.com/apppasswords</span> khulega → login hoga → sign-in ke baad seedha App Password section open hoga.
                 </p>
               </div>
             )}

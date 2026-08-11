@@ -2225,12 +2225,6 @@ def normalize_app_password(value: object) -> str | None:
 
 
 APP_PASSWORD_URL = "https://myaccount.google.com/apppasswords"
-APP_PASSWORD_SIGNIN_URL = (
-    "https://accounts.google.com/v3/signin/identifier"
-    "?continue=https%3A%2F%2Fmyaccount.google.com%2Fapppasswords"
-    "&followup=https%3A%2F%2Fmyaccount.google.com%2Fapppasswords"
-    "&flowName=GlifWebSignIn&flowEntry=ServiceLogin"
-)
 
 APP_PASSWORD_UNAVAILABLE_MARKERS = (
     "2-step verification is required",
@@ -3513,8 +3507,8 @@ def _do_login(
     # ── Step 1: Navigate to sign-in entry point ─────────────────────────────
     debug_step("Google")
     if login_target == "app_password":
-        log(f"{email} — Step 1: navigating to Google sign-in for App Passwords")
-        _entry_url = APP_PASSWORD_SIGNIN_URL
+        log(f"{email} — Step 1: opening myaccount.google.com/apppasswords (sign-in then App Passwords)")
+        _entry_url = APP_PASSWORD_URL
     else:
         log(f"{email} — Step 1: navigating to Gmail sign-in page")
         _entry_url = (
