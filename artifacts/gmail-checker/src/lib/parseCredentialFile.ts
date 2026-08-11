@@ -161,3 +161,72 @@ export function credentialsToInputText(credentials: ParsedCredential[]): string 
     .map(c => [c.email, c.password, c.totp].filter(Boolean).join(":"))
     .join("\n");
 }
+
+export type SmtpEntry = {
+  series: number;
+  email: string;
+  password?: string;
+  totp?: string;
+};
+
+/** Strip leading list markers such as `1.`, `2)`, or `3:` from a pasted line. */
+export function stripSeriesPrefix(line: string): string {
+  return line.trim().replace(/^\d+[\.\)\:\-\s]+/, "").trim();
+}
+
+function parseCredentialLine(line: string): { email: string; password?: string; totp?: string } | null {
+  const cleaned = stripSeriesPrefix(line);
+  if (!cleaned) return null;
+
+  if (!cleaned.includes(":")) {
+    const email = cleaned.trim();
+    if (!email.includes("@")) return null;
+    return { email };
+  }
+
+  const parts = cleaned.split(":");
+  if (parts.length < 2) return null;
+  const email = parts[0]?.trim() ?? "";
+  if (!email) return null;
+
+  if (parts.length === 2) {
+    const password = parts[1]?.trim() ?? "";
+    return password ? { email, password } : { email };
+  }
+
+  const password = parts.slice(1, -1).join(":").trim();
+  const totp = parts[parts.length - 1]?.replace(/\s+/g, "").trim();
+  return {
+    email,
+    password,
+    ...(totp ? { totp } : {}),
+  };
+}
+
+/** Parse SMTP checker input — supports plain emails or email:pass:2fa rows. */
+export function parseSmtpPayload(text: string): SmtpEntry[] {
+  const lines = text.split(/\n+/).map(line => line.trim()).filter(Boolean);
+  const entries: SmtpEntry[] = [];
+
+  lines.forEach((line, index) => {
+    const parsed = parseCredentialLine(line);
+    if (!parsed?.email) return;
+    entries.push({
+      series: index + 1,
+      email: parsed.email,
+      ...(parsed.password ? { password: parsed.password } : {}),
+      ...(parsed.totp ? { totp: parsed.totp } : {}),
+    });
+  });
+
+  return entries;
+}
+
+export function formatSmtpPayloadWithSeries(entries: SmtpEntry[]): string {
+  return entries
+    .map(entry => {
+      const payload = [entry.email, entry.password, entry.totp].filter(Boolean).join(":");
+      return `${entry.series}. ${payload}`;
+    })
+    .join("\n");
+}

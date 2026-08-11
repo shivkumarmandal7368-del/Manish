@@ -1,12 +1,15 @@
 import React, { useState, useEffect, useRef } from "react"
 import * as XLSX from "xlsx"
-import { useCheckEmails, useGetEmailStats, useLoginCheckEmails } from "@workspace/api-client-react"
+import { useGetEmailStats, useLoginCheckEmails } from "@workspace/api-client-react"
 import type { EmailResult, EmailStats, LoginResult, BrowserLoginResult } from "@workspace/api-client-react"
 import { getBrowserResultCategory } from "@/lib/browserResultCategory"
 import {
   credentialsToInputText,
   parseCredentialsFromFile,
+  parseSmtpPayload,
+  formatSmtpPayloadWithSeries,
   type ParsedCredential,
+  type SmtpEntry,
 } from "@/lib/parseCredentialFile"
 import { apiFetch, isApiReachable } from "@/lib/apiBase"
 
@@ -156,47 +159,126 @@ export default function Home() {
 }
 
 /* ───────────────────────── SMTP CHECKER ───────────────────────── */
+type SmtpRowResult = EmailResult & {
+  series: number;
+  password?: string;
+  totpSecret?: string;
+};
+
 function SmtpChecker() {
   const [inputText, setInputText] = useState("");
-  const [results, setResults] = useState<EmailResult[]>([]);
+  const [results, setResults] = useState<SmtpRowResult[]>([]);
   const [stats, setStats] = useState<EmailStats | null>(null);
   const [filter, setFilter] = useState<SmtpFilter>("all");
   const [progress, setProgress] = useState(0);
+  const [isChecking, setIsChecking] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const credentialFileRef = useRef<HTMLInputElement | null>(null);
+  const entriesRef = useRef<SmtpEntry[]>([]);
 
-  const checkEmailsMutation = useCheckEmails();
   const getStatsMutation = useGetEmailStats();
 
-  const handleCheck = () => {
-    if (!inputText.trim()) return;
-    const rawEmails = inputText.split(/[\n,]+/).map(e => e.trim()).filter(Boolean);
-    if (rawEmails.length === 0) return;
-    setResults([]); setStats(null); setFilter("all"); setProgress(10);
-    const iv = setInterval(() => setProgress(p => Math.min(p + 10, 90)), 500);
-    checkEmailsMutation.mutate(
-      { data: { emails: rawEmails } },
-      {
-        onSuccess: (data: any) => {
-          clearInterval(iv); setProgress(100); setResults(data.results);
-          getStatsMutation.mutate({ data: { results: data.results } }, { onSuccess: setStats });
-        },
-        onError: () => { clearInterval(iv); setProgress(0); }
-      }
-    );
+  const handleCheck = async () => {
+    const entries = parseSmtpPayload(inputText);
+    if (entries.length === 0) return;
+
+    entriesRef.current = entries;
+    setInputText(formatSmtpPayloadWithSeries(entries));
+    setResults([]);
+    setStats(null);
+    setFilter("all");
+    setProgress(10);
+    setIsChecking(true);
+
+    const iv = setInterval(() => setProgress(p => Math.min(p + 8, 90)), 400);
+    try {
+      const res = await apiFetch("/api/emails/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          emails: entries.map(e => e.email),
+          credentials: entries
+            .filter(e => e.password)
+            .map(e => ({ email: e.email, password: e.password })),
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json() as { results: EmailResult[] };
+      const entryByEmail = new Map(entries.map(e => [e.email.toLowerCase(), e]));
+      const enriched: SmtpRowResult[] = (data.results ?? []).map((row, idx) => {
+        const entry = entryByEmail.get(row.email.toLowerCase()) ?? entries[idx];
+        return {
+          ...row,
+          series: entry?.series ?? idx + 1,
+          password: entry?.password,
+          totpSecret: entry?.totp,
+        };
+      });
+      setResults(enriched);
+      getStatsMutation.mutate({ data: { results: data.results } }, { onSuccess: setStats });
+      setProgress(100);
+    } catch {
+      setProgress(0);
+    } finally {
+      clearInterval(iv);
+      setIsChecking(false);
+    }
   };
 
-  const handleExport = () => {
-    const rows = (filter === "all" ? results : results.filter(r => r.status === filter));
+  const handleCredentialUpload = async (file: File) => {
+    try {
+      const credentials = await parseCredentialsFromFile(file);
+      if (credentials.length === 0) throw new Error("Excel/CSV mein koi valid row nahi mili");
+      const entries: SmtpEntry[] = credentials.map((c, index) => ({
+        series: index + 1,
+        email: c.email,
+        password: c.password,
+        ...(c.totp ? { totp: c.totp } : {}),
+      }));
+      entriesRef.current = entries;
+      setInputText(formatSmtpPayloadWithSeries(entries));
+      setUploadedFileName(file.name);
+      setUploadError("");
+    } catch (error) {
+      setUploadError(error instanceof Error ? error.message : "File read nahi ho payi");
+      setUploadedFileName(null);
+    }
+  };
+
+  const handleExportTxt = () => {
+    const rows = filter === "all" ? results : results.filter(r => r.status === filter);
     download(
-      rows.map(r => [r.email, r.status, r.smtpCode || "", r.reason || ""].join(":")).join("\n"),
-      `emails_${filter}.txt`
+      rows
+        .sort((a, b) => a.series - b.series)
+        .map(r => [r.series, r.email, r.status, r.smtpCode || "", r.reason || ""].join(":"))
+        .join("\n"),
+      `smtp_${filter}.txt`,
     );
   };
 
-  const filtered = filter === "all" ? results : results.filter(r => r.status === filter);
+  const downloadSmtpValidExcel = () => {
+    const valid = results
+      .filter(r => r.status === "valid")
+      .sort((a, b) => a.series - b.series);
+    const headers = ["#", "Email", "Password", "2FA"];
+    const data = valid.map(r => [r.series, r.email, r.password ?? "", r.totpSecret ?? ""]);
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Valid SMTP");
+    const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+    downloadBlob(
+      new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
+      "smtp_valid.xlsx",
+    );
+  };
+
+  const filtered = (filter === "all" ? results : results.filter(r => r.status === filter))
+    .sort((a, b) => a.series - b.series);
+  const validCount = results.filter(r => r.status === "valid").length;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      {/* Input */}
       <div className="lg:col-span-1">
         <Card className="border-border bg-card/50">
           <CardHeader className="pb-3">
@@ -204,20 +286,55 @@ function SmtpChecker() {
           </CardHeader>
           <CardContent className="space-y-4">
             <Textarea
-              placeholder={"email1@gmail.com\nemail2@gmail.com"}
-              className="min-h-[280px] resize-y bg-background/50 font-mono text-sm leading-relaxed"
+              placeholder={"email@gmail.com:password:2FA_SECRET\nya sirf email@gmail.com"}
+              className="min-h-[240px] resize-y bg-background/50 font-mono text-sm leading-relaxed"
               value={inputText}
-              onChange={e => setInputText(e.target.value)}
+              onChange={e => { setInputText(e.target.value); setUploadError(""); }}
+              disabled={isChecking}
             />
+            <p className="text-[10px] text-muted-foreground/80 font-mono leading-relaxed">
+              Gmail + password upload par <span className="text-primary">smtp.gmail.com</span> se SMTP auth check hoga.
+              Sirf email ho to MX/port-25 probe. Lines auto-number: 1, 2, 3…
+            </p>
+            <input
+              ref={credentialFileRef}
+              type="file"
+              accept=".xlsx,.xls,.csv,.txt"
+              className="hidden"
+              onChange={e => {
+                const file = e.target.files?.[0];
+                if (file) void handleCredentialUpload(file);
+                e.target.value = "";
+              }}
+            />
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="font-mono text-xs"
+                onClick={() => credentialFileRef.current?.click()}
+                disabled={isChecking}
+              >
+                <Upload className="w-3 h-3 mr-2" />UPLOAD EXCEL
+              </Button>
+              {uploadedFileName && (
+                <span className="text-[10px] font-mono text-green-400/80 self-center truncate max-w-[180px]">
+                  {uploadedFileName}
+                </span>
+              )}
+            </div>
+            {uploadError && (
+              <p className="text-[11px] font-mono text-red-400/90">{uploadError}</p>
+            )}
             <Button className="w-full font-mono font-medium tracking-wide" size="lg"
-              onClick={handleCheck} disabled={checkEmailsMutation.isPending || !inputText.trim()}>
-              {checkEmailsMutation.isPending ? "VERIFYING..." : "INITIATE SCAN"}
+              onClick={handleCheck} disabled={isChecking || !inputText.trim()}>
+              {isChecking ? "VERIFYING..." : "INITIATE SCAN"}
             </Button>
           </CardContent>
         </Card>
       </div>
 
-      {/* Results */}
       <div className="lg:col-span-2 space-y-5">
         <div className="grid grid-cols-3 md:grid-cols-6 gap-3">
           <StatCard title="TOTAL" value={stats?.total ?? 0} />
@@ -228,7 +345,7 @@ function SmtpChecker() {
           <StatCard title="UNKNOWN" value={stats?.unknown ?? 0} trend="unknown" icon={<HelpCircle className="w-4 h-4" />} />
         </div>
 
-        {checkEmailsMutation.isPending && (
+        {isChecking && (
           <div className="space-y-2">
             <div className="flex justify-between text-xs font-mono text-muted-foreground uppercase tracking-wider">
               <span>Establishing SMTP Handshakes...</span><span>{progress}%</span>
@@ -244,9 +361,20 @@ function SmtpChecker() {
                 <FilterButton key={f} active={filter === f} onClick={() => setFilter(f)}>{f.replace("_"," ").toUpperCase()}</FilterButton>
               ))}
             </div>
-            <Button variant="outline" size="sm" onClick={handleExport} disabled={results.length === 0} className="font-mono text-xs h-8">
-              <Download className="w-3 h-3 mr-2" />EXPORT .TXT
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" onClick={handleExportTxt} disabled={results.length === 0} className="font-mono text-xs h-8">
+                <Download className="w-3 h-3 mr-2" />EXPORT .TXT
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={downloadSmtpValidExcel}
+                disabled={validCount === 0}
+                className="font-mono text-xs h-8 border-green-500/40 text-green-400 hover:bg-green-500/10"
+              >
+                <Download className="w-3 h-3 mr-2" />VALID .XLSX ({validCount})
+              </Button>
+            </div>
           </div>
           <div className="flex-1 overflow-auto">
             {results.length > 0 ? (
@@ -262,9 +390,9 @@ function SmtpChecker() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filtered.map((r, idx) => (
-                    <TableRow key={idx} className="font-mono text-sm">
-                      <TableCell className="text-center text-muted-foreground/50 text-xs tabular-nums sticky left-0 bg-card/80 backdrop-blur-sm">{idx + 1}</TableCell>
+                  {filtered.map((r) => (
+                    <TableRow key={`${r.series}-${r.email}`} className="font-mono text-sm">
+                      <TableCell className="text-center text-muted-foreground/80 text-xs tabular-nums sticky left-0 bg-card/80 backdrop-blur-sm font-semibold">{r.series}</TableCell>
                       <TableCell className="font-medium text-foreground/90">{r.email}</TableCell>
                       <TableCell><StatusBadge status={r.status} /></TableCell>
                       <TableCell className="text-muted-foreground">{r.smtpCode || "—"}</TableCell>
