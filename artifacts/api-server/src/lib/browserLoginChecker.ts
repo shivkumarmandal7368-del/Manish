@@ -1,7 +1,7 @@
 import { execSync, spawn, type ChildProcess } from "child_process";
 import { join } from "path";
 import { generateTOTP } from "./totp.js";
-import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "./proxyPolicy.js";
+import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE, MAX_DATACENTER_EXIT_RETRIES } from "./proxyPolicy.js";
 
 // Python script lives at artifacts/api-server/gmail_uc_checker.py.
 // __dirname is set by esbuild banner to the directory of the built file
@@ -12,6 +12,16 @@ const PYTHON_SCRIPT = join(__dirname, "..", "gmail_uc_checker.py");
 // each up to ~120 s → worst-case ~480 s. Use 600 s so all retries can complete.
 const TIMEOUT_MS = 600_000;
 const MAX_AUTOMATION_RETRIES = 3;
+
+function isDatacenterExit(result: BrowserLoginResult): boolean {
+  const reason = (result.reason ?? "").toLowerCase();
+  if (result.ipInfo?.hosting === true) return true;
+  return (
+    reason.includes("datacenter")
+    || reason.includes("hosting exit ip")
+    || reason.includes("hosting ip detected")
+  );
+}
 
 function isAutomationBlock(result: BrowserLoginResult): boolean {
   const reason = (result.reason ?? "").toLowerCase();
@@ -506,7 +516,7 @@ export async function browserLoginCheck(
       let result: BrowserLoginResult | null = null;
       let lastPreparedProxy: ReturnType<typeof prepareAccountProxy> | undefined;
 
-      for (let attempt = 0; attempt < MAX_AUTOMATION_RETRIES; attempt++) {
+      for (let attempt = 0; attempt < MAX_DATACENTER_EXIT_RETRIES; attempt++) {
         if (signal?.aborted) break;
 
         // Inject a unique sticky-session ID so the entire Chrome login for this
@@ -523,7 +533,7 @@ export async function browserLoginCheck(
         console.log(
           `[BROWSER] Account → proxy slot ${
             proxies && proxies.length > 0 ? (idx % proxies.length) + 1 : "single"
-          } | sticky=${preparedProxy?.stickyMode ?? "none"} | session=${preparedProxy?.sessionId ?? "none"} | fresh=${useFreshProfile} | attempt=${attempt + 1}/${MAX_AUTOMATION_RETRIES}`,
+          } | sticky=${preparedProxy?.stickyMode ?? "none"} | session=${preparedProxy?.sessionId ?? "none"} | fresh=${useFreshProfile} | attempt=${attempt + 1}/${MAX_DATACENTER_EXIT_RETRIES}`,
         );
 
         if (attempt === 0) {
@@ -544,19 +554,6 @@ export async function browserLoginCheck(
               : "Account browser check started",
             ...(preparedProxy?.sessionId ? { sessionId: preparedProxy.sessionId } : {}),
             ...proxyDescription,
-          });
-        } else {
-          onDebug?.({
-            timestamp: Date.now(),
-            account: cred.email,
-            level: "warn",
-            category: "account",
-            event: "automation_retry",
-            message: `Google automation block — retry ${attempt + 1}/${MAX_AUTOMATION_RETRIES} with fresh proxy session + device`,
-            retry: attempt,
-            retries: MAX_AUTOMATION_RETRIES,
-            ...(preparedProxy?.sessionId ? { sessionId: preparedProxy.sessionId } : {}),
-            ...describeProxy(assignedProxy),
           });
         }
 
@@ -580,8 +577,45 @@ export async function browserLoginCheck(
           }),
         );
 
-        if (!isAutomationBlock(result) || attempt === MAX_AUTOMATION_RETRIES - 1) break;
-        await sleep(2000 + attempt * 1500);
+        const datacenterExit = isDatacenterExit(result);
+        const automationBlock = isAutomationBlock(result);
+
+        if (datacenterExit && attempt < MAX_DATACENTER_EXIT_RETRIES - 1) {
+          onDebug?.({
+            timestamp: Date.now(),
+            account: cred.email,
+            level: "warn",
+            category: "proxy",
+            event: "datacenter_retry",
+            message: `Datacenter proxy IP aaya — retry ${attempt + 1}/${MAX_DATACENTER_EXIT_RETRIES} with naya residential exit`,
+            retry: attempt + 1,
+            retries: MAX_DATACENTER_EXIT_RETRIES,
+            ip: result.exitIp,
+            ...(preparedProxy?.sessionId ? { sessionId: preparedProxy.sessionId } : {}),
+            ...describeProxy(assignedProxy),
+          });
+          await sleep(1000 + attempt * 500);
+          continue;
+        }
+
+        if (automationBlock && attempt < MAX_AUTOMATION_RETRIES - 1) {
+          onDebug?.({
+            timestamp: Date.now(),
+            account: cred.email,
+            level: "warn",
+            category: "account",
+            event: "automation_retry",
+            message: `Google automation block — retry ${attempt + 1}/${MAX_AUTOMATION_RETRIES} with fresh proxy session + device`,
+            retry: attempt + 1,
+            retries: MAX_AUTOMATION_RETRIES,
+            ...(preparedProxy?.sessionId ? { sessionId: preparedProxy.sessionId } : {}),
+            ...describeProxy(assignedProxy),
+          });
+          await sleep(2000 + attempt * 1500);
+          continue;
+        }
+
+        break;
       }
 
       const finalResult = result ?? {

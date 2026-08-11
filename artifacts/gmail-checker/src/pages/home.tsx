@@ -1014,7 +1014,15 @@ function BrowserChecker({ action = "check" }: {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ proxy }),
         });
-        const data = (await res.json()) as { ok: boolean; ip?: string; error?: string };
+        const data = (await res.json()) as {
+          ok: boolean;
+          ip?: string;
+          error?: string;
+          hosting?: boolean;
+          mobile?: boolean;
+          isp?: string;
+          attempts?: number;
+        };
         if (!res.ok && !data.error) {
           return { idx: index + 1, ok: false as const, error: `API HTTP ${res.status}` };
         }
@@ -1040,7 +1048,11 @@ function BrowserChecker({ action = "check" }: {
     }
 
     setProxyCheckState("ok");
-    setProxyExitIp(proxyResults[0]?.ip ?? "");
+    const first = proxyResults[0];
+    const attemptNote = first?.attempts && first.attempts > 1
+      ? ` (${first.attempts} attempts — datacenter IP skip karke residential mila)`
+      : "";
+    setProxyExitIp(`${first?.ip ?? ""}${attemptNote}`);
     return true;
   };
 
@@ -1549,13 +1561,13 @@ function BrowserChecker({ action = "check" }: {
               {proxyCheckState === "checking" && (
                 <div className="rounded-md border border-blue-500/30 bg-blue-500/5 px-3 py-2 text-[11px] font-mono text-blue-300 flex items-center gap-2">
                   <span className="animate-spin inline-block">⟳</span>
-                  Proxy check chal raha hai… (12s max)
+                  Proxy check chal raha hai… (datacenter IP aaye to auto-retry, 3 min max)
                 </div>
               )}
               {proxyCheckState === "ok" && (
                 <div className="rounded-md border border-green-500/40 bg-green-500/5 px-3 py-2 text-[11px] font-mono text-green-300 space-y-0.5">
                   <p className="font-semibold">✅ Proxy working — exit IP: <span className="text-green-200">{proxyExitIp}</span></p>
-                  <p className="text-green-400/60">Sirf is proxy IP se Gmail check hoga — Replit datacenter IP use nahi hoga</p>
+                  <p className="text-green-400/60">Sirf residential proxy IP se Gmail check hoga — datacenter IP aaye to auto-retry (10 tak)</p>
                 </div>
               )}
               {proxyCheckState === "fail" && (

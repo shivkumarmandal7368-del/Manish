@@ -2837,10 +2837,39 @@ def check_gmail(
             _initial_geo = geo_lookup_ip(exit_ip)
             apply_geo_to_fingerprint(fp, _initial_geo, profile_dir)
             if _initial_geo and _initial_geo.get("hosting"):
-                raise ValueError(
-                    f"Datacenter/hosting exit IP detected ({exit_ip}) — "
-                    "residential/mobile proxy lagao, Replit IP se check nahi hoga"
+                debug_event(
+                    "proxy",
+                    f"Datacenter exit IP detected ({exit_ip}) — auto-retrying with fresh proxy connection",
+                    "warn",
+                    event="datacenter_exit_ip",
+                    ip=exit_ip,
+                    sessionId=_proxy_session_id,
                 )
+                try:
+                    driver.quit()
+                except Exception:
+                    pass
+                _cleanup(proxy_ext_path, _xvfb_proc)
+                try:
+                    fcntl.flock(_session_lock_fd, fcntl.LOCK_UN)
+                    _session_lock_fd.close()
+                except Exception:
+                    pass
+                return {
+                    "status": "unknown",
+                    "reason": (
+                        f"Datacenter exit IP detected ({exit_ip}) — "
+                        "auto-retrying with fresh residential proxy connection"
+                    ),
+                    "totpCode": totp_code,
+                    "exitIp": exit_ip,
+                    "fingerprint": fp_summary,
+                    "ipInfo": {
+                        k: _initial_geo.get(k)
+                        for k in ("ip", "isp", "org", "mobile", "proxy", "hosting", "city", "region", "country")
+                        if _initial_geo.get(k) is not None
+                    },
+                }
             if _initial_geo:
                 log(
                     "Verified exit-IP metadata recorded; browser locale remains pinned → "

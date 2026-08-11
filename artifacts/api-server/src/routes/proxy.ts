@@ -23,7 +23,7 @@ router.post("/proxy/check", (req, res) => {
   }
 
   const script = `
-import sys, json, requests
+import sys, json, requests, time
 from urllib.parse import urlsplit, urlunsplit
 
 raw_proxy_url = sys.stdin.readline().strip()
@@ -40,51 +40,72 @@ if not parts.hostname:
 if parts.scheme.lower() not in ("http", "https"):
     raise ValueError("Only HTTP proxy URLs are supported")
 proxy_url = urlunsplit(("http", parts.netloc, parts.path, parts.query, parts.fragment))
-try:
-    r = requests.get(
-        "https://api.ipify.org?format=json",
-        proxies={"http": proxy_url, "https": proxy_url},
-        timeout=12,
-    )
-    r.raise_for_status()
-    ip = r.json().get("ip", "unknown")
-    hosting = False
-    mobile = False
-    isp = None
+MAX_DC_RETRIES = 10
+last_err = None
+for attempt in range(1, MAX_DC_RETRIES + 1):
     try:
-        geo = requests.get(
-            f"http://ip-api.com/json/{ip}?fields=status,hosting,mobile,isp",
-            timeout=8,
+        r = requests.get(
+            "https://api.ipify.org?format=json",
+            proxies={"http": proxy_url, "https": proxy_url},
+            timeout=12,
         )
-        if geo.ok:
-            g = geo.json()
-            if g.get("status") == "success":
-                hosting = bool(g.get("hosting"))
-                mobile = bool(g.get("mobile"))
-                isp = g.get("isp")
-    except Exception:
-        pass
-    if hosting:
+        r.raise_for_status()
+        ip = r.json().get("ip", "unknown")
+        hosting = False
+        mobile = False
+        isp = None
+        try:
+            geo = requests.get(
+                f"http://ip-api.com/json/{ip}?fields=status,hosting,mobile,isp",
+                timeout=8,
+            )
+            if geo.ok:
+                g = geo.json()
+                if g.get("status") == "success":
+                    hosting = bool(g.get("hosting"))
+                    mobile = bool(g.get("mobile"))
+                    isp = g.get("isp")
+        except Exception:
+            pass
+        if hosting:
+            last_err = f"Datacenter IP ({ip}) — attempt {attempt}/{MAX_DC_RETRIES}"
+            if attempt < MAX_DC_RETRIES:
+                time.sleep(1)
+                continue
+            print(json.dumps({
+                "ok": False,
+                "ip": ip,
+                "hosting": True,
+                "mobile": mobile,
+                "isp": isp,
+                "attempts": attempt,
+                "error": f"Datacenter IP {attempt} baar aaya — residential node nahi mila, dobara try karo",
+            }))
+            break
         print(json.dumps({
-            "ok": False,
+            "ok": True,
             "ip": ip,
-            "hosting": True,
+            "hosting": hosting,
             "mobile": mobile,
             "isp": isp,
-            "error": "Datacenter IP detect hua — residential/mobile proxy lagao (Replit IP se check block hai)",
+            "attempts": attempt,
         }))
-    else:
-        print(json.dumps({"ok": True, "ip": ip, "hosting": hosting, "mobile": mobile, "isp": isp}))
-except requests.exceptions.ProxyError as e:
-    msg = str(e)
-    if "407" in msg:
-        print(json.dumps({"ok": False, "error": "407 — username ya password galat hai, ya plan expire ho gaya"}))
-    else:
-        print(json.dumps({"ok": False, "error": f"Proxy connection failed: {msg[:200]}"}))
-except requests.exceptions.ConnectTimeout:
-    print(json.dumps({"ok": False, "error": "Proxy timeout — host unreachable ya port band hai"}))
-except Exception as e:
-    print(json.dumps({"ok": False, "error": str(e)[:200]}))
+        break
+    except requests.exceptions.ProxyError as e:
+        msg = str(e)
+        last_err = "407 — username ya password galat hai, ya plan expire ho gaya" if "407" in msg else f"Proxy connection failed: {msg[:200]}"
+        print(json.dumps({"ok": False, "error": last_err}))
+        break
+    except requests.exceptions.ConnectTimeout:
+        last_err = "Proxy timeout — host unreachable ya port band hai"
+        print(json.dumps({"ok": False, "error": last_err}))
+        break
+    except Exception as e:
+        last_err = str(e)[:200]
+        print(json.dumps({"ok": False, "error": last_err}))
+        break
+else:
+    print(json.dumps({"ok": False, "error": last_err or "Proxy check failed"}))
 `;
 
   const proc = spawn("python3", ["-c", script], {
@@ -97,9 +118,9 @@ except Exception as e:
   const timer = setTimeout(() => {
     try { proc.kill(); } catch {}
     if (!res.headersSent) {
-      res.json({ ok: false, error: "Proxy check timeout (15s) — host unreachable" });
+      res.json({ ok: false, error: "Proxy check timeout (3 min) — host unreachable" });
     }
-  }, 15_000);
+  }, 180_000);
 
   proc.stdout.on("data", (d: Buffer) => { out += d.toString(); });
   proc.stderr.on("data", () => {}); // suppress Python tracebacks from server logs

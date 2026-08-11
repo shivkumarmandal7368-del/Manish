@@ -6,3 +6,6 @@ export function hasConfiguredProxy(proxy?: string, proxies?: string[]): boolean 
 
 export const PROXY_REQUIRED_MESSAGE =
   "Residential proxy required — Gmail check sirf aapke proxy se hoga, Replit/datacenter IP se nahi";
+
+/** Rotating residential pools occasionally return a datacenter node (~1 in 10). */
+export const MAX_DATACENTER_EXIT_RETRIES = 10;
