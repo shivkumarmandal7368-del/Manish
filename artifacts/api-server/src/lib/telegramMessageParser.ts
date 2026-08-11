@@ -1,4 +1,4 @@
-import { extractTwoFaFromImage, extractTwoFaFromText } from "./telegramOcr.js";
+import { extractTwoFaFromText } from "./telegramOcr.js";
 import type { TelegramExcelRow } from "./telegramExcel.js";
 
 export type TelegramMessageItem = {
@@ -41,6 +41,7 @@ async function tryExtractTwoFa(item: TelegramMessageItem): Promise<string | null
     if (fromText) return fromText;
   }
   if (item.hasPhoto && item.imageBuffer) {
+    const { extractTwoFaFromImage } = await import("./telegramOcr.js");
     return extractTwoFaFromImage(item.imageBuffer);
   }
   return null;

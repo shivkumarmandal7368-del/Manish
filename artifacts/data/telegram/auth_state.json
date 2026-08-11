@@ -1,0 +1,5 @@
+{
+  "step": "needs_phone",
+  "phone": "+918797518348",
+  "lastError": "400: API_ID_INVALID (caused by auth.SendCode)"
+}

@@ -195,9 +195,12 @@ export function TelegramToExcel() {
               API ID/Hash: <a href="https://my.telegram.org" target="_blank" rel="noreferrer" className="text-primary underline">my.telegram.org</a>
             </p>
             <Input placeholder="API ID" value={apiId} onChange={e => setApiId(e.target.value)} className="font-mono text-sm" />
-            <Input placeholder="API Hash" value={apiHash} onChange={e => setApiHash(e.target.value)} className="font-mono text-sm" />
-            <Input placeholder="Chat / Bot username (e.g. mybot)" value={chatTarget} onChange={e => setChatTarget(e.target.value)} className="font-mono text-sm" />
-            <Input placeholder="Phone (+91...)" value={phone} onChange={e => setPhone(e.target.value)} className="font-mono text-sm" />
+            <Input placeholder="API Hash (32 chars)" value={apiHash} onChange={e => setApiHash(e.target.value)} className="font-mono text-sm" />
+            <Input placeholder="Chat / Bot username (e.g. GmailFProBot)" value={chatTarget} onChange={e => setChatTarget(e.target.value)} className="font-mono text-sm" />
+            <Input placeholder="Phone (+918797518348)" value={phone} onChange={e => setPhone(e.target.value)} className="font-mono text-sm" />
+            <p className="text-[10px] text-amber-400/80 font-mono">
+              Pehle SAVE CONFIG, phir SEND CODE. API Hash poora copy karo — 32 characters.
+            </p>
             <Button className="w-full font-mono" onClick={saveConfig} disabled={loading}>
               SAVE CONFIG
             </Button>

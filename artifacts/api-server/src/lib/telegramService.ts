@@ -13,6 +13,7 @@ import {
 import { appendRowsToExcel, readExcelPreview } from "./telegramExcel.js";
 import { parseTaskMessages, toMessageItems } from "./telegramMessageParser.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
+import { formatTelegramError, safeDisconnect } from "./telegramErrors.js";
 
 let pendingAuthClient: TelegramClient | null = null;
 
@@ -59,7 +60,7 @@ export async function getTelegramStatus() {
     try {
       const client = await buildClient(config);
       authorized = await client.isUserAuthorized();
-      await client.disconnect();
+      await safeDisconnect(client);
     } catch {
       authorized = false;
     }
@@ -120,11 +121,11 @@ export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
 
     return { ok: true };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatTelegramError(err);
     await saveAuthState({ step: "needs_phone", phone, lastError: message });
     throw new Error(message);
   } finally {
-    await client.disconnect();
+    await safeDisconnect(client);
   }
 }
 
@@ -150,10 +151,10 @@ export async function verifyTelegramCode(code: string): Promise<{ needsPassword:
     await saveAuthState({ step: "ready", phone: auth.phone });
     return { needsPassword: false };
   } catch (err: unknown) {
-    const errorMessage = (err as { errorMessage?: string })?.errorMessage
-      ?? (err instanceof Error ? err.message : String(err));
+    const errorMessage = formatTelegramError(err);
 
-    if (errorMessage === "SESSION_PASSWORD_NEEDED") {
+    if ((err as { errorMessage?: string })?.errorMessage === "SESSION_PASSWORD_NEEDED"
+      || errorMessage.includes("SESSION_PASSWORD_NEEDED")) {
       pendingAuthClient = client;
       await saveAuthState({ ...auth, step: "needs_password", lastError: undefined });
       return { needsPassword: true };
@@ -163,7 +164,7 @@ export async function verifyTelegramCode(code: string): Promise<{ needsPassword:
     throw new Error(errorMessage);
   } finally {
     if (pendingAuthClient !== client) {
-      await client.disconnect();
+      await safeDisconnect(client);
     }
   }
 }
@@ -186,12 +187,12 @@ export async function verifyTelegramPassword(password: string): Promise<void> {
     await persistSession(client);
     await saveAuthState({ step: "ready", phone: auth.phone });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = formatTelegramError(err);
     await saveAuthState({ ...auth, step: "needs_password", lastError: message });
     throw new Error(message);
   } finally {
     pendingAuthClient = null;
-    await client.disconnect();
+    await safeDisconnect(client);
   }
 }
 
@@ -204,7 +205,7 @@ export async function syncTelegramMessages(limit = 200): Promise<{
   const client = await buildClient(config);
 
   if (!(await client.isUserAuthorized())) {
-    await client.disconnect();
+    await safeDisconnect(client);
     throw new Error("Telegram login pending — pehle authentication complete karo");
   }
 
@@ -239,7 +240,7 @@ export async function syncTelegramMessages(limit = 200): Promise<{
       skippedDuplicates,
     };
   } finally {
-    await client.disconnect();
+    await safeDisconnect(client);
   }
 }
 

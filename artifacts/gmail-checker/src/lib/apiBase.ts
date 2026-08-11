@@ -116,7 +116,14 @@ export async function parseApiJson<T>(res: Response): Promise<T> {
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new Error(text.slice(0, 120) || `Invalid server response (HTTP ${res.status})`);
+    if (res.status >= 500) {
+      throw new Error(
+        text.trim()
+          ? `Server error (HTTP ${res.status}): ${text.slice(0, 160)}`
+          : `Server error (HTTP ${res.status}) — API Server logs check karo / restart karo`,
+      );
+    }
+    throw new Error(text.slice(0, 160) || `Invalid server response (HTTP ${res.status})`);
   }
 }
 

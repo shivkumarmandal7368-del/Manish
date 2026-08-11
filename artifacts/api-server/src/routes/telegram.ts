@@ -28,11 +28,25 @@ router.post("/telegram/config", async (req, res) => {
     return;
   }
 
+  const hash = String(apiHash).trim();
+  if (!/^[a-f0-9]{32}$/i.test(hash)) {
+    res.status(400).json({
+      error: "API Hash galat lag raha hai — my.telegram.org se poora 32-character hash copy karo (cut mat karo)",
+    });
+    return;
+  }
+
+  const id = Number(apiId);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: "API ID valid number honi chahiye" });
+    return;
+  }
+
   try {
     await saveTelegramConfig({
-      apiId: Number(apiId),
-      apiHash: String(apiHash).trim(),
-      chatTarget: String(chatTarget).trim(),
+      apiId: id,
+      apiHash: hash,
+      chatTarget: String(chatTarget).trim().replace(/^@/, ""),
       ...(phone ? { phone: String(phone).trim() } : {}),
     });
     res.json({ ok: true });
@@ -61,7 +75,8 @@ router.post("/telegram/auth/send-code", async (req, res) => {
     await sendTelegramCode(withPlus);
     res.json({ ok: true });
   } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: message });
   }
 });
 
