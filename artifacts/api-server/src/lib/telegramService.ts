@@ -31,10 +31,13 @@ async function getConfigOrThrow(): Promise<TelegramConfig> {
   return config;
 }
 
-async function buildClient(config: TelegramConfig): Promise<TelegramClient> {
+async function buildClient(
+  config: TelegramConfig,
+  opts?: { emptySession?: boolean },
+): Promise<TelegramClient> {
   await telegramLog("info", "client", "Telegram connect shuru...", `apiId=${config.apiId}`);
   const { TelegramClient, StringSession } = getTelegramLibs();
-  const session = await loadSession();
+  const session = opts?.emptySession ? "" : await loadSession();
   const client = new TelegramClient(
     new StringSession(session),
     config.apiId,
@@ -109,8 +112,10 @@ export async function saveTelegramConfig(input: {
 
 export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
   await telegramLog("info", "auth", "Send code request", phone);
+  await disconnectPendingAuth();
   const config = await getConfigOrThrow();
-  const client = await buildClient(config);
+  // Fresh MTProto session — purana disconnect + naya client warna hash mismatch hota hai
+  const client = await buildClient(config, { emptySession: true });
 
   try {
     const result = await client.sendCode(
@@ -124,16 +129,16 @@ export async function sendTelegramCode(phone: string): Promise<{ ok: true }> {
       phone,
       phoneCodeHash: result.phoneCodeHash,
     });
+    pendingAuthClient = client;
     await telegramLog("info", "auth", "Code sent successfully", phone);
 
     return { ok: true };
   } catch (err: unknown) {
+    await safeDisconnect(client);
     const message = formatTelegramError(err);
     await telegramLog("error", "auth", "Send code failed", message);
     await saveAuthState({ step: "needs_phone", phone, lastError: message });
     throw new Error(message);
-  } finally {
-    await safeDisconnect(client);
   }
 }
 
@@ -145,12 +150,18 @@ export async function verifyTelegramCode(code: string): Promise<{ needsPassword:
     throw new Error("Pehle SEND CODE dabao — code expire ho chuka hai");
   }
 
+  if (!pendingAuthClient) {
+    throw new Error(
+      "Auth session reset ho gaya — dubara SEND CODE dabao, phir turant naya code verify karo",
+    );
+  }
+
   const cleanCode = normalizeTelegramCode(code);
   if (cleanCode.length < 5) {
     throw new Error("Telegram code 5 digits ka hota hai — sirf number daalo");
   }
 
-  const client = await buildClient(config);
+  const client = pendingAuthClient;
 
   try {
     await client.invoke(
@@ -161,30 +172,33 @@ export async function verifyTelegramCode(code: string): Promise<{ needsPassword:
       }),
     );
     await persistSession(client);
+    pendingAuthClient = null;
     await saveAuthState({ step: "ready", phone: auth.phone });
+    await safeDisconnect(client);
     return { needsPassword: false };
   } catch (err: unknown) {
     const errorMessage = formatTelegramError(err);
+    const expired = errorMessage.includes("expire") || errorMessage.includes("EXPIRED");
 
     if ((err as { errorMessage?: string })?.errorMessage === "SESSION_PASSWORD_NEEDED"
       || errorMessage.includes("SESSION_PASSWORD_NEEDED")) {
-      pendingAuthClient = client;
       await saveAuthState({ ...auth, step: "needs_password", lastError: undefined });
       return { needsPassword: true };
     }
 
-    await saveAuthState({
-      ...auth,
-      lastError: errorMessage,
-      ...(errorMessage.includes("expire") || errorMessage.includes("EXPIRED")
-        ? { step: "needs_code" as const, phoneCodeHash: undefined }
-        : {}),
-    });
-    throw new Error(errorMessage);
-  } finally {
-    if (pendingAuthClient !== client) {
+    if (expired) {
+      pendingAuthClient = null;
       await safeDisconnect(client);
+      await saveAuthState({
+        ...auth,
+        step: "needs_code",
+        phoneCodeHash: undefined,
+        lastError: errorMessage,
+      });
+    } else {
+      await saveAuthState({ ...auth, lastError: errorMessage });
     }
+    throw new Error(errorMessage);
   }
 }
 

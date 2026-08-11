@@ -184,7 +184,8 @@ export function TelegramToExcel() {
       const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setInfo("Telegram ne code bheja — app mein check karo.");
-      pushLog(setUiLogs, "Code sent OK — Telegram app check karo");
+      setCode("");
+      pushLog(setUiLogs, "Code sent OK — Telegram app se naya code copy karo, turant VERIFY dabao");
       await refreshStatus();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Code send failed";
