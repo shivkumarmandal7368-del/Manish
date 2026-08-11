@@ -20,6 +20,7 @@ import fcntl
 import socket
 import signal as _signal
 import re
+import secrets
 
 # ── SIGTERM handler — called by Node.js on pause/cancel ───────────────────────
 # Node.js sends SIGTERM (not SIGKILL) so we can clean up Chrome + Xvfb properly.
@@ -2236,11 +2237,46 @@ APP_PASSWORD_UNAVAILABLE_MARKERS = (
 )
 
 
-def is_app_passwords_page(url: str, text: str) -> bool:
-    """Return whether the browser is on Google's App Passwords management page."""
+def is_google_sign_in_page(url: str, text: str) -> bool:
+    """Return whether the browser is still on a Google sign-in or challenge page."""
     low_url = (url or "").lower()
     low_text = (text or "").lower()
-    return "apppassword" in low_url or "app passwords" in low_text
+    if "accounts.google.com" in low_url:
+        if any(marker in low_url for marker in (
+            "signin/identifier", "challenge/pwd", "challenge/totp",
+            "challenge/dp", "challenge/selection", "challenge/ipp",
+            "signin/v2", "servicelogin",
+        )):
+            return True
+    return any(marker in low_text for marker in (
+        "email or phone", "create account", "forgot email",
+    )) and "sign in" in low_text
+
+
+def is_app_passwords_page(url: str, text: str) -> bool:
+    """Return whether the browser is on Google's App Passwords management page."""
+    if is_google_sign_in_page(url, text):
+        return False
+    try:
+        from urllib.parse import urlparse
+        parsed = urlparse(url or "")
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").lower()
+        if host == "myaccount.google.com" and "apppassword" in path:
+            return True
+    except Exception:
+        pass
+    low_text = (text or "").lower()
+    return ("app passwords" in low_text or "app password" in low_text) and (
+        "sign in" not in low_text and "email or phone" not in low_text
+    )
+
+
+def resolve_app_password_label(label: str | None) -> str:
+    """Use a short random suffix so each generated App Password has a unique name."""
+    base = (label or "").strip() or "App"
+    suffix = secrets.token_hex(3)
+    return f"{base}-{suffix}"[:50]
 
 
 def ensure_xvfb() -> str | None:
@@ -2291,7 +2327,7 @@ def main():
     action            = data.get("action", "check")
     if action not in ("check", "create_app_password"):
         action = "check"
-    app_password_label = str(data.get("appPasswordLabel") or "Vanguard MX").strip()[:50]
+    app_password_label = resolve_app_password_label(data.get("appPasswordLabel"))
 
     _t0 = time.time()
     start_proxy_continuity(proxy_session_id, proxy_sticky_mode)
@@ -2980,7 +3016,7 @@ def _create_app_password(
     page_deadline = time.time() + 35
     url, text = page_state()
     while time.time() < page_deadline:
-        if "apppassword" in url.lower() or "app passwords" in text:
+        if is_app_passwords_page(url, text):
             break
         if any(marker in text for marker in (
             "verify it’s you", "verify it's you", "confirm it's you",
@@ -2995,7 +3031,7 @@ def _create_app_password(
         time.sleep(0.3)
         url, text = page_state()
 
-    if not ("apppassword" in url.lower() or "app passwords" in text):
+    if not is_app_passwords_page(url, text):
         return {
             "status": "unknown",
             "reason": f"App Passwords page did not load: {url[:120]}",
@@ -3034,7 +3070,7 @@ def _create_app_password(
             app_name_input.clear()
         except Exception:
             pass
-        clipboard_type(driver, app_name_input, label or "Vanguard MX")
+        clipboard_type(driver, app_name_input, label)
     except Exception as exc:
         return {
             "status": "unknown",

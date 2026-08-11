@@ -35,3 +35,19 @@ class AppPasswordHelperTests(unittest.TestCase):
                 "inbox compose",
             )
         )
+
+    def test_sign_in_redirect_is_not_app_passwords_page(self):
+        sign_in_url = (
+            "https://accounts.google.com/v3/signin/identifier"
+            "?continue=https%3A%2F%2Fmyaccount.google.com%2Fapppasswords"
+            "&flowName=GlifWebSignIn&flowEntry=ServiceLogin"
+        )
+        self.assertTrue(CHECKER.is_google_sign_in_page(sign_in_url, "Sign in\nEmail or phone"))
+        self.assertFalse(
+            CHECKER.is_app_passwords_page(sign_in_url, "Sign in\nEmail or phone")
+        )
+
+    def test_resolve_app_password_label_adds_random_suffix(self):
+        label = CHECKER.resolve_app_password_label("Vanguard MX")
+        self.assertTrue(label.startswith("Vanguard MX-"))
+        self.assertLessEqual(len(label), 50)
