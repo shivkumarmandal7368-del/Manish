@@ -41,6 +41,21 @@ export function TelegramToExcel() {
   const [serverLogs, setServerLogs] = useState("");
   const [copied, setCopied] = useState(false);
 
+  const [telegramReady, setTelegramReady] = useState<boolean | null>(null);
+
+  const checkTelegramReady = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/telegram/ready", { timeoutMs: 10_000 });
+      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+      setTelegramReady(Boolean(data.ok));
+      if (!data.ok) pushLog(setUiLogs, `Telegram lib: ${data.error ?? "not ready"}`);
+      else pushLog(setUiLogs, "Telegram library OK");
+    } catch (e) {
+      setTelegramReady(false);
+      pushLog(setUiLogs, `Telegram lib check fail: ${e instanceof Error ? e.message : "unknown"}`);
+    }
+  }, []);
+
   const fetchServerLogs = useCallback(async () => {
     try {
       const res = await apiFetch("/api/telegram/logs?limit=100");
@@ -75,7 +90,10 @@ export function TelegramToExcel() {
     }
   }, [fetchServerLogs]);
 
-  useEffect(() => { void refreshStatus(); }, [refreshStatus]);
+  useEffect(() => {
+    void refreshStatus();
+    void checkTelegramReady();
+  }, [refreshStatus, checkTelegramReady]);
 
   const saveConfig = async () => {
     setLoading(true);
@@ -121,7 +139,7 @@ export function TelegramToExcel() {
     setPhone(normalizedPhone);
     setLoading(true);
     setError("");
-    pushLog(setUiLogs, `SEND CODE → ${normalizedPhone}`);
+    pushLog(setUiLogs, `SEND CODE → ${normalizedPhone} (30-60 sec wait...)`);
     try {
       const reachable = await isApiReachable();
       if (!reachable) {
@@ -131,6 +149,7 @@ export function TelegramToExcel() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phone: normalizedPhone }),
+        timeoutMs: 90_000,
       });
       const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
@@ -318,8 +337,14 @@ export function TelegramToExcel() {
                 </Button>
               </>
             )}
-            <div className="flex items-center gap-2 text-xs font-mono">
-              Status:
+            <div className="flex items-center gap-2 text-xs font-mono flex-wrap">
+              <span>API:</span>
+              {telegramReady === null
+                ? <Badge variant="outline">CHECKING...</Badge>
+                : telegramReady
+                  ? <Badge className="bg-green-500/20 text-green-400 border-green-500/30">READY</Badge>
+                  : <Badge className="bg-red-500/20 text-red-400 border-red-500/30">NOT READY</Badge>}
+              <span>Login:</span>
               {authorized
                 ? <Badge className="bg-green-500/20 text-green-400 border-green-500/30">CONNECTED</Badge>
                 : <Badge variant="outline">{status?.authStep?.toUpperCase() ?? "NOT LOGGED IN"}</Badge>}

@@ -83,14 +83,18 @@ export async function isApiReachable(): Promise<boolean> {
 
 export async function apiFetch(
   path: string,
-  init?: RequestInit,
+  init?: RequestInit & { timeoutMs?: number },
 ): Promise<Response> {
+  const timeoutMs = init?.timeoutMs ?? 30_000;
+  const { timeoutMs: _omit, ...fetchInit } = init ?? {};
+  const signal = fetchInit.signal ?? AbortSignal.timeout(timeoutMs);
+
   const candidates = getApiUrlCandidates(path);
   let lastResponse: Response | null = null;
 
   for (const url of candidates) {
     try {
-      const res = await fetch(url, init);
+      const res = await fetch(url, { ...fetchInit, signal });
       if (await responseLooksLikeHtml(res)) {
         lastResponse = res;
         continue;
