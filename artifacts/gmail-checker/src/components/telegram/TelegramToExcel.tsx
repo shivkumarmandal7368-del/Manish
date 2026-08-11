@@ -321,9 +321,10 @@ export function TelegramToExcel() {
             API Server band hai — Telegram kaam nahi karega jab tak restart na ho.
           </p>
           <p className="text-xs font-mono text-red-200/80 leading-relaxed">
-            Replit mein <strong>Run (▶)</strong> dabao → <strong>Project</strong> workflow choose karo.
-            Dono chalne chahiye: <strong>API Server</strong> (:8080) + <strong>web</strong> (:5173).
-            Test: <code className="text-red-100">/api/healthz</code> → {`{"status":"ok"}`}
+            Replit <strong>Shell</strong> mein ye command chalao (shell band mat karo):<br />
+            <code className="text-red-100 block mt-1 p-2 bg-black/30 rounded">bash scripts/shell-start.sh</code>
+            Ya sirf API: <code className="text-red-100">bash scripts/shell-start.sh api</code>
+            <br />Test: <code className="text-red-100">/api/healthz</code> → {`{"status":"ok"}`}
           </p>
           <Button
             variant="outline"
