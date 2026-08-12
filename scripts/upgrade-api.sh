@@ -38,9 +38,9 @@ trap cleanup EXIT INT TERM
 for _ in $(seq 1 30); do
   if HEALTH=$(curl -sf "http://127.0.0.1:8080/api/healthz" 2>/dev/null); then
     echo "healthz: $HEALTH"
-    if echo "$HEALTH" | grep -q '"telegramParserVersion":2'; then
+    if echo "$HEALTH" | grep -qE '"telegramParserVersion":(3|[4-9]|[1-9][0-9]+)'; then
       echo ""
-      echo "✅ API READY — parserV=2 authV=5"
+      echo "✅ API READY — parserV=3 authV=5"
       echo "   Shell BAND MAT KARO — band hote hi API band ho jayegi"
       echo "   Ab browser mein SYNC dabao"
       wait "$API_PID"

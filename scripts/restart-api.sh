@@ -32,8 +32,8 @@ trap 'kill $API_PID 2>/dev/null' EXIT INT TERM
 for _ in $(seq 1 25); do
   if HEALTH=$(curl -sf "http://127.0.0.1:8080/api/healthz" 2>/dev/null); then
     echo "healthz: $HEALTH"
-    if echo "$HEALTH" | grep -q '"telegramParserVersion":2'; then
-      echo "✅ parserV=2 — shell band mat karo"
+    if echo "$HEALTH" | grep -qE '"telegramParserVersion":(3|[4-9]|[1-9][0-9]+)'; then
+      echo "✅ parserV=3 — shell band mat karo"
       wait "$API_PID"
       exit 0
     fi

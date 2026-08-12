@@ -23,12 +23,14 @@ const TASK_PASSWORD_LINE = /task\s*password\s*:\s*(\S+)/i;
 type TaskBlock = {
   taskMessageId: number;
   messageIds: number[];
-  /** Sirf user ke QR screenshots — task ke turant neeche */
+  /** User QR screenshots in chronological order */
   qrPhotoIds: number[];
   textParts: string[];
+  /** Block messages in order — bot validation ke liye */
+  sequence: TelegramMessageItem[];
 };
 
-/** GramJS: `.message` / `.rawText` — `.text` getter kabhi empty deta hai */
+/** QR ke turant baad ki bot messages — agla user QR aane tak */
 export function messageText(msg: {
   text?: string;
   message?: string | null;
@@ -106,6 +108,7 @@ function splitBlocks(items: TelegramMessageItem[]): TaskBlock[] {
         messageIds: [item.id],
         qrPhotoIds: [],
         textParts: [text],
+        sequence: [item],
       };
       continue;
     }
@@ -113,6 +116,7 @@ function splitBlocks(items: TelegramMessageItem[]): TaskBlock[] {
     if (!current) continue;
 
     current.messageIds.push(item.id);
+    current.sequence.push(item);
     if (text) current.textParts.push(text);
 
     if (item.isOutgoing && item.hasMedia && item.id > current.taskMessageId) {
@@ -122,6 +126,67 @@ function splitBlocks(items: TelegramMessageItem[]): TaskBlock[] {
 
   if (current) blocks.push(current);
   return blocks;
+}
+
+/** QR ke turant baad ki bot messages — agla user QR aane tak */
+function botTextAfterQr(sequence: TelegramMessageItem[], qrIndex: number): string {
+  const parts: string[] = [];
+  for (let i = qrIndex + 1; i < sequence.length; i++) {
+    const item = sequence[i];
+    if (item.isOutgoing && item.hasMedia) break;
+    if (!item.isOutgoing && item.text) parts.push(item.text);
+  }
+  return parts.join("\n");
+}
+
+function scoreQrValidation(botText: string): number {
+  const t = botText.toLowerCase();
+  let score = 0;
+  if (/scanning qr code/.test(t)) score += 1;
+  if (/checking your app password/.test(t)) score += 3;
+  if (/app password verified/.test(t)) score += 5;
+  if (/account submitted with 2fa/.test(t)) score += 8;
+  if (/wrong|invalid|fail|error|does not belong|not belong|rejected/.test(t)) score -= 15;
+  return score;
+}
+
+/**
+ * Multiple QR ho to bot-confirmed wala scan karo.
+ * Sirf ek QR ho to wahi (pehle jaisa).
+ */
+export function pickQrPhotoIdsToScan(block: TaskBlock): number[] {
+  const qrIndices: number[] = [];
+  for (let i = 0; i < block.sequence.length; i++) {
+    const item = block.sequence[i];
+    if (item.isOutgoing && item.hasMedia && item.id > block.taskMessageId) {
+      qrIndices.push(i);
+    }
+  }
+
+  if (qrIndices.length === 0) return [];
+  if (qrIndices.length === 1) {
+    const id = block.sequence[qrIndices[0]!]?.id;
+    return id ? [id] : [];
+  }
+
+  let bestScore = 0;
+  let bestId: number | null = null;
+  for (const idx of qrIndices) {
+    const item = block.sequence[idx];
+    if (!item) continue;
+    const score = scoreQrValidation(botTextAfterQr(block.sequence, idx));
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = item.id;
+    }
+  }
+
+  // Bot ne confirm kiya — sirf wahi QR
+  if (bestId !== null && bestScore >= 3) return [bestId];
+
+  // Fallback: pehla QR try karo
+  const firstId = block.sequence[qrIndices[0]!]?.id;
+  return firstId ? [firstId] : [];
 }
 
 export function analyzeTaskItems(
@@ -156,7 +221,8 @@ async function extractTwoFaForBlock(
 ): Promise<string | null> {
   const { extractTwoFaFromQrImage } = await import("./telegramQr.js");
 
-  for (const msgId of block.qrPhotoIds) {
+  const qrIds = pickQrPhotoIdsToScan(block);
+  for (const msgId of qrIds) {
     const buffer = await downloadImage(msgId);
     if (!buffer) continue;
     const secret = await extractTwoFaFromQrImage(buffer);
