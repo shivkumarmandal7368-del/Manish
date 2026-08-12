@@ -42,6 +42,7 @@ export function TelegramToExcel() {
   const [copied, setCopied] = useState(false);
 
   const [telegramReady, setTelegramReady] = useState<boolean | null>(null);
+  const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [apiParserVersion, setApiParserVersion] = useState<number | null>(null);
 
   const checkApiOnline = useCallback(async () => {
