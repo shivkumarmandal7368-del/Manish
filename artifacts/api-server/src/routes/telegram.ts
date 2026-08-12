@@ -17,7 +17,8 @@ import {
   telegramLog,
 } from "../lib/telegramLogger.js";
 
-import { clampSyncLimit } from "../lib/telegramSyncConfig.js";
+import { clampSyncLimit, clampTasksPerRun } from "../lib/telegramSyncConfig.js";
+import { getTelegramLibs } from "../lib/telegramLoader.js";
 
 const router: IRouter = Router();
 
@@ -154,9 +155,10 @@ router.post("/telegram/auth/verify-password", async (req, res) => {
 
 router.post("/telegram/sync", async (req, res) => {
   const limit = clampSyncLimit(req.body?.limit);
+  const maxTasks = clampTasksPerRun(req.body?.maxTasks);
   try {
-    await telegramLog("info", "sync", "Sync started", `limit=${limit}`);
-    const result = await syncTelegramMessages(limit);
+    await telegramLog("info", "sync", "Sync started", `limit=${limit} maxTasks=${maxTasks}`);
+    const result = await syncTelegramMessages(limit, maxTasks);
     res.json(result);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

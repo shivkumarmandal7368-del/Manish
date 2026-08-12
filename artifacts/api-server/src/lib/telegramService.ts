@@ -15,7 +15,7 @@ import {
 import { appendRowsToExcel, readExcelPreview, readExistingEmails } from "./telegramExcel.js";
 import { parseTaskMessages, toMessageItems, analyzeTaskItems, isTaskStartMessage, messageText } from "./telegramMessageParser.js";
 import { TELEGRAM_PARSER_VERSION } from "./telegramParserVersion.js";
-import { clampSyncLimit, TELEGRAM_SYNC_DEFAULT_LIMIT } from "./telegramSyncConfig.js";
+import { clampSyncLimit, clampTasksPerRun, TELEGRAM_SYNC_DEFAULT_LIMIT, TELEGRAM_SYNC_MAX_TASKS_PER_RUN } from "./telegramSyncConfig.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
 import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./telegramErrors.js";
 import { telegramLog } from "./telegramLogger.js";
@@ -300,7 +300,10 @@ export async function verifyTelegramPassword(password: string): Promise<void> {
   }
 }
 
-export async function syncTelegramMessages(limit = TELEGRAM_SYNC_DEFAULT_LIMIT): Promise<{
+export async function syncTelegramMessages(
+  limit = TELEGRAM_SYNC_DEFAULT_LIMIT,
+  maxTasksPerRun = TELEGRAM_SYNC_MAX_TASKS_PER_RUN,
+): Promise<{
   scanned: number;
   appended: number;
   skippedDuplicates: number;
@@ -309,6 +312,9 @@ export async function syncTelegramMessages(limit = TELEGRAM_SYNC_DEFAULT_LIMIT):
   skippedIncomplete: number;
   taskMessagesFound: number;
   batches: number;
+  tasksPerRun: number;
+  pendingTasks: number;
+  tasksRemaining: number;
 }> {
   const config = await getConfigOrThrow();
   const client = await buildClient(config);
@@ -423,10 +429,10 @@ export async function syncTelegramMessages(limit = TELEGRAM_SYNC_DEFAULT_LIMIT):
       await telegramLog("info", "sync", "Task samples", taskSamples);
     }
 
-    await telegramLog("info", "sync", "Parsing tasks + QR scan...", `blocks=${stats.pendingBlocks}`);
+    await telegramLog("info", "sync", "Parsing tasks + QR scan...", `blocks=${stats.pendingBlocks} maxPerRun=${maxTasksPerRun}`);
 
     const existingEmails = await readExistingEmails();
-    const { rows, skippedDuplicateMessageIds, incompleteBlocks } = await parseTaskMessages(
+    const { rows, skippedDuplicateMessageIds, incompleteBlocks, pendingTotal, processedThisRun, tasksRemaining } = await parseTaskMessages(
       items,
       processedIds,
       downloadImage,
@@ -436,6 +442,7 @@ export async function syncTelegramMessages(limit = TELEGRAM_SYNC_DEFAULT_LIMIT):
         }
       },
       existingEmails,
+      maxTasksPerRun,
     );
     const withTwoFa = rows.length;
 
@@ -480,7 +487,7 @@ export async function syncTelegramMessages(limit = TELEGRAM_SYNC_DEFAULT_LIMIT):
       "info",
       "sync",
       "Sync done",
-      `parsed=${rows.length} appended=${appended} images=${imagesDownloaded} taskMsgs=${taskLike.length} skippedDup=${skippedDuplicates}`,
+      `parsed=${rows.length} appended=${appended} images=${imagesDownloaded} thisRun=${processedThisRun} remaining=${tasksRemaining} skippedDup=${skippedDuplicates}`,
     );
 
     return {
@@ -492,6 +499,9 @@ export async function syncTelegramMessages(limit = TELEGRAM_SYNC_DEFAULT_LIMIT):
       skippedIncomplete: incompleteBlocks,
       taskMessagesFound: taskLike.length,
       batches,
+      tasksPerRun: maxTasksPerRun,
+      pendingTasks: pendingTotal,
+      tasksRemaining,
     };
   } finally {
     await safeDisconnect(client);

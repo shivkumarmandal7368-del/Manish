@@ -257,6 +257,9 @@ export type ParseTaskResult = {
   rows: TelegramExcelRow[];
   skippedDuplicateMessageIds: number[];
   incompleteBlocks: number;
+  pendingTotal: number;
+  processedThisRun: number;
+  tasksRemaining: number;
 };
 
 export async function parseTaskMessages(
@@ -265,13 +268,17 @@ export async function parseTaskMessages(
   downloadImage: ImageDownloader,
   onProgress?: (done: number, total: number) => void,
   knownEmails?: Set<string>,
+  maxTasksPerRun = 100,
 ): Promise<ParseTaskResult> {
   const allBlocks = splitBlocks(messages);
-  const blocks = allBlocks.filter(b => {
+  const pendingBlocks = allBlocks.filter(b => {
     if (processedIds.has(b.taskMessageId)) return false;
     const f = parseFieldsFromText(b.textParts.join("\n"));
     return f.email && f.password;
   });
+
+  const blocks = pendingBlocks.slice(0, maxTasksPerRun);
+  const tasksRemaining = Math.max(0, pendingBlocks.length - blocks.length);
 
   const seenEmails = new Set(knownEmails ?? []);
   const rows: TelegramExcelRow[] = [];
@@ -300,7 +307,14 @@ export async function parseTaskMessages(
     onProgress?.(done, blocks.length);
   }
 
-  return { rows, skippedDuplicateMessageIds, incompleteBlocks };
+  return {
+    rows,
+    skippedDuplicateMessageIds,
+    incompleteBlocks,
+    pendingTotal: pendingBlocks.length,
+    processedThisRun: blocks.length,
+    tasksRemaining,
+  };
 }
 
 export function toMessageItems(

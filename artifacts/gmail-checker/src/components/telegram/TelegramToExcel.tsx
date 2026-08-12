@@ -280,13 +280,13 @@ export function TelegramToExcel() {
     setSyncing(true);
     setError("");
     setInfo("");
-    pushLog(setUiLogs, "SYNC MESSAGES... (15000 msgs deep scan, 5-15 min wait karo)");
+    pushLog(setUiLogs, "SYNC... (max 100 tasks per run, ~3-5 min)");
     try {
       const res = await apiFetch("/api/telegram/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ limit: 15000 }),
-        timeoutMs: 900_000,
+        body: JSON.stringify({ limit: 15000, maxTasks: 100 }),
+        timeoutMs: 600_000,
       });
       const data = await parseApiJson<{
         appended?: number;
@@ -296,14 +296,19 @@ export function TelegramToExcel() {
         withTwoFa?: number;
         taskMessagesFound?: number;
         batches?: number;
+        tasksRemaining?: number;
+        pendingTasks?: number;
         error?: string;
       }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       const taskHint = (data.taskMessagesFound ?? 0) === 0
         ? " — koi Task: email@gmail.com message nahi mila, RESET SCAN try karo ya sahi bot check karo"
         : "";
+      const remainHint = (data.tasksRemaining ?? 0) > 0
+        ? ` — ${data.tasksRemaining} tasks baaki, dubara SYNC dabao`
+        : "";
       setInfo(
-        `${data.appended ?? 0} row Excel mein (${data.tasksParsed ?? 0} complete, ${data.taskMessagesFound ?? 0} task msgs, ${data.scanned ?? 0} scanned)${taskHint}`,
+        `${data.appended ?? 0} row Excel mein (${data.tasksParsed ?? 0} is run, ${data.tasksRemaining ?? 0} baaki)${remainHint}${taskHint}`,
       );
       pushLog(setUiLogs, `Sync done — ${data.appended ?? 0} rows, 2FA=${data.withTwoFa ?? 0}`);
       await refreshStatus();
@@ -524,8 +529,8 @@ export function TelegramToExcel() {
         </div>
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
-          SYNC: last <strong>15000</strong> messages (deep scan) → <strong>Task: gmail</strong> + Pass + tumhara QR photo → Excel.
-          <strong> Reset scan</strong> = Excel khali + dubara poora scan. Processed msgs: {status?.processedMessageCount ?? 0}.
+          SYNC: <strong>100 tasks per run</strong> (deep scan 15000 msgs) → Task + Pass + QR → Excel.
+          Baaki tasks ke liye dubara SYNC dabao. <strong>Reset scan</strong> = Excel khali.
         </p>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}
