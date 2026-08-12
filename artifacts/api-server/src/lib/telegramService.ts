@@ -15,6 +15,7 @@ import {
 import { appendRowsToExcel, readExcelPreview, readExistingEmails } from "./telegramExcel.js";
 import { parseTaskMessages, toMessageItems, analyzeTaskItems, isTaskStartMessage, messageText } from "./telegramMessageParser.js";
 import { TELEGRAM_PARSER_VERSION } from "./telegramParserVersion.js";
+import { clampSyncLimit, TELEGRAM_SYNC_DEFAULT_LIMIT } from "./telegramSyncConfig.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
 import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./telegramErrors.js";
 import { telegramLog } from "./telegramLogger.js";
@@ -299,7 +300,7 @@ export async function verifyTelegramPassword(password: string): Promise<void> {
   }
 }
 
-export async function syncTelegramMessages(limit = 5000): Promise<{
+export async function syncTelegramMessages(limit = TELEGRAM_SYNC_DEFAULT_LIMIT): Promise<{
   scanned: number;
   appended: number;
   skippedDuplicates: number;
@@ -385,7 +386,7 @@ export async function syncTelegramMessages(limit = 5000): Promise<{
           "warn",
           "sync",
           "No Task: gmail messages in scan",
-          "5000 msgs mein bot ka Task: email format nahi mila",
+          `${limit} msgs mein bot ka Task: email format nahi mila`,
         );
       }
     }

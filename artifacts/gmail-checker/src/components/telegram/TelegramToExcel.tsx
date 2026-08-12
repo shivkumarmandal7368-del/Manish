@@ -104,9 +104,9 @@ export function TelegramToExcel() {
         setUiLogs,
         `Health: ${health.status}, telegram=${health.telegram ?? "?"}, authV=${health.telegramAuthVersion ?? "OLD"}, parserV=${health.telegramParserVersion ?? "OLD"}`,
       );
-      if (!health.telegramParserVersion || health.telegramParserVersion < 2) {
+      if (!health.telegramParserVersion || health.telegramParserVersion < 3) {
         setError("PURANA API — Replit Shell mein chalao: bash scripts/upgrade-api.sh (shell band mat karo)");
-        pushLog(setUiLogs, "WARN: parserV=OLD — SYNC band hai jab tak upgrade-api.sh na chale");
+        pushLog(setUiLogs, `WARN: parserV=${health.telegramParserVersion ?? "OLD"} — need v3 (multi-QR fix)`);
       } else if (!health.telegramAuthVersion || health.telegramAuthVersion < 5) {
         setError("Purana API — Shell: bash scripts/restart-api.sh");
         pushLog(setUiLogs, `WARN: API authV=${health.telegramAuthVersion ?? "OLD"} — restart chahiye (need v5)`);
@@ -280,13 +280,13 @@ export function TelegramToExcel() {
     setSyncing(true);
     setError("");
     setInfo("");
-    pushLog(setUiLogs, "SYNC MESSAGES... (130 tasks = 2-5 min, wait karo)");
+    pushLog(setUiLogs, "SYNC MESSAGES... (15000 msgs deep scan, 5-15 min wait karo)");
     try {
       const res = await apiFetch("/api/telegram/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ limit: 5000 }),
-        timeoutMs: 600_000,
+        body: JSON.stringify({ limit: 15000 }),
+        timeoutMs: 900_000,
       });
       const data = await parseApiJson<{
         appended?: number;
@@ -524,7 +524,7 @@ export function TelegramToExcel() {
         </div>
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
-          SYNC: last <strong>5000</strong> messages → <strong>Task: gmail</strong> + Pass + tumhara QR photo → Excel.
+          SYNC: last <strong>15000</strong> messages (deep scan) → <strong>Task: gmail</strong> + Pass + tumhara QR photo → Excel.
           <strong> Reset scan</strong> = Excel khali + dubara poora scan. Processed msgs: {status?.processedMessageCount ?? 0}.
         </p>
 
