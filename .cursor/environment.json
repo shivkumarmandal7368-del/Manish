@@ -1,0 +1,31 @@
+{
+  "name": "Vanguard MX Gmail Checker",
+  "install": "./.cursor/install.sh",
+  "ports": [
+    {
+      "name": "api-server",
+      "port": 8080
+    },
+    {
+      "name": "web",
+      "port": 5173
+    }
+  ],
+  "terminals": [
+    {
+      "name": "api-server",
+      "command": "PORT=8080 pnpm --filter @workspace/api-server run start",
+      "description": "Express API server with Python Selenium browser checker"
+    },
+    {
+      "name": "web",
+      "command": "PORT=5173 BASE_PATH=/ pnpm --filter @workspace/gmail-checker run dev",
+      "description": "Vite React frontend for Gmail account checking"
+    },
+    {
+      "name": "android-emulator",
+      "command": "bash scripts/android-start.sh",
+      "description": "Android Play Store emulator (pehle: bash scripts/android-install.sh)"
+    }
+  ]
+}

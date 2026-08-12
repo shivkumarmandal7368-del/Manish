@@ -55,3 +55,6 @@ Thumbs.db
 artifacts/api-server/data/
 artifacts/data/
 artifacts/data/
+
+# Android SDK + emulator runtime (large, machine-local)
+.android-runtime/
