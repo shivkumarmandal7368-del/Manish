@@ -272,7 +272,7 @@ export function TelegramToExcel() {
   };
 
   const sync = async () => {
-    if (apiParserVersion !== null && apiParserVersion < 2) {
+    if (apiParserVersion !== null && apiParserVersion < 3) {
       setError("Pehle API upgrade karo: bash scripts/upgrade-api.sh");
       pushLog(setUiLogs, "SYNC blocked — parserV OLD");
       return;
@@ -507,7 +507,7 @@ export function TelegramToExcel() {
         <div className="flex flex-wrap gap-2 items-center">
           <Button
             onClick={sync}
-            disabled={syncing || !authorized || (apiParserVersion !== null && apiParserVersion < 2)}
+            disabled={syncing || !authorized || (apiParserVersion !== null && apiParserVersion < 3)}
             className="font-mono"
           >
             {syncing ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />SYNCING...</> : <><RefreshCw className="w-4 h-4 mr-2" />SYNC MESSAGES</>}
