@@ -190,7 +190,7 @@ router.post("/telegram/logout", async (_req, res) => {
 router.post("/telegram/reset-scan", async (_req, res) => {
   try {
     await resetTelegramScanPointer();
-    res.json({ ok: true, message: "Scan pointer reset — pehle wale messages dubara check honge (Excel duplicate skip)" });
+    res.json({ ok: true, message: "Reset ho gaya — Excel khali + dubara SYNC kar sakte ho" });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });

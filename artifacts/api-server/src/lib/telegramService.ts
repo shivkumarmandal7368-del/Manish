@@ -503,8 +503,10 @@ export async function logoutTelegram(): Promise<void> {
   await saveAuthState({ step: "needs_phone", phone: undefined, phoneCodeHash: undefined, lastError: undefined });
 }
 
-/** Dubara purani messages scan karne ke liye — Excel safe rehti hai, sirf pointer reset */
+/** Scan pointer + Excel dono reset — fresh SYNC ke liye */
 export async function resetTelegramScanPointer(): Promise<void> {
+  const { clearExcelFile } = await import("./telegramExcel.js");
   await clearProcessedIds();
-  await telegramLog("info", "sync", "Scan pointer reset — next SYNC dubara messages check karega");
+  await clearExcelFile();
+  await telegramLog("info", "sync", "Reset scan — Excel cleared + processed pointer reset");
 }

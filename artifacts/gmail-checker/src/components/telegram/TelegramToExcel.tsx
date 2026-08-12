@@ -340,14 +340,14 @@ export function TelegramToExcel() {
   };
 
   const resetScan = async () => {
-    if (!window.confirm("Scan pointer reset? Purani messages dubara check hongi (Excel duplicate Gmail skip hogi).")) return;
-    pushLog(setUiLogs, "RESET SCAN POINTER...");
+    if (!window.confirm("Sab Excel data delete hoga (Gmail/Pass/2FA) aur scan dubara shuru hoga. Continue?")) return;
+    pushLog(setUiLogs, "RESET SCAN + CLEAR EXCEL...");
     try {
       const res = await apiFetch("/api/telegram/reset-scan", { method: "POST" });
       const data = await parseApiJson<{ ok?: boolean; message?: string; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setInfo(data.message ?? "Scan pointer reset");
-      pushLog(setUiLogs, "Scan pointer reset OK");
+      setInfo(data.message ?? "Reset complete — Excel khali");
+      pushLog(setUiLogs, "Reset OK — Excel cleared");
       await refreshStatus();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Reset failed";
@@ -525,7 +525,7 @@ export function TelegramToExcel() {
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
           SYNC: last <strong>5000</strong> messages → <strong>Task: gmail</strong> + Pass + tumhara QR photo → Excel.
-          Jo pehle Excel mein hai wo skip. Naye tasks automatically next SYNC pe aayenge. Processed msgs: {status?.processedMessageCount ?? 0}.
+          <strong> Reset scan</strong> = Excel khali + dubara poora scan. Processed msgs: {status?.processedMessageCount ?? 0}.
         </p>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}

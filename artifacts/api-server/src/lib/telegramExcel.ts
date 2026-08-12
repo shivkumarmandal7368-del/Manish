@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
 import * as XLSX from "xlsx";
 import { TELEGRAM_DATA_DIR, TELEGRAM_PATHS } from "./telegramPaths.js";
 
@@ -72,4 +72,12 @@ export async function readExcelPreview(limit = 50): Promise<{ total: number; row
 
 export async function readExcelBuffer(): Promise<Buffer> {
   return readFile(TELEGRAM_PATHS.excel);
+}
+
+export async function clearExcelFile(): Promise<void> {
+  try {
+    await unlink(TELEGRAM_PATHS.excel);
+  } catch {
+    // file may not exist
+  }
 }
