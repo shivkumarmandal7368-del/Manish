@@ -24,15 +24,17 @@ import {
 } from "./gmailSignupFlow.js";
 import { ingestLatestFarmerTaskOnly, parseLatestFarmerTask } from "./farmerBot.js";
 import {
+  botOnlyItems,
   clickFarmerNewAccount,
   previewBotReplies,
+  toMsgItems,
   waitForFarmerTaskMessages,
 } from "./farmerBotTelegram.js";
 import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
-export const VIRTUAL_DEVICE_VERSION = 7;
+export const VIRTUAL_DEVICE_VERSION = 8;
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -167,7 +169,7 @@ export async function syncGmailCreateFromTelegram(): Promise<{
   throw new Error("SYNC band hai — sirf NEW TASK use karo (har baar naya task)");
 }
 
-/** Gmail Farmer PRO: /start → New Account → sirf latest task (purana nahi). */
+/** Gmail Farmer PRO: pehle chat mein existing task load karo, warna + New Account. */
 export async function requestFarmerTask(): Promise<{
   added: number;
   email?: string;
@@ -179,7 +181,22 @@ export async function requestFarmerTask(): Promise<{
   try {
     const entity = await farmerBotEntity(client, vdConfig);
 
-    // /start mat bhejo — active task cancel ho sakta hai. Seedha "+ New Account".
+    // Pehle check — user ne Telegram mein manually task le liya ho?
+    const existingBatch = await client.getMessages(entity, { limit: 25 });
+    const existingItems = botOnlyItems(toMsgItems(existingBatch));
+    if (parseLatestFarmerTask(existingItems)) {
+      const loaded = await ingestLatestFarmerTaskOnly(existingItems);
+      if (loaded.task) {
+        await vdLog("info", "farmer existing task", loaded.task.email);
+        return {
+          added: 1,
+          email: loaded.task.email,
+          taskId: loaded.task.id,
+          message: `Task mil gaya: ${loaded.task.email}`,
+        };
+      }
+    }
+
     const recent = await client.getMessages(entity, { limit: 15 });
     const menuLabel = await clickFarmerNewAccount(client, entity, recent);
     await vdLog("info", "farmer menu click", menuLabel);

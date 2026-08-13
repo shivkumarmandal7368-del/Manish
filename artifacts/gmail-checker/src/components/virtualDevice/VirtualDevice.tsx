@@ -192,6 +192,12 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
+      {status?.version != null && status.version < 8 && (
+        <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
+          Purana API v{status.version} chal raha hai — Replit Shell mein:{" "}
+          <code className="text-primary">bash scripts/upgrade-api.sh</code> phir Stop → Run
+        </p>
+      )}
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-base font-mono flex items-center gap-2">
@@ -225,6 +231,9 @@ export function VirtualDevice() {
           </div>
           {emu && (
             <div className="flex flex-wrap gap-2 text-xs font-mono">
+              <Badge variant="outline" className="text-muted-foreground">
+                API v{status?.version ?? "?"}
+              </Badge>
               <Badge variant="outline" className={emu.booted ? "text-green-400" : "text-red-400"}>
                 Boot: {emu.booted ? "OK" : "OFF"}
               </Badge>

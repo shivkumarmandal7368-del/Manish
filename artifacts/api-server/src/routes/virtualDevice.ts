@@ -61,10 +61,9 @@ router.post("/virtual-device/telegram/request-task", async (_req, res) => {
   }
 });
 
-router.post("/virtual-device/telegram/sync", async (req, res) => {
+router.post("/virtual-device/telegram/sync", async (_req, res) => {
   try {
-    const limit = typeof req.body?.limit === "number" ? req.body.limit : 5000;
-    res.json(await syncGmailCreateFromTelegram(limit));
+    res.json(await syncGmailCreateFromTelegram());
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
