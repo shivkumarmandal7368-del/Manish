@@ -23,6 +23,7 @@ export interface VdTask extends Record<string, unknown> {
   otp?: string;
   error?: string;
   proxySession?: string;
+  proxyUrl?: string;
   exitIp?: string;
   createdAt: number;
   updatedAt: number;

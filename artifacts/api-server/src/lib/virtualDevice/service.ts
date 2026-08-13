@@ -23,10 +23,42 @@ import {
   openGmailSignup,
 } from "./adbClient.js";
 import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
-import { getProxyForIndex, prepareAccountProxy, randomSessionId } from "../proxyAssign.js";
+import { prepareAccountProxy, randomSessionId } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
-export const VIRTUAL_DEVICE_VERSION = 2;
+export const VIRTUAL_DEVICE_VERSION = 3;
+
+function resolveBaseProxy(config: VdConfig): string {
+  const single = config.proxy?.trim();
+  if (single) return single;
+  const first = config.proxies?.find(p => p?.trim());
+  if (first) return first.trim();
+  throw new Error(PROXY_REQUIRED_MESSAGE);
+}
+
+async function ensureEmulatorReady(config: VdConfig): Promise<number> {
+  await adbConnect(config);
+  const emu = await checkPlayStore(config);
+  if (!emu.booted || !emu.playStore) {
+    throw new Error("Emulator offline ya Play Store missing — VPS pe android-start.sh chalao");
+  }
+  const agentPort = config.proxyAgentPort ?? 9090;
+  const agentOk = await checkProxyAgent(config.adbHost!, agentPort);
+  if (!agentOk) {
+    throw new Error(`VPS proxy-agent offline — SSH: bash /root/virtual-device/scripts/proxy-agent-start.sh (port ${agentPort})`);
+  }
+  return agentPort;
+}
+
+/** Apply sticky proxy — same URL = same IP for full account flow. */
+async function applyTaskProxy(
+  config: VdConfig,
+  proxyUrl: string,
+  agentPort: number,
+): Promise<string | undefined> {
+  const { exitIp } = await applyEmulatorProxy(config.adbHost!, proxyUrl, agentPort);
+  return exitIp;
+}
 
 function messageText(m: { text?: string; message?: string | null; rawText?: string }): string {
   return (m.text ?? m.message ?? m.rawText ?? "").toString();
@@ -145,33 +177,31 @@ export async function startGmailCreateJob(taskId: string, phone: string): Promis
   }
 
   const tasks = await loadVdTasks();
-  const taskIdx = tasks.findIndex(t => t.id === taskId);
-  if (taskIdx < 0) throw new Error("Task not found");
-
-  const baseProxy = getProxyForIndex(taskIdx, config.proxy, config.proxies);
-  if (!baseProxy) throw new Error(PROXY_REQUIRED_MESSAGE);
-
-  const sessionId = randomSessionId();
-  const prepared = prepareAccountProxy(baseProxy, sessionId);
-
-  const task = await updateVdTask(taskId, { status: "running", phone });
+  const task = tasks.find(t => t.id === taskId);
   if (!task) throw new Error("Task not found");
 
+  const inFlight = tasks.some(t =>
+    t.id !== taskId && (t.status === "running" || t.status === "awaiting_otp"),
+  );
+  if (inFlight) {
+    throw new Error("Pehle current account complete karo (OTP submit) — tab nayi IP milegi");
+  }
+
+  const baseProxy = resolveBaseProxy(config);
+  // Ek proxy + sticky session: naya session = nayi IP, sirf naye account ke liye
+  const reuseProxy = task.proxyUrl && task.status === "awaiting_otp";
+  const prepared = reuseProxy
+    ? { proxyUrl: task.proxyUrl!, sessionId: task.proxySession ?? "reuse" }
+    : prepareAccountProxy(baseProxy, randomSessionId());
+
+  await updateVdTask(taskId, { status: "running", phone });
+
   try {
-    await adbConnect(config);
-    const emu = await checkPlayStore(config);
-    if (!emu.booted || !emu.playStore) {
-      throw new Error("Emulator offline ya Play Store missing — VPS pe android-start.sh chalao");
-    }
+    const agentPort = await ensureEmulatorReady(config);
+    const exitIp = await applyTaskProxy(config, prepared.proxyUrl, agentPort);
 
-    const agentPort = config.proxyAgentPort ?? 9090;
-    const agentOk = await checkProxyAgent(config.adbHost, agentPort);
-    if (!agentOk) {
-      throw new Error(`VPS proxy-agent offline — SSH: bash /root/virtual-device/scripts/proxy-agent-start.sh (port ${agentPort})`);
-    }
-
-    const { exitIp } = await applyEmulatorProxy(config.adbHost, prepared.proxyUrl, agentPort);
     await updateVdTask(taskId, {
+      proxyUrl: prepared.proxyUrl,
       proxySession: prepared.sessionId,
       exitIp,
     });
@@ -191,15 +221,19 @@ export async function submitGmailCreateOtp(taskId: string, otp: string): Promise
   const config = await loadVdConfig();
   const task = await loadVdTasks().then(ts => ts.find(t => t.id === taskId));
   if (!task) throw new Error("Task not found");
+  if (!task.proxyUrl) throw new Error("Pehle START SIGNUP dabao — proxy session set nahi hai");
 
   const clean = otp.replace(/\D/g, "");
   if (clean.length < 4) throw new Error("OTP kam se kam 4 digits");
 
   try {
-    await adbConnect(config);
+    const agentPort = await ensureEmulatorReady(config);
+    // OTP step — wahi sticky IP, naya session nahi
+    await applyTaskProxy(config, task.proxyUrl, agentPort);
+
     await adbInputText(config, clean);
     await adbKeyevent(config, 66); // ENTER
-    await vdLog("info", "otp submitted", `task=${taskId}`);
+    await vdLog("info", "otp submitted", `task=${taskId} ip=${task.exitIp ?? "?"}`);
     const updated = await updateVdTask(taskId, {
       status: "completed",
       otp: clean,

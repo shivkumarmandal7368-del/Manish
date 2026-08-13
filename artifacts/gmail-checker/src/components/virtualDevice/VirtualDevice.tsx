@@ -95,7 +95,7 @@ export function VirtualDevice() {
           ...(proxies.length > 1 ? { proxies } : { proxy: proxies[0] }),
         }),
       }));
-      setInfo("VPS + proxy saved — har account alag IP (round-robin)");
+      setInfo("VPS + proxy saved — ek proxy, har account ek sticky IP");
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Save failed");
@@ -194,15 +194,15 @@ export function VirtualDevice() {
             <Button onClick={refresh} variant="ghost" size="sm"><RefreshCw className="w-4 h-4" /></Button>
           </div>
           <div>
-            <label className="text-xs text-muted-foreground">Residential Proxy (1 line = 1 IP slot, round-robin per account)</label>
+            <label className="text-xs text-muted-foreground">Residential Proxy (ek line — sticky session, Browser Check wala same)</label>
             <Textarea
               value={proxyText}
               onChange={e => setProxyText(e.target.value)}
-              placeholder={"http://user:pass@host:port\nhttp://user:pass@host2:port"}
-              className={`font-mono text-xs min-h-[72px] mt-1 ${parseProxies(proxyText).length > 0 ? "border-green-500/50" : "border-yellow-500/40"}`}
+              placeholder="http://user:pass@host:port"
+              className={`font-mono text-xs min-h-[56px] mt-1 ${parseProxies(proxyText).length > 0 ? "border-green-500/50" : "border-yellow-500/40"}`}
             />
             <p className="text-[10px] text-muted-foreground mt-1">
-              Browser Check wala same proxy — har Gmail account ko alag sticky session IP milti hai
+              Ek account = ek IP (START se OTP tak same). Account complete hone ke baad agla account nayi IP.
             </p>
           </div>
           {emu && (
@@ -275,7 +275,7 @@ export function VirtualDevice() {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <p className="text-xs text-muted-foreground">Task select karo → phone number → START → OTP jab SMS aaye</p>
+          <p className="text-xs text-muted-foreground">Task select → phone → START → OTP → SUBMIT. Ek waqt mein ek account — complete ke baad agla.</p>
           <div className="grid gap-2 sm:grid-cols-2">
             <Input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+91XXXXXXXXXX" className="font-mono" />
             <Button onClick={startTask} disabled={loading || !selectedId}>
