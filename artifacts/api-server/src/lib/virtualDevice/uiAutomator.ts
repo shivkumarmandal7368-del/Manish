@@ -1,5 +1,5 @@
 import type { VdConfig } from "./store.js";
-import { adbInputText, adbKeyevent, adbShell } from "./adbClient.js";
+import { adbInputText, adbKeyevent, adbShell, adbTap } from "./adbClient.js";
 import { vdLog } from "./store.js";
 
 export function sleep(ms: number): Promise<void> {
@@ -53,7 +53,7 @@ export async function tapText(cfg: VdConfig, label: string, tries = 4): Promise<
     const xml = await uiDump(cfg);
     const pt = findInDump(xml, label);
     if (pt) {
-      await adbShell(cfg, `input tap ${pt.x} ${pt.y}`);
+      await adbTap(cfg, pt.x, pt.y);
       await vdLog("info", "ui tap", label);
       await sleep(400);
       return true;
@@ -68,7 +68,7 @@ export async function tapTextOnce(cfg: VdConfig, label: string): Promise<boolean
   const xml = await uiDumpFast(cfg);
   const pt = findInDump(xml, label);
   if (!pt) return false;
-  await adbShell(cfg, `input tap ${pt.x} ${pt.y}`);
+  await adbTap(cfg, pt.x, pt.y);
   return true;
 }
 
