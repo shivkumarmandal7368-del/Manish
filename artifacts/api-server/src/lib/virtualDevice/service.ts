@@ -34,7 +34,7 @@ import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
-export const VIRTUAL_DEVICE_VERSION = 8;
+export const VIRTUAL_DEVICE_VERSION = 9;
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -88,6 +88,10 @@ async function applyTaskProxy(
   return exitIp;
 }
 
+function formatVdError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
 
 async function buildTelegramClient(): Promise<TelegramClient> {
   const config = await loadConfig();
@@ -272,7 +276,7 @@ export async function startGmailCreateJob(taskId: string, phone: string): Promis
     const updated = await updateVdTask(taskId, {});
     return updated ?? task;
   } catch (err: unknown) {
-    const message = formatTelegramError(err);
+    const message = formatVdError(err);
     await updateVdTask(taskId, { status: "failed", error: message });
     throw new Error(message);
   }
@@ -312,7 +316,7 @@ export async function submitGmailCreateOtp(taskId: string, otp: string): Promise
     });
     return updated ?? task;
   } catch (err: unknown) {
-    const message = formatTelegramError(err);
+    const message = formatVdError(err);
     await updateVdTask(taskId, { status: "failed", error: message });
     throw new Error(message);
   }

@@ -22,7 +22,10 @@ export async function applyEmulatorProxy(
     });
     const body = await res.json().catch(() => ({})) as { error?: string; exitIp?: string; localPort?: number };
     if (!res.ok) {
-      throw new Error(body.error ?? `VPS proxy agent failed (${res.status})`);
+      const hint = res.status === 404
+        ? "VPS proxy-agent purana hai — SSH: proxy-agent.py update + restart (gost 404 fix)"
+        : undefined;
+      throw new Error(body.error ?? hint ?? `VPS proxy agent failed (HTTP ${res.status})`);
     }
     await vdLog("info", "emulator proxy set", `${host}:${agentPort} exit=${body.exitIp ?? "?"}`);
     return { exitIp: body.exitIp, localPort: body.localPort };

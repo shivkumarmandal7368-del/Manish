@@ -162,9 +162,18 @@ export function VirtualDevice() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phone: phone.trim() }),
+        timeoutMs: 600_000,
       }));
-      setInfo("Name/DOB/Gender + phone bheja — ab OTP daalo");
+      setInfo("Signup chal raha hai — 2-5 min wait karo...");
       await refresh();
+      const latest = (await parseApiJson<VdStatus>(await apiFetch("/api/virtual-device/status"))).tasks
+        ?.find(t => t.id === selectedId);
+      if (latest?.status === "awaiting_otp") {
+        setInfo("Phone bheja — ab OTP daalo");
+      } else if (latest?.status === "failed") {
+        setInfo("");
+        setError(latest.error ?? "Signup failed");
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Start failed");
     } finally { setLoading(false); }
@@ -178,6 +187,7 @@ export function VirtualDevice() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ otp: otp.trim() }),
+        timeoutMs: 600_000,
       }));
       setInfo("Account ban gaya + bot pe Done bheja");
       setOtp("");
@@ -192,7 +202,7 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
-      {status?.version != null && status.version < 8 && (
+      {status?.version != null && status.version < 9 && (
         <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
           Purana API v{status.version} chal raha hai — Replit Shell mein:{" "}
           <code className="text-primary">bash scripts/upgrade-api.sh</code> phir Stop → Run

@@ -12,6 +12,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 GOST_BIN = Path(os.environ.get("GOST_BIN", "/root/.local/bin/gost"))
+GOST_URL = os.environ.get(
+    "GOST_DOWNLOAD_URL",
+    "https://github.com/go-gost/gost/releases/download/v3.2.6/gost_3.2.6_linux_amd64.tar.gz",
+)
 LOCAL_PORT = int(os.environ.get("EMULATOR_PROXY_PORT", "18111"))
 ADB_SERIAL = os.environ.get("ADB_SERIAL", "emulator-5555")
 LISTEN_PORT = int(os.environ.get("PROXY_AGENT_PORT", "9090"))
@@ -32,14 +36,24 @@ def _ensure_gost() -> None:
     if GOST_BIN.is_file():
         return
     GOST_BIN.parent.mkdir(parents=True, exist_ok=True)
-    url = "https://github.com/go-gost/gost/releases/download/v2.11.5/gost_2.11.5_linux_amd64.tar.gz"
     tmp = Path("/tmp/gost.tgz")
-    urllib.request.urlretrieve(url, tmp)
+    try:
+        urllib.request.urlretrieve(GOST_URL, tmp)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(
+            f"gost download fail ({e.code}) — VPS pe manually install karo: {GOST_URL}"
+        ) from e
     subprocess.run(["tar", "-xzf", str(tmp), "-C", str(GOST_BIN.parent)], check=True)
-    extracted = GOST_BIN.parent / "gost_2.11.5_linux_amd64" / "gost"
-    if extracted.is_file():
+    extracted = GOST_BIN.parent / "gost"
+    if extracted.is_file() and extracted != GOST_BIN:
         extracted.rename(GOST_BIN)
+    # legacy v2 layout fallback
+    legacy = list(GOST_BIN.parent.glob("gost_*_linux_amd64/gost"))
+    if legacy and not GOST_BIN.is_file():
+        legacy[0].rename(GOST_BIN)
     tmp.unlink(missing_ok=True)
+    if not GOST_BIN.is_file():
+        raise RuntimeError("gost binary extract fail — check GOST_DOWNLOAD_URL")
     GOST_BIN.chmod(0o755)
 
 

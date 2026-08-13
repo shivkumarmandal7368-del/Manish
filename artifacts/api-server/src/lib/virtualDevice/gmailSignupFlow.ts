@@ -21,6 +21,11 @@ const MONTHS: Record<string, string> = {
 
 export function parseFarmerDob(dob?: string): { month: string; day: string; year: string } | null {
   if (!dob?.trim()) return null;
+  const pipe = dob.match(/month:\s*([A-Za-z]+).*?day:\s*(\d{1,2}).*?year:\s*(\d{4})/i);
+  if (pipe) {
+    const month = MONTHS[pipe[1].toLowerCase()];
+    if (month) return { month, day: pipe[2].padStart(2, "0"), year: pipe[3] };
+  }
   const m = dob.trim().match(/([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/);
   if (!m) return null;
   const month = MONTHS[m[1].toLowerCase()];
