@@ -1,0 +1,248 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { apiFetch, parseApiJson } from "@/lib/apiBase";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
+import { Loader2, RefreshCw, Smartphone, Play, CheckCircle2, AlertTriangle } from "lucide-react";
+
+type VdTask = {
+  id: string;
+  email: string;
+  password: string;
+  firstName?: string;
+  lastName?: string;
+  status: string;
+  phone?: string;
+  error?: string;
+};
+
+type VdStatus = {
+  version?: number;
+  config?: { adbHost?: string; adbPort?: string };
+  taskCount?: number;
+  pendingCount?: number;
+  tasks?: VdTask[];
+  emulator?: { booted: boolean; playStore: boolean; gms: boolean } | null;
+  adbDevices?: string;
+};
+
+const STATUS_COLOR: Record<string, string> = {
+  pending: "bg-yellow-500/20 text-yellow-400",
+  running: "bg-blue-500/20 text-blue-400",
+  awaiting_otp: "bg-purple-500/20 text-purple-400",
+  completed: "bg-green-500/20 text-green-400",
+  failed: "bg-red-500/20 text-red-400",
+};
+
+export function VirtualDevice() {
+  const [status, setStatus] = useState<VdStatus | null>(null);
+  const [adbHost, setAdbHost] = useState("");
+  const [phone, setPhone] = useState("");
+  const [otp, setOtp] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      const res = await apiFetch("/api/virtual-device/status");
+      const data = await parseApiJson<VdStatus>(res);
+      setStatus(data);
+      if (data.config?.adbHost) setAdbHost(data.config.adbHost);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Status failed");
+    }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const saveConfig = async () => {
+    setLoading(true); setError("");
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ adbHost: adbHost.trim() }),
+      }));
+      setInfo("VPS ADB host saved");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Save failed");
+    } finally { setLoading(false); }
+  };
+
+  const connectEmu = async () => {
+    setLoading(true); setError("");
+    try {
+      const res = await parseApiJson<{ message?: string; emulator?: VdStatus["emulator"] }>(
+        await apiFetch("/api/virtual-device/emulator/connect", { method: "POST" }),
+      );
+      setInfo(res.message ?? "Connected");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Connect failed");
+    } finally { setLoading(false); }
+  };
+
+  const syncTelegram = async () => {
+    setSyncing(true); setError("");
+    try {
+      const res = await parseApiJson<{ added?: number; scanned?: number }>(
+        await apiFetch("/api/virtual-device/telegram/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ limit: 5000 }),
+        }),
+      );
+      setInfo(`Telegram sync: ${res.added ?? 0} naye tasks (${res.scanned ?? 0} scanned)`);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Sync failed — pehle TELEGRAM tab se login karo");
+    } finally { setSyncing(false); }
+  };
+
+  const startTask = async () => {
+    if (!selectedId || !phone.trim()) { setError("Task select karo + phone number daalo"); return; }
+    setLoading(true); setError("");
+    try {
+      await parseApiJson(await apiFetch(`/api/virtual-device/tasks/${selectedId}/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: phone.trim() }),
+      }));
+      setInfo("Signup khula — ab OTP daalo");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Start failed");
+    } finally { setLoading(false); }
+  };
+
+  const submitOtp = async () => {
+    if (!selectedId || !otp.trim()) { setError("OTP daalo"); return; }
+    setLoading(true); setError("");
+    try {
+      await parseApiJson(await apiFetch(`/api/virtual-device/tasks/${selectedId}/otp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ otp: otp.trim() }),
+      }));
+      setInfo("OTP bheja emulator pe");
+      setOtp("");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "OTP failed");
+    } finally { setLoading(false); }
+  };
+
+  const emu = status?.emulator;
+  const tasks = status?.tasks ?? [];
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base font-mono flex items-center gap-2">
+            <Smartphone className="w-4 h-4" /> VPS Emulator (Play Store + GMS)
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-muted-foreground">
+            VPS pe scripts: <code className="text-primary">artifacts/virtual-device/scripts/</code>
+          </p>
+          <div className="flex flex-wrap gap-2 items-end">
+            <div className="flex-1 min-w-[200px]">
+              <label className="text-xs text-muted-foreground">ADB Host (VPS IP:5555)</label>
+              <Input value={adbHost} onChange={e => setAdbHost(e.target.value)} placeholder="123.45.67.89:5555" className="font-mono" />
+            </div>
+            <Button onClick={saveConfig} disabled={loading} variant="outline" size="sm">Save</Button>
+            <Button onClick={connectEmu} disabled={loading} size="sm">Connect</Button>
+            <Button onClick={refresh} variant="ghost" size="sm"><RefreshCw className="w-4 h-4" /></Button>
+          </div>
+          {emu && (
+            <div className="flex flex-wrap gap-2 text-xs font-mono">
+              <Badge variant="outline" className={emu.booted ? "text-green-400" : "text-red-400"}>
+                Boot: {emu.booted ? "OK" : "OFF"}
+              </Badge>
+              <Badge variant="outline" className={emu.playStore ? "text-green-400" : "text-red-400"}>
+                Play Store: {emu.playStore ? "OK" : "NO"}
+              </Badge>
+              <Badge variant="outline" className={emu.gms ? "text-green-400" : "text-red-400"}>
+                GMS: {emu.gms ? "OK" : "NO"}
+              </Badge>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-2 flex flex-row items-center justify-between">
+          <CardTitle className="text-base font-mono">Telegram → Gmail Create Tasks</CardTitle>
+          <Button onClick={syncTelegram} disabled={syncing} size="sm">
+            {syncing ? <Loader2 className="w-4 h-4 animate-spin" /> : "SYNC"}
+          </Button>
+        </CardHeader>
+        <CardContent>
+          <p className="text-xs text-muted-foreground mb-3">
+            Bot format: <code>Create: email@gmail.com</code> + <code>Password: xxx</code> + <code>First/Last</code>
+            <br />Same Telegram login as TELEGRAM → EXCEL tab.
+          </p>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Email</TableHead>
+                <TableHead>Pass</TableHead>
+                <TableHead>Name</TableHead>
+                <TableHead>Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {tasks.length === 0 ? (
+                <TableRow><TableCell colSpan={4} className="text-muted-foreground text-center">No tasks — SYNC dabao</TableCell></TableRow>
+              ) : tasks.map(t => (
+                <TableRow
+                  key={t.id}
+                  className={selectedId === t.id ? "bg-primary/10 cursor-pointer" : "cursor-pointer"}
+                  onClick={() => setSelectedId(t.id)}
+                >
+                  <TableCell className="font-mono text-xs">{t.email}</TableCell>
+                  <TableCell className="font-mono text-xs">{t.password}</TableCell>
+                  <TableCell className="text-xs">{[t.firstName, t.lastName].filter(Boolean).join(" ") || "—"}</TableCell>
+                  <TableCell>
+                    <Badge className={STATUS_COLOR[t.status] ?? ""}>{t.status}</Badge>
+                    {t.error && <span className="text-xs text-red-400 ml-1">{t.error}</span>}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base font-mono flex items-center gap-2">
+            <Play className="w-4 h-4" /> Phone + OTP
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-muted-foreground">Task select karo → phone number → START → OTP jab SMS aaye</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+91XXXXXXXXXX" className="font-mono" />
+            <Button onClick={startTask} disabled={loading || !selectedId}>
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : "START SIGNUP"}
+            </Button>
+            <Input value={otp} onChange={e => setOtp(e.target.value)} placeholder="OTP code" className="font-mono" />
+            <Button onClick={submitOtp} disabled={loading || !selectedId} variant="secondary">SUBMIT OTP</Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {info && <p className="text-sm text-green-400 flex items-center gap-1"><CheckCircle2 className="w-4 h-4" />{info}</p>}
+      {error && <p className="text-sm text-red-400 flex items-center gap-1"><AlertTriangle className="w-4 h-4" />{error}</p>}
+    </div>
+  );
+}

@@ -13,6 +13,7 @@ import {
 } from "@/lib/parseCredentialFile"
 import { apiFetch, isApiReachable } from "@/lib/apiBase"
 import { TelegramToExcel } from "@/components/telegram/TelegramToExcel"
+import { VirtualDevice } from "@/components/virtualDevice/VirtualDevice"
 
 // Extended result type: adds "checking" in-flight status + per-account timing + original credentials
 type ExtBrowserResult = Omit<BrowserLoginResult, "status"> & {
@@ -101,7 +102,7 @@ import {
 } from "lucide-react"
 
 type SmtpFilter = "all" | "valid" | "invalid" | "disabled" | "catch_all" | "unknown";
-type Mode = "smtp" | "login" | "browser" | "app_password" | "telegram";
+type Mode = "smtp" | "login" | "browser" | "app_password" | "telegram" | "virtual_device";
 type LoginList = "opened" | "not_opened" | "delete" | "unknown" | "fingerprint";
 
 export default function Home() {
@@ -136,6 +137,7 @@ export default function Home() {
             { id: "browser", label: "BROWSER CHECK", icon: <Globe className="w-4 h-4" /> },
             { id: "app_password", label: "CREATE APP PASSWORD", icon: <KeyRound className="w-4 h-4" /> },
             { id: "telegram", label: "TELEGRAM → EXCEL", icon: <MessageSquare className="w-4 h-4" /> },
+            { id: "virtual_device", label: "GMAIL CREATE", icon: <Smartphone className="w-4 h-4" /> },
           ] as { id: Mode; label: string; icon: React.ReactNode }[]).map(m => (
             <button key={m.id} onClick={() => setMode(m.id)}
               className={cn(
@@ -149,7 +151,7 @@ export default function Home() {
           ))}
         </div>
 
-        {mode === "smtp" ? <SmtpChecker /> : mode === "login" ? <LoginChecker /> : mode === "telegram" ? <TelegramToExcel /> : (
+        {mode === "smtp" ? <SmtpChecker /> : mode === "login" ? <LoginChecker /> : mode === "telegram" ? <TelegramToExcel /> : mode === "virtual_device" ? <VirtualDevice /> : (
           <BrowserChecker
             key={mode}
             action={mode === "app_password" ? "create_app_password" : "check"}
