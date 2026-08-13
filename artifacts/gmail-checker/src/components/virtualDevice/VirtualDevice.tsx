@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, apiUrl, parseApiJson } from "@/lib/apiBase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -69,6 +69,10 @@ export function VirtualDevice() {
   const [info, setInfo] = useState("");
   const [screenTick, setScreenTick] = useState(0);
   const [showScreen, setShowScreen] = useState(true);
+  const [manualMode, setManualMode] = useState(true);
+  const [manualText, setManualText] = useState("");
+  const [tapping, setTapping] = useState(false);
+  const screenImgRef = useRef<HTMLImageElement>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -88,9 +92,10 @@ export function VirtualDevice() {
 
   useEffect(() => {
     if (!showScreen || !adbHost.trim()) return;
-    const id = window.setInterval(() => setScreenTick(Date.now()), 3000);
+    const ms = manualMode ? 1200 : 3000;
+    const id = window.setInterval(() => setScreenTick(Date.now()), ms);
     return () => window.clearInterval(id);
-  }, [showScreen, adbHost]);
+  }, [showScreen, adbHost, manualMode]);
 
   const screenSrc = adbHost.trim()
     ? `${apiUrl("/api/virtual-device/emulator/screenshot")}?t=${screenTick}`
@@ -191,6 +196,86 @@ export function VirtualDevice() {
     } finally { setLoading(false); }
   };
 
+  const emulatorTapAt = async (x: number, y: number) => {
+    setTapping(true);
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/emulator/tap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ x, y }),
+      }));
+      setScreenTick(Date.now());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Tap failed");
+    } finally { setTapping(false); }
+  };
+
+  const onScreenClick = (e: React.MouseEvent<HTMLImageElement>) => {
+    if (!manualMode) return;
+    const img = screenImgRef.current;
+    if (!img) return;
+    const rect = img.getBoundingClientRect();
+    const relX = e.clientX - rect.left;
+    const relY = e.clientY - rect.top;
+    if (relX < 0 || relY < 0 || relX > rect.width || relY > rect.height) return;
+    const scaleX = img.naturalWidth / rect.width;
+    const scaleY = img.naturalHeight / rect.height;
+    void emulatorTapAt(relX * scaleX, relY * scaleY);
+  };
+
+  const emulatorKey = async (key: string) => {
+    setTapping(true);
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/emulator/key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key }),
+      }));
+      setScreenTick(Date.now());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Key failed");
+    } finally { setTapping(false); }
+  };
+
+  const sendManualText = async () => {
+    if (!manualText.trim()) return;
+    setTapping(true);
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/emulator/text", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: manualText }),
+      }));
+      setManualText("");
+      setScreenTick(Date.now());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Text failed");
+    } finally { setTapping(false); }
+  };
+
+  const openSignup = async () => {
+    setTapping(true); setError("");
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/emulator/open-signup", { method: "POST" }));
+      setInfo("Play Store → Add Google account khula — ab screen pe tap karo");
+      setScreenTick(Date.now());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Open signup failed");
+    } finally { setTapping(false); }
+  };
+
+  const markManualReady = async () => {
+    if (!selectedId) { setError("Pehle task table se row select karo"); return; }
+    setTapping(true); setError("");
+    try {
+      await parseApiJson(await apiFetch(`/api/virtual-device/tasks/${selectedId}/manual-ready`, { method: "POST" }));
+      setInfo("Manual signup done — ab OTP daalo aur SUBMIT OTP dabao");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Manual ready failed");
+    } finally { setTapping(false); }
+  };
+
   const submitOtp = async () => {
     if (!selectedId || !otp.trim()) { setError("OTP daalo"); return; }
     setLoading(true); setError("");
@@ -214,9 +299,9 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
-      {status?.version != null && status.version < 12 && (
+      {status?.version != null && status.version < 13 && (
         <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
-          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code>
+          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v13 = manual phone control)
         </p>
       )}
       <Card>
@@ -274,25 +359,80 @@ export function VirtualDevice() {
 
       {adbHost.trim() && (
         <Card>
-          <CardHeader className="pb-2 flex flex-row items-center justify-between">
-            <CardTitle className="text-base font-mono">Emulator Screen (live)</CardTitle>
-            <Button variant="ghost" size="sm" onClick={() => setShowScreen(v => !v)}>
-              {showScreen ? "Hide" : "Show"}
-            </Button>
+          <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2">
+            <CardTitle className="text-base font-mono">Virtual Phone (live)</CardTitle>
+            <div className="flex gap-2">
+              <Button
+                variant={manualMode ? "default" : "outline"}
+                size="sm"
+                onClick={() => setManualMode(v => !v)}
+              >
+                {manualMode ? "Manual ON" : "Manual OFF"}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setShowScreen(v => !v)}>
+                {showScreen ? "Hide" : "Show"}
+              </Button>
+            </div>
           </CardHeader>
           {showScreen && (
-            <CardContent>
-              <p className="text-xs text-muted-foreground mb-2">
-                Har 3 sec refresh — START SIGNUP ke dauran yahan dikhega kya ho raha hai
+            <CardContent className="space-y-3">
+              <p className="text-xs text-muted-foreground">
+                {manualMode
+                  ? "Screen pe tap = virtual phone pe tap. SKIP / NEXT / buttons khud dabao — auto slow hai to manual use karo."
+                  : "Har 3 sec refresh — sirf dekhne ke liye"}
               </p>
-              <div className="rounded border border-border overflow-hidden bg-black/40 max-w-md mx-auto">
+              <div
+                className={`rounded border overflow-hidden bg-black/40 max-w-md mx-auto ${
+                  manualMode ? "border-primary cursor-crosshair" : "border-border"
+                }`}
+              >
                 <img
+                  ref={screenImgRef}
                   src={screenSrc}
                   alt="VPS emulator screen"
-                  className="w-full h-auto"
+                  className="w-full h-auto select-none"
+                  draggable={false}
+                  onClick={onScreenClick}
                   onError={() => { /* screenshot fail — Connect dabao */ }}
                 />
               </div>
+              {manualMode && (
+                <div className="space-y-2 max-w-md mx-auto">
+                  <div className="flex flex-wrap gap-2 justify-center">
+                    <Button size="sm" variant="outline" disabled={tapping} onClick={() => void emulatorKey("back")}>◀ Back</Button>
+                    <Button size="sm" variant="outline" disabled={tapping} onClick={() => void emulatorKey("home")}>⌂ Home</Button>
+                    <Button size="sm" variant="outline" disabled={tapping} onClick={() => void emulatorKey("enter")}>↵ Enter</Button>
+                    <Button size="sm" variant="outline" disabled={tapping} onClick={openSignup}>Open Signup</Button>
+                  </div>
+                  <div className="flex gap-2">
+                    <Input
+                      value={manualText}
+                      onChange={e => setManualText(e.target.value)}
+                      placeholder="Type on phone (name, phone, OTP...)"
+                      className="font-mono text-xs"
+                      onKeyDown={e => { if (e.key === "Enter") void sendManualText(); }}
+                    />
+                    <Button size="sm" disabled={tapping || !manualText.trim()} onClick={() => void sendManualText()}>Send</Button>
+                  </div>
+                  <p className="text-[10px] text-muted-foreground text-center">
+                    Flow: Open Signup → screen pe tap karke signup karo → phone OTP aaye → &quot;Phone OTP ready&quot; → OTP yahan SUBMIT
+                  </p>
+                  <Button
+                    className="w-full"
+                    variant="secondary"
+                    size="sm"
+                    disabled={tapping || !selectedId}
+                    onClick={() => void markManualReady()}
+                  >
+                    Phone OTP ready (manual signup done)
+                  </Button>
+                </div>
+              )}
+              {tapping && (
+                <p className="text-xs text-center text-muted-foreground flex items-center justify-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin" /> Sending to emulator...
+                </p>
+              )}
             </CardContent>
           )}
         </Card>
@@ -360,7 +500,8 @@ export function VirtualDevice() {
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-xs text-muted-foreground">
-            NEW TASK → phone daalo → START (name/DOB/gender/phone auto) → OTP → SUBMIT (username/password + bot Done auto)
+            <strong>Auto:</strong> NEW TASK → phone → START SIGNUP (slow).{" "}
+            <strong>Manual (recommended):</strong> Virtual Phone pe khud tap karke signup → Phone OTP ready → OTP → SUBMIT.
           </p>
           <div className="grid gap-2 sm:grid-cols-2">
             <Input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+91XXXXXXXXXX" className="font-mono" />

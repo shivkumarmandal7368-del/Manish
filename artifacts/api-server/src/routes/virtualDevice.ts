@@ -1,8 +1,13 @@
 import { Router, type IRouter } from "express";
 import {
   connectEmulator,
+  emulatorKey,
+  emulatorOpenSignup,
+  emulatorTap,
+  emulatorTypeText,
   getEmulatorScreenshotPng,
   getVirtualDeviceStatus,
+  markTaskAwaitingOtp,
   requestFarmerTask,
   saveVirtualDeviceConfig,
   startGmailCreateJob,
@@ -60,6 +65,66 @@ router.get("/virtual-device/emulator/screenshot", async (_req, res) => {
     res.setHeader("Content-Type", "image/png");
     res.setHeader("Cache-Control", "no-store");
     res.send(png);
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.post("/virtual-device/emulator/tap", async (req, res) => {
+  try {
+    const x = Number(req.body?.x);
+    const y = Number(req.body?.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      res.status(400).json({ error: "x, y required" });
+      return;
+    }
+    await emulatorTap(x, y);
+    res.json({ ok: true });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.post("/virtual-device/emulator/key", async (req, res) => {
+  try {
+    const key = String(req.body?.key ?? "").trim();
+    if (!key) {
+      res.status(400).json({ error: "key required (back, home, enter)" });
+      return;
+    }
+    await emulatorKey(key);
+    res.json({ ok: true });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.post("/virtual-device/emulator/text", async (req, res) => {
+  try {
+    const text = String(req.body?.text ?? "");
+    if (!text) {
+      res.status(400).json({ error: "text required" });
+      return;
+    }
+    await emulatorTypeText(text);
+    res.json({ ok: true });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.post("/virtual-device/emulator/open-signup", async (_req, res) => {
+  try {
+    await emulatorOpenSignup();
+    res.json({ ok: true });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.post("/virtual-device/tasks/:id/manual-ready", async (req, res) => {
+  try {
+    res.json({ ok: true, task: await markTaskAwaitingOtp(req.params.id) });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }

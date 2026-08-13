@@ -36,7 +36,7 @@ import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
-export const VIRTUAL_DEVICE_VERSION = 12;
+export const VIRTUAL_DEVICE_VERSION = 13;
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -176,6 +176,59 @@ export async function getEmulatorScreenshotPng(): Promise<Buffer> {
   if (!config.adbHost) throw new Error("VPS IP set karo");
   const serial = await resolveEmulatorSerial(config);
   return adbScreenshotPng({ ...config, emulatorSerial: serial });
+}
+
+async function emulatorCfg(): Promise<VdConfig> {
+  const config = await loadVdConfig();
+  if (!config.adbHost) throw new Error("VPS IP set karo — pehle Save + Connect");
+  const serial = await resolveEmulatorSerial(config);
+  const cfg = { ...config, emulatorSerial: serial };
+  await saveVdConfig(cfg);
+  return cfg;
+}
+
+export async function emulatorTap(x: number, y: number): Promise<void> {
+  const { adbShell } = await import("./adbClient.js");
+  const cfg = await emulatorCfg();
+  await adbShell(cfg, `input tap ${Math.round(x)} ${Math.round(y)}`);
+  await vdLog("info", "manual tap", `${x},${y}`);
+}
+
+const KEY_CODES: Record<string, number> = {
+  back: 4,
+  home: 3,
+  enter: 66,
+  menu: 82,
+  tab: 61,
+};
+
+export async function emulatorKey(key: string): Promise<void> {
+  const { adbKeyevent } = await import("./adbClient.js");
+  const code = KEY_CODES[key.toLowerCase()];
+  if (!code) throw new Error(`Unknown key: ${key}`);
+  const cfg = await emulatorCfg();
+  await adbKeyevent(cfg, code);
+}
+
+export async function emulatorTypeText(text: string): Promise<void> {
+  const { adbInputText } = await import("./adbClient.js");
+  const cfg = await emulatorCfg();
+  await adbInputText(cfg, text);
+}
+
+export async function emulatorOpenSignup(): Promise<void> {
+  const { clearEmulatorProxy, openPlayStoreAddAccount } = await import("./adbClient.js");
+  const cfg = await emulatorCfg();
+  await clearEmulatorProxy(cfg);
+  await openPlayStoreAddAccount(cfg);
+}
+
+/** User ne manually signup kar liya — ab OTP step. */
+export async function markTaskAwaitingOtp(taskId: string): Promise<VdTask> {
+  const task = await loadVdTasks().then(ts => ts.find(t => t.id === taskId));
+  if (!task) throw new Error("Task not found");
+  const updated = await updateVdTask(taskId, { status: "awaiting_otp", error: undefined });
+  return updated ?? task;
 }
 
 export async function syncGmailCreateFromTelegram(): Promise<{

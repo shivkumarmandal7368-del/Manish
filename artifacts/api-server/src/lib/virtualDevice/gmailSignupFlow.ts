@@ -65,6 +65,7 @@ export async function runSignupUntilPhone(cfg: VdConfig, task: VdTask): Promise<
     await sleep(5000);
     await tapAny(cfg, ["Google", "Add account", "Add Account"]);
     await sleep(3000);
+    await tapAny(cfg, ["SKIP", "Skip", "NEXT", "Next"]);
 
     if (await waitForAnyText(cfg, SIGNUP_SCREEN_LABELS, 45_000)) break;
 
