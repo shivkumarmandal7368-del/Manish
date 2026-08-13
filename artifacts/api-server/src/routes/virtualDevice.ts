@@ -20,12 +20,22 @@ router.get("/virtual-device/status", async (_req, res) => {
 
 router.post("/virtual-device/config", async (req, res) => {
   try {
-    const { adbHost, adbPort, emulatorSerial } = req.body as {
+    const { adbHost, adbPort, emulatorSerial, proxy, proxies, proxyAgentPort } = req.body as {
       adbHost?: string;
       adbPort?: string;
       emulatorSerial?: string;
+      proxy?: string;
+      proxies?: string[];
+      proxyAgentPort?: number;
     };
-    const config = await saveVirtualDeviceConfig({ adbHost, adbPort, emulatorSerial });
+    const config = await saveVirtualDeviceConfig({
+      adbHost,
+      adbPort,
+      emulatorSerial,
+      proxy,
+      proxies,
+      proxyAgentPort,
+    });
     res.json({ ok: true, config });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });

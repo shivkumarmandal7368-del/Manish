@@ -22,8 +22,11 @@ import {
   checkPlayStore,
   openGmailSignup,
 } from "./adbClient.js";
+import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
+import { getProxyForIndex, prepareAccountProxy, randomSessionId } from "../proxyAssign.js";
+import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
-export const VIRTUAL_DEVICE_VERSION = 1;
+export const VIRTUAL_DEVICE_VERSION = 2;
 
 function messageText(m: { text?: string; message?: string | null; rawText?: string }): string {
   return (m.text ?? m.message ?? m.rawText ?? "").toString();
@@ -72,6 +75,9 @@ export async function getVirtualDeviceStatus() {
     tasks: tasks.slice(0, 50),
     adbDevices: devices,
     emulator,
+    proxyAgentOk: config.adbHost
+      ? await checkProxyAgent(config.adbHost, config.proxyAgentPort ?? 9090)
+      : false,
   };
 }
 
@@ -133,7 +139,20 @@ export async function syncGmailCreateFromTelegram(limit = 5000): Promise<{
 
 export async function startGmailCreateJob(taskId: string, phone: string): Promise<VdTask> {
   const config = await loadVdConfig();
-  if (!config.adbHost) throw new Error("VPS ADB host set karo (IP:5555)");
+  if (!config.adbHost) throw new Error("VPS IP set karo (Settings mein)");
+  if (!hasConfiguredProxy(config.proxy, config.proxies)) {
+    throw new Error(PROXY_REQUIRED_MESSAGE);
+  }
+
+  const tasks = await loadVdTasks();
+  const taskIdx = tasks.findIndex(t => t.id === taskId);
+  if (taskIdx < 0) throw new Error("Task not found");
+
+  const baseProxy = getProxyForIndex(taskIdx, config.proxy, config.proxies);
+  if (!baseProxy) throw new Error(PROXY_REQUIRED_MESSAGE);
+
+  const sessionId = randomSessionId();
+  const prepared = prepareAccountProxy(baseProxy, sessionId);
 
   const task = await updateVdTask(taskId, { status: "running", phone });
   if (!task) throw new Error("Task not found");
@@ -144,6 +163,19 @@ export async function startGmailCreateJob(taskId: string, phone: string): Promis
     if (!emu.booted || !emu.playStore) {
       throw new Error("Emulator offline ya Play Store missing — VPS pe android-start.sh chalao");
     }
+
+    const agentPort = config.proxyAgentPort ?? 9090;
+    const agentOk = await checkProxyAgent(config.adbHost, agentPort);
+    if (!agentOk) {
+      throw new Error(`VPS proxy-agent offline — SSH: bash /root/virtual-device/scripts/proxy-agent-start.sh (port ${agentPort})`);
+    }
+
+    const { exitIp } = await applyEmulatorProxy(config.adbHost, prepared.proxyUrl, agentPort);
+    await updateVdTask(taskId, {
+      proxySession: prepared.sessionId,
+      exitIp,
+    });
+
     await openGmailSignup(config);
     await updateVdTask(taskId, { status: "awaiting_otp", phone });
     const updated = await updateVdTask(taskId, {});

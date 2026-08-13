@@ -40,6 +40,8 @@ sudo bash vps-bootstrap.sh
 bash android-install.sh --full
 bash android-start.sh
 bash android-status.sh   # Play Store + GMS OK
+bash adb-server-start.sh # ADB remote (port 5037)
+bash proxy-agent-start.sh # Per-account proxy (port 9090)
 ```
 
 Emulator ko network pe expose karo (Replit API se connect):
@@ -66,7 +68,9 @@ UI mein **VPS IP** = `151.247.197.242` (default ADB server port **5037**)
 
 - Telegram auth: pehle **TELEGRAM → EXCEL** tab se login (same session reuse)
 - VPS: nested KVM, 8GB RAM, Play Store image
-- API server jahan `adb` available ho **ya** VPS pe sirf emulator, Replit API VPS ko `adb connect` kare
+- **Residential proxy required** — Browser Check wala same proxy (har account alag sticky IP)
+- VPS pe `proxy-agent-start.sh` chalao (port 9090)
+- API server jahan `adb` available ho — Replit API VPS ko `adb -H IP -P 5037` se connect kare
 
 ## VPS providers
 

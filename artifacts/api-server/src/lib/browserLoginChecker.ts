@@ -2,6 +2,12 @@ import { execSync, spawn, type ChildProcess } from "child_process";
 import { join } from "path";
 import { generateTOTP } from "./totp.js";
 import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE, MAX_DATACENTER_EXIT_RETRIES } from "./proxyPolicy.js";
+import {
+  prepareAccountProxy,
+  randomSessionId,
+  getProxyForIndex,
+  describeProxyEndpoint,
+} from "./proxyAssign.js";
 
 // Python script lives at artifacts/api-server/gmail_uc_checker.py.
 // __dirname is set by esbuild banner to the directory of the built file
@@ -159,88 +165,9 @@ function getPython3(): string {
   throw new Error("python3 not found — add pkgs.python3 to replit.nix");
 }
 
-/**
- * Prepare a proxy URL for one browser account.
- *
- * Most residential proxy providers (ProxyScrape, Bright Data, Oxylabs, etc.)
- * support sticky sessions by appending  -session-<ID>  to the username.
- * Same ID = same exit IP for the entire Chrome session.
- * Different ID per account = different IPs, but each account stays on ONE IP.
- *
- * Example:
- *   http://user:pass@rp.scrapegw.com:6060
- *   → http://user-session-a3f9k2:pass@rp.scrapegw.com:6060
- */
-function prepareAccountProxy(proxyUrl: string, sessionId: string): {
-  proxyUrl: string;
-  sessionId: string;
-  stickyMode: "provider-session" | "provider-managed";
-  requiresStableExitIp: boolean;
-} {
-  try {
-    const u = new URL(proxyUrl);
-    if (!u.username) {
-      return {
-        proxyUrl,
-        sessionId,
-        stickyMode: "provider-managed",
-        // The URL has no username to decorate, but matching IPs remain a hard
-        // account-level requirement and the Python runner will fail closed.
-        requiresStableExitIp: true,
-      };
-    }
-
-    // This gateway accepts the provider-issued credential string exactly as
-    // supplied. Its option-bearing usernames (for example country/odds
-    // selection) are rejected when this app adds an undocumented session
-    // suffix. Preserve the working URL byte-for-byte instead of assuming this
-    // provider supports the generic sticky-session convention.
-    if (u.hostname.toLowerCase() === "rp.scrapegw.com") {
-      return {
-        proxyUrl,
-        sessionId,
-        stickyMode: "provider-managed",
-        // This provider's credential is opaque. It must itself keep one exit
-        // stable; any observed change is a failed account, never an allowed
-        // rotation.
-        requiresStableExitIp: true,
-      };
-    }
-
-    const username = decodeURIComponent(u.username);
-    u.username = `${username}-session-${sessionId}`;
-    return {
-      proxyUrl: u.toString(),
-      sessionId,
-      stickyMode: "provider-session",
-      requiresStableExitIp: true,
-    };
-  } catch {}
-  // Fallback: plain  host:port:user:pass  or unrecognised format — return as-is
-  return {
-    proxyUrl,
-    sessionId,
-    stickyMode: "provider-managed",
-    requiresStableExitIp: true,
-  };
-}
-
-function randomSessionId(): string {
-  return Math.random().toString(36).slice(2, 10); // e.g. "a3f9k2xb"
-}
 
 function describeProxy(proxyUrl?: string): Pick<BrowserAccountStart, "proxyUsername" | "proxyEndpoint"> {
-  if (!proxyUrl) return {};
-  try {
-    const proxy = new URL(proxyUrl);
-    const host = proxy.hostname ? `${proxy.hostname}${proxy.port ? `:${proxy.port}` : ""}` : undefined;
-    return {
-      ...(proxy.username ? { proxyUsername: decodeURIComponent(proxy.username) } : {}),
-      ...(host ? { proxyEndpoint: host } : {}),
-    };
-  } catch {
-    return {};
-  }
+  return describeProxyEndpoint(proxyUrl);
 }
 
 async function checkOneAccount(
@@ -476,11 +403,7 @@ export async function browserLoginCheck(
     }));
   }
 
-  // Proxy selection: rotation list takes priority over single proxy
-  const getProxy = (idx: number): string | undefined => {
-    if (proxies && proxies.length > 0) return proxies[idx % proxies.length];
-    return proxy;
-  };
+  const getProxy = (idx: number): string | undefined => getProxyForIndex(idx, proxy, proxies);
 
   // Shared set of live Python child processes.
   // When abort fires (pause/cancel), every in-flight proc is immediately SIGKILLed

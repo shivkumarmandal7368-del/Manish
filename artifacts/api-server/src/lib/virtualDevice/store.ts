@@ -22,6 +22,8 @@ export interface VdTask extends Record<string, unknown> {
   phone?: string;
   otp?: string;
   error?: string;
+  proxySession?: string;
+  exitIp?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -30,6 +32,9 @@ export interface VdConfig {
   adbHost?: string;
   adbPort?: string;
   emulatorSerial?: string;
+  proxy?: string;
+  proxies?: string[];
+  proxyAgentPort?: number;
 }
 
 async function ensureDir(): Promise<void> {

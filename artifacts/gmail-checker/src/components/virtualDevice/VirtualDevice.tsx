@@ -7,6 +7,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { Loader2, RefreshCw, Smartphone, Play, CheckCircle2, AlertTriangle } from "lucide-react";
 
+import { Textarea } from "@/components/ui/textarea";
+
 type VdTask = {
   id: string;
   email: string;
@@ -16,17 +18,23 @@ type VdTask = {
   status: string;
   phone?: string;
   error?: string;
+  exitIp?: string;
+  proxySession?: string;
 };
 
 type VdStatus = {
   version?: number;
-  config?: { adbHost?: string; adbPort?: string };
+  config?: { adbHost?: string; adbPort?: string; proxy?: string; proxies?: string[] };
   taskCount?: number;
   pendingCount?: number;
   tasks?: VdTask[];
   emulator?: { booted: boolean; playStore: boolean; gms: boolean } | null;
   adbDevices?: string;
+  proxyAgentOk?: boolean;
 };
+
+const LS_PROXY = "vbc_proxy";
+const parseProxies = (text: string) => text.split(/\n+/).map(l => l.trim()).filter(Boolean);
 
 const STATUS_COLOR: Record<string, string> = {
   pending: "bg-yellow-500/20 text-yellow-400",
@@ -39,6 +47,12 @@ const STATUS_COLOR: Record<string, string> = {
 export function VirtualDevice() {
   const [status, setStatus] = useState<VdStatus | null>(null);
   const [adbHost, setAdbHost] = useState("");
+  const [proxyText, setProxyText] = useState(() => {
+    try {
+      const v = localStorage.getItem(LS_PROXY);
+      return v != null ? JSON.parse(v) as string : "";
+    } catch { return ""; }
+  });
   const [phone, setPhone] = useState("");
   const [otp, setOtp] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -60,15 +74,28 @@ export function VirtualDevice() {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
+  useEffect(() => {
+    try { localStorage.setItem(LS_PROXY, JSON.stringify(proxyText)); } catch {}
+  }, [proxyText]);
+
   const saveConfig = async () => {
     setLoading(true); setError("");
+    const proxies = parseProxies(proxyText);
+    if (proxies.length === 0) {
+      setError("Residential proxy required — Browser Check wala proxy yahan bhi");
+      setLoading(false);
+      return;
+    }
     try {
       await parseApiJson(await apiFetch("/api/virtual-device/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ adbHost: adbHost.trim() }),
+        body: JSON.stringify({
+          adbHost: adbHost.trim(),
+          ...(proxies.length > 1 ? { proxies } : { proxy: proxies[0] }),
+        }),
       }));
-      setInfo("VPS ADB host saved");
+      setInfo("VPS + proxy saved — har account alag IP (round-robin)");
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Save failed");
@@ -107,6 +134,10 @@ export function VirtualDevice() {
 
   const startTask = async () => {
     if (!selectedId || !phone.trim()) { setError("Task select karo + phone number daalo"); return; }
+    if (parseProxies(proxyText).length === 0) {
+      setError("Pehle proxy save karo — Browser Check jaisa");
+      return;
+    }
     setLoading(true); setError("");
     try {
       await parseApiJson(await apiFetch(`/api/virtual-device/tasks/${selectedId}/start`, {
@@ -162,6 +193,18 @@ export function VirtualDevice() {
             <Button onClick={connectEmu} disabled={loading} size="sm">Connect</Button>
             <Button onClick={refresh} variant="ghost" size="sm"><RefreshCw className="w-4 h-4" /></Button>
           </div>
+          <div>
+            <label className="text-xs text-muted-foreground">Residential Proxy (1 line = 1 IP slot, round-robin per account)</label>
+            <Textarea
+              value={proxyText}
+              onChange={e => setProxyText(e.target.value)}
+              placeholder={"http://user:pass@host:port\nhttp://user:pass@host2:port"}
+              className={`font-mono text-xs min-h-[72px] mt-1 ${parseProxies(proxyText).length > 0 ? "border-green-500/50" : "border-yellow-500/40"}`}
+            />
+            <p className="text-[10px] text-muted-foreground mt-1">
+              Browser Check wala same proxy — har Gmail account ko alag sticky session IP milti hai
+            </p>
+          </div>
           {emu && (
             <div className="flex flex-wrap gap-2 text-xs font-mono">
               <Badge variant="outline" className={emu.booted ? "text-green-400" : "text-red-400"}>
@@ -172,6 +215,9 @@ export function VirtualDevice() {
               </Badge>
               <Badge variant="outline" className={emu.gms ? "text-green-400" : "text-red-400"}>
                 GMS: {emu.gms ? "OK" : "NO"}
+              </Badge>
+              <Badge variant="outline" className={status?.proxyAgentOk ? "text-green-400" : "text-yellow-400"}>
+                Proxy Agent: {status?.proxyAgentOk ? "OK" : "OFF"}
               </Badge>
             </div>
           )}
@@ -195,7 +241,7 @@ export function VirtualDevice() {
               <TableRow>
                 <TableHead>Email</TableHead>
                 <TableHead>Pass</TableHead>
-                <TableHead>Name</TableHead>
+                <TableHead>IP</TableHead>
                 <TableHead>Status</TableHead>
               </TableRow>
             </TableHeader>
@@ -210,7 +256,7 @@ export function VirtualDevice() {
                 >
                   <TableCell className="font-mono text-xs">{t.email}</TableCell>
                   <TableCell className="font-mono text-xs">{t.password}</TableCell>
-                  <TableCell className="text-xs">{[t.firstName, t.lastName].filter(Boolean).join(" ") || "—"}</TableCell>
+                  <TableCell className="font-mono text-xs text-muted-foreground">{t.exitIp ?? "—"}</TableCell>
                   <TableCell>
                     <Badge className={STATUS_COLOR[t.status] ?? ""}>{t.status}</Badge>
                     {t.error && <span className="text-xs text-red-400 ml-1">{t.error}</span>}
