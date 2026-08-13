@@ -9,9 +9,15 @@ import {
   getEmulatorScreenshotPng,
   getVirtualDeviceStatus,
   markTaskAwaitingOtp,
+  queueEmulatorHideKeyboard,
+  queueEmulatorKey,
+  queueEmulatorTap,
+  queueEmulatorTapLabel,
+  queueEmulatorTypeText,
   requestFarmerTask,
   saveVirtualDeviceConfig,
   startGmailCreateJob,
+  streamEmulatorLive,
   submitGmailCreateOtp,
   syncEmulatorTimezoneFromProxy,
   syncGmailCreateFromTelegram,
@@ -62,6 +68,10 @@ router.post("/virtual-device/emulator/connect", async (_req, res) => {
   }
 });
 
+router.get("/virtual-device/emulator/stream", (req, res) => {
+  streamEmulatorLive(res, () => undefined);
+});
+
 router.get("/virtual-device/emulator/screenshot", async (_req, res) => {
   try {
     const png = await getEmulatorScreenshotPng();
@@ -73,7 +83,22 @@ router.get("/virtual-device/emulator/screenshot", async (_req, res) => {
   }
 });
 
-router.post("/virtual-device/emulator/tap", async (req, res) => {
+router.post("/virtual-device/emulator/tap", (req, res) => {
+  try {
+    const x = Number(req.body?.x);
+    const y = Number(req.body?.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      res.status(400).json({ error: "x, y required" });
+      return;
+    }
+    queueEmulatorTap(x, y);
+    res.json({ ok: true, queued: true });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.post("/virtual-device/emulator/tap-sync", async (req, res) => {
   try {
     const x = Number(req.body?.x);
     const y = Number(req.body?.y);
@@ -88,23 +113,24 @@ router.post("/virtual-device/emulator/tap", async (req, res) => {
   }
 });
 
-router.post("/virtual-device/emulator/tap-label", async (req, res) => {
+router.post("/virtual-device/emulator/tap-label", (req, res) => {
   try {
     const label = String(req.body?.label ?? "").trim();
     if (!label) {
       res.status(400).json({ error: "label required (e.g. Create account, SKIP, NEXT)" });
       return;
     }
-    res.json(await emulatorTapLabel(label));
+    queueEmulatorTapLabel(label);
+    res.json({ ok: true, queued: true, label });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
-router.post("/virtual-device/emulator/hide-keyboard", async (_req, res) => {
+router.post("/virtual-device/emulator/hide-keyboard", (_req, res) => {
   try {
-    await emulatorHideKeyboard();
-    res.json({ ok: true });
+    queueEmulatorHideKeyboard();
+    res.json({ ok: true, queued: true });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
@@ -118,29 +144,29 @@ router.post("/virtual-device/emulator/sync-timezone", async (_req, res) => {
   }
 });
 
-router.post("/virtual-device/emulator/key", async (req, res) => {
+router.post("/virtual-device/emulator/key", (req, res) => {
   try {
     const key = String(req.body?.key ?? "").trim();
     if (!key) {
       res.status(400).json({ error: "key required (back, home, enter)" });
       return;
     }
-    await emulatorKey(key);
-    res.json({ ok: true });
+    queueEmulatorKey(key);
+    res.json({ ok: true, queued: true });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
-router.post("/virtual-device/emulator/text", async (req, res) => {
+router.post("/virtual-device/emulator/text", (req, res) => {
   try {
     const text = String(req.body?.text ?? "");
     if (!text) {
       res.status(400).json({ error: "text required" });
       return;
     }
-    await emulatorTypeText(text);
-    res.json({ ok: true });
+    queueEmulatorTypeText(text);
+    res.json({ ok: true, queued: true });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }

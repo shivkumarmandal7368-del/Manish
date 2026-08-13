@@ -36,8 +36,11 @@ import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 import { localeForProxy, timezoneForProxy } from "./emulatorTimezone.js";
+import { adbQueueFire, adbQueueRun } from "./adbQueue.js";
+import { clearScreenshotCache, getEmulatorScreenshotJpeg } from "./screenshot.js";
+import type { Response } from "express";
 
-export const VIRTUAL_DEVICE_VERSION = 15;
+export const VIRTUAL_DEVICE_VERSION = 16;
 
 let emulatorCfgCache: { cfg: VdConfig; at: number } | null = null;
 
@@ -207,7 +210,46 @@ export async function getEmulatorScreenshotPng(): Promise<Buffer> {
   const config = await loadVdConfig();
   if (!config.adbHost) throw new Error("VPS IP set karo");
   const serial = await resolveEmulatorSerial(config);
-  return adbScreenshotPng({ ...config, emulatorSerial: serial });
+  return adbQueueRun(() => adbScreenshotPng({ ...config, emulatorSerial: serial }));
+}
+
+/** SSE live screen — ~1.2 FPS JPEG stream (real-phone feel). */
+export function streamEmulatorLive(res: Response, onClose: () => void): void {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders();
+
+  let alive = true;
+  const stop = () => { alive = false; onClose(); };
+
+  const send = (data: object) => {
+    if (!alive) return;
+    try {
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+      if (typeof (res as Response & { flush?: () => void }).flush === "function") {
+        (res as Response & { flush: () => void }).flush();
+      }
+    } catch { stop(); }
+  };
+
+  const loop = async () => {
+    while (alive) {
+      try {
+        const cfg = await emulatorCfg();
+        const jpeg = await adbQueueRun(() => getEmulatorScreenshotJpeg(cfg));
+        send({ type: "frame", b64: jpeg.toString("base64"), t: Date.now() });
+      } catch (err: unknown) {
+        send({ type: "error", message: err instanceof Error ? err.message : String(err) });
+      }
+      await sleep(750);
+    }
+    try { res.end(); } catch { /* closed */ }
+  };
+
+  void loop();
+  res.on("close", stop);
 }
 
 async function emulatorCfg(): Promise<VdConfig> {
@@ -228,23 +270,42 @@ async function emulatorCfg(): Promise<VdConfig> {
 }
 
 export async function emulatorTap(x: number, y: number): Promise<void> {
-  const { adbShell } = await import("./adbClient.js");
+  const { adbTap } = await import("./adbClient.js");
   const cfg = await emulatorCfg();
-  await adbShell(cfg, `input tap ${Math.round(x)} ${Math.round(y)}`);
+  clearScreenshotCache();
+  await adbTap(cfg, x, y);
   await vdLog("info", "manual tap", `${x},${y}`);
+}
+
+export function queueEmulatorTap(x: number, y: number): void {
+  adbQueueFire(async () => {
+    await emulatorTap(x, y);
+  });
 }
 
 /** Fast tap — preset coords (~1 sec), no slow UI dump loop. */
 export async function emulatorTapLabel(label: string): Promise<{ ok: boolean; label: string; method?: string }> {
   const { fastTapLabel } = await import("./fastTap.js");
   const cfg = await emulatorCfg();
-  return fastTapLabel(cfg, label);
+  clearScreenshotCache();
+  return adbQueueRun(() => fastTapLabel(cfg, label));
+}
+
+export function queueEmulatorTapLabel(label: string): void {
+  adbQueueFire(async () => {
+    await emulatorTapLabel(label);
+  });
 }
 
 export async function emulatorHideKeyboard(): Promise<void> {
   const { hideKeyboard } = await import("./adbClient.js");
   const cfg = await emulatorCfg();
+  clearScreenshotCache();
   await hideKeyboard(cfg);
+}
+
+export function queueEmulatorHideKeyboard(): void {
+  adbQueueFire(() => emulatorHideKeyboard());
 }
 
 export async function syncEmulatorTimezoneFromProxy(): Promise<{ timezone: string; locale: string }> {
@@ -273,13 +334,23 @@ export async function emulatorKey(key: string): Promise<void> {
   const code = KEY_CODES[key.toLowerCase()];
   if (!code) throw new Error(`Unknown key: ${key}`);
   const cfg = await emulatorCfg();
+  clearScreenshotCache();
   await adbKeyevent(cfg, code);
 }
 
+export function queueEmulatorKey(key: string): void {
+  adbQueueFire(() => emulatorKey(key));
+}
+
 export async function emulatorTypeText(text: string): Promise<void> {
-  const { adbInputText } = await import("./adbClient.js");
+  const { adbPasteText } = await import("./adbClient.js");
   const cfg = await emulatorCfg();
-  await adbInputText(cfg, text);
+  clearScreenshotCache();
+  await adbPasteText(cfg, text);
+}
+
+export function queueEmulatorTypeText(text: string): void {
+  adbQueueFire(() => emulatorTypeText(text));
 }
 
 export async function emulatorOpenSignup(): Promise<void> {

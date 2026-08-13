@@ -145,10 +145,37 @@ export async function openPlayStoreAddAccount(cfg: VdConfig): Promise<void> {
   }
 }
 
-/** Type text on emulator (spaces → %s). */
+/** Reliable touch — swipe-in-place registers better than tap on some emulators. */
+export async function adbTap(cfg: VdConfig, x: number, y: number): Promise<void> {
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  await adbShell(cfg, `input swipe ${rx} ${ry} ${rx} ${ry} 40`);
+}
+
+/** Type text on emulator (spaces → %s). Slow for long strings — use adbPasteText. */
 export async function adbInputText(cfg: VdConfig, text: string): Promise<void> {
   const escaped = text.replace(/ /g, "%s").replace(/(['"\\])/g, "\\$1");
   await adb(cfg, ["shell", "input", "text", escaped]);
+}
+
+/** Instant paste via clipboard (Android 10+ emulator). */
+export async function adbPasteText(cfg: VdConfig, text: string): Promise<void> {
+  const safe = text.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$");
+  try {
+    await adbShell(cfg, `cmd clipboard set-text "${safe}"`);
+    await adbKeyevent(cfg, 279); // KEYCODE_PASTE
+    return;
+  } catch {
+    /* fallback */
+  }
+  if (text.length <= 24 && /^[\w@.+_-]+$/.test(text)) {
+    await adbInputText(cfg, text);
+    return;
+  }
+  const chunks = text.match(/.{1,20}/g) ?? [text];
+  for (const chunk of chunks) {
+    await adbInputText(cfg, chunk);
+  }
 }
 
 export async function adbKeyevent(cfg: VdConfig, code: number): Promise<void> {

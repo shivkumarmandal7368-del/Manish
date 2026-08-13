@@ -1,5 +1,5 @@
 import type { VdConfig } from "./store.js";
-import { adbShell, getScreenSize } from "./adbClient.js";
+import { adbShell, adbTap, getScreenSize } from "./adbClient.js";
 import { findInDump, uiDumpFast } from "./uiAutomator.js";
 import { vdLog } from "./store.js";
 
@@ -43,19 +43,17 @@ export async function fastTapLabel(
 
   if (presets?.length) {
     const p = presets[0]!;
-    await adbShell(
-      cfg,
-      `${hideKb}; input tap ${Math.round(p.rx * width)} ${Math.round(p.ry * height)}`,
-    );
+    await adbShell(cfg, hideKb);
+    await adbTap(cfg, p.rx * width, p.ry * height);
     await vdLog("info", "fast tap", `${label} @${p.rx},${p.ry}`);
     return { ok: true, label, method: "fast" };
   }
 
-  // Unknown label — single quick UI dump (1 try only)
   const xml = await uiDumpFast(cfg);
   const pt = findInDump(xml, label);
   if (pt) {
-    await adbShell(cfg, `${hideKb}; input tap ${pt.x} ${pt.y}`);
+    await adbShell(cfg, hideKb);
+    await adbTap(cfg, pt.x, pt.y);
     await vdLog("info", "ui tap fast", label);
     return { ok: true, label, method: "ui" };
   }
