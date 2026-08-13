@@ -31,11 +31,19 @@ function isMenuNoise(text: string): boolean {
   return false;
 }
 
-/** Gmail Farmer PRO: "G53954820 — New Task!" with name/email/password */
+/** Gmail Farmer PRO — asli bot format (2026):
+ *  New Task (Registration ID: G60691826)
+ *  First name: Andrea
+ *  Last name: Paredes
+ *  Date of birth: August 17, 2006
+ *  Email: user@gmail.com
+ *  Password: secret
+ */
 export function isFarmerNewTask(text: string): boolean {
   const t = text.trim();
   if (!/@gmail\.com/i.test(t)) return false;
   if (/new\s*task/i.test(t)) return true;
+  if (/registration\s*id\s*:\s*[A-Z]\d+/i.test(t)) return true;
   if (/(?:email\s*address|password\s*to\s*be\s*set)/i.test(t)) return true;
   if (/(?:first\s*name|last\s*name|date\s*of\s*birth)/i.test(t) && /password/i.test(t)) return true;
   return false;
@@ -57,24 +65,33 @@ function field(text: string, patterns: RegExp[]): string | undefined {
   return undefined;
 }
 
+function lineField(text: string, patterns: RegExp[]): string | undefined {
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m?.[1]?.trim()) return m[1].trim();
+  }
+  return undefined;
+}
+
 function parseFarmerTaskBlock(text: string, messageId: number): GmailCreateTask | null {
   const raw = text.trim();
-  const email = field(raw, [
-    /(?:📧\s*)?e-?mail(?:\s*address)?\s*:?\s*(\S+@gmail\.com)/i,
+  const email = lineField(raw, [
+    /(?:^|\n)\s*(?:📧\s*)?e-?mail(?:\s*address)?\s*:?\s*(\S+@gmail\.com)/im,
     /(\S+@gmail\.com)/,
   ]);
-  const password = field(raw, [
-    /(?:✉️|🔑|🔐)?\s*password(?:\s*to\s*be\s*set|\s*to\s*set)?\s*:?\s*(\S+)/i,
-    /task\s*password\s*:\s*(\S+)/i,
+  const password = lineField(raw, [
+    /(?:^|\n)\s*(?:✉️|🔑|🔐)?\s*password(?:\s*to\s*be\s*set|\s*to\s*set)?\s*:?\s*(\S+)/im,
+    /(?:^|\n)\s*task\s*password\s*:\s*(\S+)/im,
   ]);
   if (!email || !password) return null;
 
-  const firstName = field(raw, [/(?:👱\s*)?first\s*name\s*:?\s*(.+)/i]);
-  const lastName = field(raw, [/(?:👨\s*)?last\s*name\s*:?\s*(.+)/i]);
-  const dateOfBirth = field(raw, [/(?:📅\s*)?date\s*of\s*birth\s*:?\s*(.+)/i]);
-  const registrationId = field(raw, [
+  const firstName = lineField(raw, [/(?:^|\n)\s*(?:👱\s*)?first\s*name\s*:?\s*([^\n\r]+)/im]);
+  const lastName = lineField(raw, [/(?:^|\n)\s*(?:👨\s*)?last\s*name\s*:?\s*([^\n\r]+)/im]);
+  const dateOfBirth = lineField(raw, [/(?:^|\n)\s*(?:📅\s*)?date\s*of\s*birth\s*:?\s*([^\n\r]+)/im]);
+  const registrationId = lineField(raw, [
+    /new\s*task\s*\(\s*registration\s*id\s*:\s*([A-Z]\d+)\s*\)/i,
     /^([A-Z]\d+)\s*[—–-]\s*new\s*task/im,
-    /registration\s*(?:id)?\s*:?\s*([A-Z]\d+)/i,
+    /registration\s*id\s*:\s*([A-Z]\d+)/i,
   ]);
 
   return {
