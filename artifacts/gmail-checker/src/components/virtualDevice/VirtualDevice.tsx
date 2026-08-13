@@ -24,7 +24,7 @@ type VdTask = {
 
 type VdStatus = {
   version?: number;
-  config?: { adbHost?: string; adbPort?: string; proxy?: string; proxies?: string[] };
+  config?: { adbHost?: string; adbPort?: string; proxy?: string; proxies?: string[]; farmerBot?: string };
   taskCount?: number;
   pendingCount?: number;
   tasks?: VdTask[];
@@ -63,6 +63,8 @@ export function VirtualDevice() {
   const [otp, setOtp] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [farmerBot, setFarmerBot] = useState("");
+  const [requesting, setRequesting] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
@@ -75,6 +77,7 @@ export function VirtualDevice() {
       if (data.config?.adbHost) setAdbHost(data.config.adbHost);
       if (data.config?.proxy) setProxyText(data.config.proxy);
       else if (data.config?.proxies?.[0]) setProxyText(data.config.proxies[0]);
+      if (data.config?.farmerBot) setFarmerBot(data.config.farmerBot);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Status failed");
     }
@@ -100,6 +103,7 @@ export function VirtualDevice() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           adbHost: adbHost.trim(),
+          farmerBot: farmerBot.trim().replace(/^@/, ""),
           ...(proxies.length > 1 ? { proxies } : { proxy: proxies[0] }),
         }),
       }));
@@ -121,6 +125,24 @@ export function VirtualDevice() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "Connect failed");
     } finally { setLoading(false); }
+  };
+
+  const requestTask = async () => {
+    if (!farmerBot.trim()) {
+      setError("Gmail Farmer bot @username daalo — bot profile se copy karo");
+      return;
+    }
+    setRequesting(true); setError("");
+    try {
+      await saveConfig();
+      const res = await parseApiJson<{ message?: string; email?: string; added?: number }>(
+        await apiFetch("/api/virtual-device/telegram/request-task", { method: "POST" }),
+      );
+      setInfo(res.message ?? `Task: ${res.email ?? "ok"}`);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "New task failed — Telegram login check karo");
+    } finally { setRequesting(false); }
   };
 
   const syncTelegram = async () => {
@@ -233,17 +255,30 @@ export function VirtualDevice() {
       </Card>
 
       <Card>
-        <CardHeader className="pb-2 flex flex-row items-center justify-between">
-          <CardTitle className="text-base font-mono">Telegram → Gmail Create Tasks</CardTitle>
-          <Button onClick={syncTelegram} disabled={syncing} size="sm">
-            {syncing ? <Loader2 className="w-4 h-4 animate-spin" /> : "SYNC"}
-          </Button>
+        <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2">
+          <CardTitle className="text-base font-mono">Gmail Farmer PRO</CardTitle>
+          <div className="flex gap-2">
+            <Button onClick={requestTask} disabled={requesting || loading} size="sm" variant="default">
+              {requesting ? <Loader2 className="w-4 h-4 animate-spin" /> : "NEW TASK"}
+            </Button>
+            <Button onClick={syncTelegram} disabled={syncing} size="sm" variant="outline">
+              {syncing ? <Loader2 className="w-4 h-4 animate-spin" /> : "SYNC"}
+            </Button>
+          </div>
         </CardHeader>
-        <CardContent>
-          <p className="text-xs text-muted-foreground mb-3">
-            Bot format: <code>Create: email@gmail.com</code> + <code>Password: xxx</code> + <code>First/Last</code>
-            <br />Same Telegram login as TELEGRAM → EXCEL tab.
-          </p>
+        <CardContent className="space-y-3">
+          <div>
+            <label className="text-xs text-muted-foreground">Bot @username (Gmail Farmer PRO)</label>
+            <Input
+              value={farmerBot}
+              onChange={e => setFarmerBot(e.target.value)}
+              placeholder="GmailFarmerProBot"
+              className="font-mono mt-1"
+            />
+            <p className="text-[10px] text-muted-foreground mt-1">
+              NEW TASK = /start + New Account click → task auto aayega. Same Telegram login as TELEGRAM tab.
+            </p>
+          </div>
           <Table>
             <TableHeader>
               <TableRow>
@@ -255,7 +290,7 @@ export function VirtualDevice() {
             </TableHeader>
             <TableBody>
               {tasks.length === 0 ? (
-                <TableRow><TableCell colSpan={4} className="text-muted-foreground text-center">No tasks — SYNC dabao</TableCell></TableRow>
+                <TableRow><TableCell colSpan={4} className="text-muted-foreground text-center">No tasks — NEW TASK dabao</TableCell></TableRow>
               ) : tasks.map(t => (
                 <TableRow
                   key={t.id}

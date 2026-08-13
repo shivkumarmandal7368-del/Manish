@@ -25,6 +25,8 @@ export interface VdTask extends Record<string, unknown> {
   proxySession?: string;
   proxyUrl?: string;
   exitIp?: string;
+  dateOfBirth?: string;
+  registrationId?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -36,6 +38,8 @@ export interface VdConfig {
   proxy?: string;
   proxies?: string[];
   proxyAgentPort?: number;
+  /** Gmail Farmer PRO bot @username */
+  farmerBot?: string;
 }
 
 async function ensureDir(): Promise<void> {

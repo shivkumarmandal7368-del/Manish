@@ -1,7 +1,7 @@
 import { loadConfig, loadSession } from "../telegramStore.js";
 import { getTelegramLibs, type TelegramClient } from "../telegramLoader.js";
 import { formatTelegramError, safeDisconnect } from "../telegramErrors.js";
-import { parseGmailCreateMessages, type TelegramMsgItem } from "./gmailCreateParser.js";
+import { parseGmailCreateMessages, FARMER_NEW_ACCOUNT_LABELS, type TelegramMsgItem } from "./gmailCreateParser.js";
 import {
   appendVdProcessedIds,
   loadVdProcessedIds,
@@ -26,7 +26,50 @@ import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
-export const VIRTUAL_DEVICE_VERSION = 3;
+export const VIRTUAL_DEVICE_VERSION = 4;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function farmerBotEntity(client: TelegramClient, vdConfig: VdConfig) {
+  const bot = vdConfig.farmerBot?.trim().replace(/^@/, "");
+  if (!bot) throw new Error("Gmail Farmer bot username set karo — bot profile se @username copy karo");
+  return client.getEntity(bot);
+}
+
+async function ingestFarmerMessages(
+  client: TelegramClient,
+  entity: unknown,
+  limit: number,
+): Promise<{ scanned: number; added: number; skipped: number; latestEmail?: string }> {
+  const processedIds = await loadVdProcessedIds();
+  const messages = await client.getMessages(entity as Parameters<TelegramClient["getMessages"]>[0], { limit });
+  const items: TelegramMsgItem[] = messages.map(m => ({
+    id: m.id ?? 0,
+    text: messageText(m as { text?: string; message?: string | null; rawText?: string }),
+    date: m.date,
+  })).filter(i => i.id > 0);
+
+  const { tasks, scanned, skipped } = parseGmailCreateMessages(items, processedIds);
+  const added = await upsertVdTasks(tasks.map(t => ({
+    id: t.id,
+    messageId: t.messageId,
+    email: t.email,
+    password: t.password,
+    firstName: t.firstName,
+    lastName: t.lastName,
+    recoveryEmail: t.recoveryEmail,
+    dateOfBirth: t.dateOfBirth,
+    registrationId: t.registrationId,
+  })));
+
+  if (tasks.length > 0) {
+    await appendVdProcessedIds(tasks.map(t => t.messageId));
+  }
+
+  return { scanned, added, skipped, latestEmail: tasks[0]?.email };
+}
 
 function resolveBaseProxy(config: VdConfig): string {
   const single = config.proxy?.trim();
@@ -144,34 +187,59 @@ export async function syncGmailCreateFromTelegram(limit = 5000): Promise<{
   const tgConfig = await loadConfig();
   if (!tgConfig) throw new Error("Telegram config missing");
 
+  const vdConfig = await loadVdConfig();
   const client = await buildTelegramClient();
   try {
-    const entity = await client.getEntity(tgConfig.chatTarget);
-    const processedIds = await loadVdProcessedIds();
-    const messages = await client.getMessages(entity, { limit });
-    const items: TelegramMsgItem[] = messages.map(m => ({
-      id: m.id ?? 0,
-      text: messageText(m as { text?: string; message?: string | null; rawText?: string }),
-      date: m.date,
-    })).filter(i => i.id > 0);
+    const entity = vdConfig.farmerBot?.trim()
+      ? await farmerBotEntity(client, vdConfig)
+      : await client.getEntity(tgConfig.chatTarget);
 
-    const { tasks, scanned, skipped } = parseGmailCreateMessages(items, processedIds);
-    const added = await upsertVdTasks(tasks.map(t => ({
-      id: t.id,
-      messageId: t.messageId,
-      email: t.email,
-      password: t.password,
-      firstName: t.firstName,
-      lastName: t.lastName,
-      recoveryEmail: t.recoveryEmail,
-    })));
+    const result = await ingestFarmerMessages(client, entity, limit);
+    await vdLog("info", "telegram sync", `scanned=${result.scanned} added=${result.added}`);
+    return { scanned: result.scanned, added: result.added, skipped: result.skipped };
+  } finally {
+    await safeDisconnect(client);
+  }
+}
 
-    if (tasks.length > 0) {
-      await appendVdProcessedIds(tasks.map(t => t.messageId));
+/** Gmail Farmer PRO: /start → New Account → parse latest task. */
+export async function requestFarmerTask(): Promise<{
+  added: number;
+  email?: string;
+  message: string;
+}> {
+  const vdConfig = await loadVdConfig();
+  const client = await buildTelegramClient();
+  try {
+    const entity = await farmerBotEntity(client, vdConfig);
+
+    await client.sendMessage(entity, { message: "/start" });
+    await sleep(2000);
+
+    for (const label of FARMER_NEW_ACCOUNT_LABELS) {
+      try {
+        await client.sendMessage(entity, { message: label });
+        break;
+      } catch {
+        /* try next label */
+      }
+    }
+    await sleep(5000);
+
+    const result = await ingestFarmerMessages(client, entity, 15);
+    if (result.added === 0) {
+      return {
+        added: 0,
+        message: "Task nahi mila — bot ne reply diya? SYNC try karo ya bot username check karo",
+      };
     }
 
-    await vdLog("info", "telegram sync", `scanned=${scanned} added=${added}`);
-    return { scanned, added, skipped };
+    await vdLog("info", "farmer new task", result.latestEmail ?? "");
+    return {
+      added: result.added,
+      email: result.latestEmail,
+      message: `Task mila: ${result.latestEmail ?? "ok"}`,
+    };
   } finally {
     await safeDisconnect(client);
   }

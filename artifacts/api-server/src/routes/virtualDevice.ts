@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import {
   connectEmulator,
   getVirtualDeviceStatus,
+  requestFarmerTask,
   saveVirtualDeviceConfig,
   startGmailCreateJob,
   submitGmailCreateOtp,
@@ -20,13 +21,14 @@ router.get("/virtual-device/status", async (_req, res) => {
 
 router.post("/virtual-device/config", async (req, res) => {
   try {
-    const { adbHost, adbPort, emulatorSerial, proxy, proxies, proxyAgentPort } = req.body as {
+    const { adbHost, adbPort, emulatorSerial, proxy, proxies, proxyAgentPort, farmerBot } = req.body as {
       adbHost?: string;
       adbPort?: string;
       emulatorSerial?: string;
       proxy?: string;
       proxies?: string[];
       proxyAgentPort?: number;
+      farmerBot?: string;
     };
     const config = await saveVirtualDeviceConfig({
       adbHost,
@@ -35,6 +37,7 @@ router.post("/virtual-device/config", async (req, res) => {
       proxy,
       proxies,
       proxyAgentPort,
+      farmerBot,
     });
     res.json({ ok: true, config });
   } catch (err: unknown) {
@@ -45,6 +48,14 @@ router.post("/virtual-device/config", async (req, res) => {
 router.post("/virtual-device/emulator/connect", async (_req, res) => {
   try {
     res.json(await connectEmulator());
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.post("/virtual-device/telegram/request-task", async (_req, res) => {
+  try {
+    res.json({ ok: true, ...(await requestFarmerTask()) });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }
