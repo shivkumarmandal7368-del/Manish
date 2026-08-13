@@ -22,10 +22,12 @@ export async function applyEmulatorProxy(
     });
     const body = await res.json().catch(() => ({})) as { error?: string; exitIp?: string; localPort?: number };
     if (!res.ok) {
-      const hint = res.status === 404
-        ? "VPS proxy-agent purana hai — SSH: proxy-agent.py update + restart (gost 404 fix)"
-        : undefined;
-      throw new Error(body.error ?? hint ?? `VPS proxy agent failed (HTTP ${res.status})`);
+      const raw = body.error ?? "";
+      let hint = `VPS proxy agent failed (HTTP ${res.status})`;
+      if (res.status === 404 || /404/i.test(raw)) {
+        hint = "VPS proxy fix chahiye — JuiceSSH se VPS login karke ye chalao: bash /root/virtual-device/scripts/vps-fix-proxy.sh (ya gost install + proxy-agent restart)";
+      }
+      throw new Error(raw || hint);
     }
     await vdLog("info", "emulator proxy set", `${host}:${agentPort} exit=${body.exitIp ?? "?"}`);
     return { exitIp: body.exitIp, localPort: body.localPort };

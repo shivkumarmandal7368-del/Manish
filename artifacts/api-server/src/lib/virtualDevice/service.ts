@@ -34,7 +34,7 @@ import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
-export const VIRTUAL_DEVICE_VERSION = 9;
+export const VIRTUAL_DEVICE_VERSION = 10;
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -73,7 +73,9 @@ async function ensureEmulatorReady(config: VdConfig): Promise<number> {
   const agentPort = config.proxyAgentPort ?? 9090;
   const agentOk = await checkProxyAgent(config.adbHost!, agentPort);
   if (!agentOk) {
-    throw new Error(`VPS proxy-agent offline — SSH: bash /root/virtual-device/scripts/proxy-agent-start.sh (port ${agentPort})`);
+    throw new Error(
+      "VPS proxy-agent OFF hai — phone se JuiceSSH kholo, VPS login karo, phir chalao: bash /root/virtual-device/scripts/vps-fix-proxy.sh",
+    );
   }
   return agentPort;
 }
