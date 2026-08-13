@@ -1,0 +1,10 @@
+[android-start] Starting Xvfb on :99...
+[android-start] Starting emulator (background)...
+[android-start] Waiting for emulator to boot...
+Terminated
+[android-start] WARN: Boot timeout — check /workspace/.android-runtime/emulator.log
+[android-status] ADB devices:
+List of devices attached
+emulator-5554          offline transport_id:1
+
+[android-status] Emulator offline — run: bash scripts/android-start.sh

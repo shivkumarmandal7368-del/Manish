@@ -72,6 +72,7 @@ export function VirtualDevice() {
   const [manualMode, setManualMode] = useState(true);
   const [manualText, setManualText] = useState("");
   const [tapping, setTapping] = useState(false);
+  const [tapHint, setTapHint] = useState("");
   const screenImgRef = useRef<HTMLImageElement>(null);
 
   const refresh = useCallback(async () => {
@@ -91,11 +92,11 @@ export function VirtualDevice() {
   useEffect(() => { void refresh(); }, [refresh]);
 
   useEffect(() => {
-    if (!showScreen || !adbHost.trim()) return;
-    const ms = manualMode ? 1200 : 3000;
+    if (!showScreen || !adbHost.trim() || tapping) return;
+    const ms = manualMode ? 4000 : 5000;
     const id = window.setInterval(() => setScreenTick(Date.now()), ms);
     return () => window.clearInterval(id);
-  }, [showScreen, adbHost, manualMode]);
+  }, [showScreen, adbHost, manualMode, tapping]);
 
   const screenSrc = adbHost.trim()
     ? `${apiUrl("/api/virtual-device/emulator/screenshot")}?t=${screenTick}`
@@ -203,8 +204,9 @@ export function VirtualDevice() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ x, y }),
+        timeoutMs: 15_000,
       }));
-      setScreenTick(Date.now());
+      setTimeout(bumpScreen, 400);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Tap failed");
     } finally { setTapping(false); }
@@ -236,19 +238,22 @@ export function VirtualDevice() {
     tapScreenCoords(touch.clientX, touch.clientY);
   };
 
+  const bumpScreen = () => setScreenTick(Date.now());
+
   const tapLabel = async (label: string) => {
-    setTapping(true); setError("");
+    setTapping(true); setError(""); setTapHint(`${label}...`);
     try {
-      await parseApiJson(await apiFetch("/api/virtual-device/emulator/tap-label", {
+      const res = await parseApiJson<{ method?: string }>(await apiFetch("/api/virtual-device/emulator/tap-label", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ label }),
+        timeoutMs: 25_000,
       }));
-      setInfo(`${label} — tapped`);
-      setScreenTick(Date.now());
+      setInfo(`${label} ✓ (${res.method ?? "ok"})`);
+      setTimeout(bumpScreen, 400);
     } catch (e) {
       setError(e instanceof Error ? e.message : `Tap ${label} failed`);
-    } finally { setTapping(false); }
+    } finally { setTapping(false); setTapHint(""); }
   };
 
   const hideKeyboard = async () => {
@@ -349,9 +354,9 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
-      {status?.version != null && status.version < 14 && (
+      {status?.version != null && status.version < 15 && (
         <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
-          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v14 = smart tap + timezone)
+          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v15 = fast tap, kam slow)
         </p>
       )}
       <Card>
@@ -413,6 +418,9 @@ export function VirtualDevice() {
           <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2">
             <CardTitle className="text-base font-mono">Virtual Phone (live)</CardTitle>
             <div className="flex gap-2">
+              <Button variant="ghost" size="sm" onClick={bumpScreen} disabled={tapping}>
+                <RefreshCw className={`w-4 h-4 ${tapping ? "animate-spin" : ""}`} />
+              </Button>
               <Button
                 variant={manualMode ? "default" : "outline"}
                 size="sm"
@@ -429,8 +437,8 @@ export function VirtualDevice() {
             <CardContent className="space-y-3">
               <p className="text-xs text-muted-foreground">
                 {manualMode
-                  ? "Buttons use smart tap (text dhundh ke). Screen pe bhi tap kar sakte ho. Send box sirf typing ke liye — buttons ke liye mat use karo."
-                  : "Har 3 sec refresh — sirf dekhne ke liye"}
+                  ? "Fast tap buttons (~1 sec). Pehle ⌨ Hide dabao. Screen refresh 4 sec — tap ke baad ↻ dabao."
+                  : "Har 5 sec refresh"}
               </p>
               <div
                 className={`rounded border overflow-hidden bg-black/40 max-w-md mx-auto touch-none ${
@@ -489,8 +497,8 @@ export function VirtualDevice() {
                 </div>
               )}
               {tapping && (
-                <p className="text-xs text-center text-muted-foreground flex items-center justify-center gap-1">
-                  <Loader2 className="w-3 h-3 animate-spin" /> Sending to emulator...
+                <p className="text-xs text-center text-primary flex items-center justify-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin" /> {tapHint || "Sending..."}
                 </p>
               )}
             </CardContent>

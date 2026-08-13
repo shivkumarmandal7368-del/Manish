@@ -37,7 +37,13 @@ import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../prox
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 import { localeForProxy, timezoneForProxy } from "./emulatorTimezone.js";
 
-export const VIRTUAL_DEVICE_VERSION = 14;
+export const VIRTUAL_DEVICE_VERSION = 15;
+
+let emulatorCfgCache: { cfg: VdConfig; at: number } | null = null;
+
+export function clearEmulatorCfgCache(): void {
+  emulatorCfgCache = null;
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -179,6 +185,7 @@ export async function connectEmulator(): Promise<{
   emulator: Awaited<ReturnType<typeof checkPlayStore>>;
   timezone?: string;
 }> {
+  clearEmulatorCfgCache();
   let config = await loadVdConfig();
   await adbConnect(config);
   const serial = await resolveEmulatorSerial(config);
@@ -206,32 +213,32 @@ export async function getEmulatorScreenshotPng(): Promise<Buffer> {
 async function emulatorCfg(): Promise<VdConfig> {
   const config = await loadVdConfig();
   if (!config.adbHost) throw new Error("VPS IP set karo — pehle Save + Connect");
-  const serial = await resolveEmulatorSerial(config);
+  const now = Date.now();
+  if (
+    emulatorCfgCache
+    && emulatorCfgCache.cfg.adbHost === config.adbHost
+    && now - emulatorCfgCache.at < 120_000
+  ) {
+    return emulatorCfgCache.cfg;
+  }
+  const serial = config.emulatorSerial?.trim() || await resolveEmulatorSerial(config);
   const cfg = { ...config, emulatorSerial: serial };
-  await saveVdConfig(cfg);
+  emulatorCfgCache = { cfg, at: now };
   return cfg;
 }
 
 export async function emulatorTap(x: number, y: number): Promise<void> {
-  const { adbShell, hideKeyboard } = await import("./adbClient.js");
+  const { adbShell } = await import("./adbClient.js");
   const cfg = await emulatorCfg();
-  await hideKeyboard(cfg);
   await adbShell(cfg, `input tap ${Math.round(x)} ${Math.round(y)}`);
   await vdLog("info", "manual tap", `${x},${y}`);
 }
 
-/** Smart tap — UI dump se text dhundh ke tap (Create account, SKIP, NEXT). */
-export async function emulatorTapLabel(label: string): Promise<{ ok: boolean; label: string }> {
-  const { hideKeyboard } = await import("./adbClient.js");
-  const { tapAny } = await import("./uiAutomator.js");
+/** Fast tap — preset coords (~1 sec), no slow UI dump loop. */
+export async function emulatorTapLabel(label: string): Promise<{ ok: boolean; label: string; method?: string }> {
+  const { fastTapLabel } = await import("./fastTap.js");
   const cfg = await emulatorCfg();
-  await hideKeyboard(cfg);
-  const variants = [label, label.toUpperCase(), label.toLowerCase()];
-  const ok = await tapAny(cfg, [...new Set(variants)]);
-  if (!ok) {
-    throw new Error(`"${label}" screen pe nahi mila — keyboard band karo ya thoda scroll karo`);
-  }
-  return { ok: true, label };
+  return fastTapLabel(cfg, label);
 }
 
 export async function emulatorHideKeyboard(): Promise<void> {

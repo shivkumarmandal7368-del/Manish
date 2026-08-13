@@ -80,8 +80,16 @@ export async function adbConnect(cfg: VdConfig): Promise<string> {
 }
 
 export async function adbShell(cfg: VdConfig, cmd: string): Promise<string> {
-  const { stdout } = await exec("adb", [...adbGlobalArgs(cfg), "-s", serial(cfg), "shell", cmd], { timeout: 60_000 });
+  const { stdout } = await exec("adb", [...adbGlobalArgs(cfg), "-s", serial(cfg), "shell", cmd], {
+    timeout: 60_000,
+  });
   return stdout.trim();
+}
+
+/** Multiple shell cmds in ONE adb round-trip (critical for slow remote ADB). */
+export async function adbShellBatch(cfg: VdConfig, cmds: string[]): Promise<void> {
+  if (cmds.length === 0) return;
+  await adbShell(cfg, cmds.join("; "));
 }
 
 async function adb(cfg: VdConfig, args: string[]): Promise<string> {
@@ -167,11 +175,10 @@ export async function getScreenSize(cfg: VdConfig): Promise<{ width: number; hei
   return { width: 1080, height: 1920 };
 }
 
-/** Dismiss soft keyboard without leaving the screen. */
+/** Dismiss soft keyboard — single adb call. */
 export async function hideKeyboard(cfg: VdConfig): Promise<void> {
   const { width } = await getScreenSize(cfg);
-  await adbShell(cfg, `input tap ${Math.floor(width / 2)} 80`);
-  await new Promise(r => setTimeout(r, 300));
+  await adbShell(cfg, `input tap ${Math.floor(width / 2)} 60; input keyevent 111`);
 }
 
 /** Match proxy country — auto time off, fixed TZ. */
