@@ -35,8 +35,9 @@ import {
 import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
+import { localeForProxy, timezoneForProxy } from "./emulatorTimezone.js";
 
-export const VIRTUAL_DEVICE_VERSION = 13;
+export const VIRTUAL_DEVICE_VERSION = 14;
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -162,13 +163,37 @@ export async function saveVirtualDeviceConfig(patch: VdConfig): Promise<VdConfig
   return next;
 }
 
-export async function connectEmulator(): Promise<{ message: string; emulator: Awaited<ReturnType<typeof checkPlayStore>> }> {
+async function syncEmulatorTimezone(config: VdConfig): Promise<string | undefined> {
+  if (!config.adbHost) return undefined;
+  const proxy = resolveBaseProxy(config);
+  const tz = timezoneForProxy(proxy);
+  const loc = localeForProxy(proxy);
+  const { setEmulatorTimezone } = await import("./adbClient.js");
+  const serial = await resolveEmulatorSerial(config);
+  await setEmulatorTimezone({ ...config, emulatorSerial: serial }, tz, loc);
+  return tz;
+}
+
+export async function connectEmulator(): Promise<{
+  message: string;
+  emulator: Awaited<ReturnType<typeof checkPlayStore>>;
+  timezone?: string;
+}> {
   let config = await loadVdConfig();
   await adbConnect(config);
   const serial = await resolveEmulatorSerial(config);
   config = await saveVdConfig({ ...config, emulatorSerial: serial });
   const emulator = await checkPlayStore(config);
-  return { message: `ADB OK — ${serial}`, emulator };
+  let tz: string | undefined;
+  try {
+    if (hasConfiguredProxy(config.proxy, config.proxies)) {
+      tz = await syncEmulatorTimezone(config);
+    }
+  } catch (e) {
+    await vdLog("warn", "tz sync", e instanceof Error ? e.message : String(e));
+  }
+  const tzNote = tz ? ` | TZ ${tz}` : "";
+  return { message: `ADB OK — ${serial}${tzNote}`, emulator, timezone: tz };
 }
 
 export async function getEmulatorScreenshotPng(): Promise<Buffer> {
@@ -188,10 +213,44 @@ async function emulatorCfg(): Promise<VdConfig> {
 }
 
 export async function emulatorTap(x: number, y: number): Promise<void> {
-  const { adbShell } = await import("./adbClient.js");
+  const { adbShell, hideKeyboard } = await import("./adbClient.js");
   const cfg = await emulatorCfg();
+  await hideKeyboard(cfg);
   await adbShell(cfg, `input tap ${Math.round(x)} ${Math.round(y)}`);
   await vdLog("info", "manual tap", `${x},${y}`);
+}
+
+/** Smart tap — UI dump se text dhundh ke tap (Create account, SKIP, NEXT). */
+export async function emulatorTapLabel(label: string): Promise<{ ok: boolean; label: string }> {
+  const { hideKeyboard } = await import("./adbClient.js");
+  const { tapAny } = await import("./uiAutomator.js");
+  const cfg = await emulatorCfg();
+  await hideKeyboard(cfg);
+  const variants = [label, label.toUpperCase(), label.toLowerCase()];
+  const ok = await tapAny(cfg, [...new Set(variants)]);
+  if (!ok) {
+    throw new Error(`"${label}" screen pe nahi mila — keyboard band karo ya thoda scroll karo`);
+  }
+  return { ok: true, label };
+}
+
+export async function emulatorHideKeyboard(): Promise<void> {
+  const { hideKeyboard } = await import("./adbClient.js");
+  const cfg = await emulatorCfg();
+  await hideKeyboard(cfg);
+}
+
+export async function syncEmulatorTimezoneFromProxy(): Promise<{ timezone: string; locale: string }> {
+  const config = await loadVdConfig();
+  if (!config.adbHost) throw new Error("VPS IP set karo");
+  if (!hasConfiguredProxy(config.proxy, config.proxies)) {
+    throw new Error("Proxy set karo — timezone proxy country se match hogi");
+  }
+  const proxy = resolveBaseProxy(config);
+  const timezone = timezoneForProxy(proxy);
+  const locale = localeForProxy(proxy);
+  await syncEmulatorTimezone(config);
+  return { timezone, locale };
 }
 
 const KEY_CODES: Record<string, number> = {

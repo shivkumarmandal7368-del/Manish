@@ -133,7 +133,7 @@ export function VirtualDevice() {
   const connectEmu = async () => {
     setLoading(true); setError("");
     try {
-      const res = await parseApiJson<{ message?: string; emulator?: VdStatus["emulator"] }>(
+      const res = await parseApiJson<{ message?: string; emulator?: VdStatus["emulator"]; timezone?: string }>(
         await apiFetch("/api/virtual-device/emulator/connect", { method: "POST" }),
       );
       setInfo(res.message ?? "Connected");
@@ -210,17 +210,67 @@ export function VirtualDevice() {
     } finally { setTapping(false); }
   };
 
-  const onScreenClick = (e: React.MouseEvent<HTMLImageElement>) => {
-    if (!manualMode) return;
+  const tapScreenCoords = (clientX: number, clientY: number) => {
     const img = screenImgRef.current;
     if (!img) return;
     const rect = img.getBoundingClientRect();
-    const relX = e.clientX - rect.left;
-    const relY = e.clientY - rect.top;
+    const relX = clientX - rect.left;
+    const relY = clientY - rect.top;
     if (relX < 0 || relY < 0 || relX > rect.width || relY > rect.height) return;
+    if (!img.naturalWidth || !img.naturalHeight) return;
     const scaleX = img.naturalWidth / rect.width;
     const scaleY = img.naturalHeight / rect.height;
     void emulatorTapAt(relX * scaleX, relY * scaleY);
+  };
+
+  const onScreenClick = (e: React.MouseEvent<HTMLImageElement>) => {
+    if (!manualMode) return;
+    tapScreenCoords(e.clientX, e.clientY);
+  };
+
+  const onScreenTouch = (e: React.TouchEvent<HTMLImageElement>) => {
+    if (!manualMode) return;
+    e.preventDefault();
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    tapScreenCoords(touch.clientX, touch.clientY);
+  };
+
+  const tapLabel = async (label: string) => {
+    setTapping(true); setError("");
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/emulator/tap-label", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label }),
+      }));
+      setInfo(`${label} — tapped`);
+      setScreenTick(Date.now());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : `Tap ${label} failed`);
+    } finally { setTapping(false); }
+  };
+
+  const hideKeyboard = async () => {
+    setTapping(true);
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/emulator/hide-keyboard", { method: "POST" }));
+      setScreenTick(Date.now());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Keyboard hide failed");
+    } finally { setTapping(false); }
+  };
+
+  const syncTimezone = async () => {
+    setTapping(true); setError("");
+    try {
+      const res = await parseApiJson<{ timezone?: string; locale?: string }>(
+        await apiFetch("/api/virtual-device/emulator/sync-timezone", { method: "POST" }),
+      );
+      setInfo(`Timezone set: ${res.timezone ?? "?"} (${res.locale ?? "?"})`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Timezone sync failed");
+    } finally { setTapping(false); }
   };
 
   const emulatorKey = async (key: string) => {
@@ -299,9 +349,9 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
-      {status?.version != null && status.version < 13 && (
+      {status?.version != null && status.version < 14 && (
         <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
-          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v13 = manual phone control)
+          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v14 = smart tap + timezone)
         </p>
       )}
       <Card>
@@ -321,6 +371,7 @@ export function VirtualDevice() {
             </div>
             <Button onClick={saveConfig} disabled={loading} variant="outline" size="sm">Save</Button>
             <Button onClick={connectEmu} disabled={loading} size="sm">Connect</Button>
+            <Button onClick={() => void syncTimezone()} disabled={loading || tapping} size="sm" variant="outline">Sync TZ</Button>
             <Button onClick={refresh} variant="ghost" size="sm"><RefreshCw className="w-4 h-4" /></Button>
           </div>
           <div>
@@ -378,11 +429,11 @@ export function VirtualDevice() {
             <CardContent className="space-y-3">
               <p className="text-xs text-muted-foreground">
                 {manualMode
-                  ? "Screen pe tap = virtual phone pe tap. SKIP / NEXT / buttons khud dabao — auto slow hai to manual use karo."
+                  ? "Buttons use smart tap (text dhundh ke). Screen pe bhi tap kar sakte ho. Send box sirf typing ke liye — buttons ke liye mat use karo."
                   : "Har 3 sec refresh — sirf dekhne ke liye"}
               </p>
               <div
-                className={`rounded border overflow-hidden bg-black/40 max-w-md mx-auto ${
+                className={`rounded border overflow-hidden bg-black/40 max-w-md mx-auto touch-none ${
                   manualMode ? "border-primary cursor-crosshair" : "border-border"
                 }`}
               >
@@ -390,14 +441,23 @@ export function VirtualDevice() {
                   ref={screenImgRef}
                   src={screenSrc}
                   alt="VPS emulator screen"
-                  className="w-full h-auto select-none"
+                  className="w-full h-auto select-none pointer-events-auto"
                   draggable={false}
                   onClick={onScreenClick}
+                  onTouchEnd={onScreenTouch}
                   onError={() => { /* screenshot fail — Connect dabao */ }}
                 />
               </div>
               {manualMode && (
                 <div className="space-y-2 max-w-md mx-auto">
+                  <div className="flex flex-wrap gap-2 justify-center">
+                    <Button size="sm" variant="default" disabled={tapping} onClick={() => void tapLabel("Create account")}>
+                      Create account
+                    </Button>
+                    <Button size="sm" variant="secondary" disabled={tapping} onClick={() => void tapLabel("SKIP")}>SKIP</Button>
+                    <Button size="sm" variant="secondary" disabled={tapping} onClick={() => void tapLabel("NEXT")}>NEXT</Button>
+                    <Button size="sm" variant="outline" disabled={tapping} onClick={() => void hideKeyboard()}>⌨ Hide</Button>
+                  </div>
                   <div className="flex flex-wrap gap-2 justify-center">
                     <Button size="sm" variant="outline" disabled={tapping} onClick={() => void emulatorKey("back")}>◀ Back</Button>
                     <Button size="sm" variant="outline" disabled={tapping} onClick={() => void emulatorKey("home")}>⌂ Home</Button>
@@ -408,11 +468,11 @@ export function VirtualDevice() {
                     <Input
                       value={manualText}
                       onChange={e => setManualText(e.target.value)}
-                      placeholder="Type on phone (name, phone, OTP...)"
+                      placeholder="Type in focused field only (name, email...)"
                       className="font-mono text-xs"
                       onKeyDown={e => { if (e.key === "Enter") void sendManualText(); }}
                     />
-                    <Button size="sm" disabled={tapping || !manualText.trim()} onClick={() => void sendManualText()}>Send</Button>
+                    <Button size="sm" disabled={tapping || !manualText.trim()} onClick={() => void sendManualText()}>Type</Button>
                   </div>
                   <p className="text-[10px] text-muted-foreground text-center">
                     Flow: Open Signup → screen pe tap karke signup karo → phone OTP aaye → &quot;Phone OTP ready&quot; → OTP yahan SUBMIT

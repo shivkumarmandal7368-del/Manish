@@ -20,17 +20,21 @@ export function findInDump(xml: string, label: string): { x: number; y: number }
   const esc = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const re = new RegExp(
     `(?:text|content-desc)="${esc}[^"]*"|(?:text|content-desc)="[^"]*${esc}[^"]*"`,
-    "i",
+    "gi",
   );
-  const idx = xml.search(re);
-  if (idx < 0) return null;
-  const slice = xml.slice(Math.max(0, idx - 200), idx + 400);
-  const b = slice.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
-  if (!b) return null;
-  return {
-    x: Math.floor((+b[1] + +b[3]) / 2),
-    y: Math.floor((+b[2] + +b[4]) / 2),
-  };
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(xml)) !== null) {
+    const idx = match.index;
+    const slice = xml.slice(Math.max(0, idx - 120), idx + 500);
+    const bounds = [...slice.matchAll(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)];
+    // Prefer bounds on same node (after match) over parent bounds (before match)
+    for (const b of bounds.reverse()) {
+      const x = Math.floor((+b[1]! + +b[3]!) / 2);
+      const y = Math.floor((+b[2]! + +b[4]!) / 2);
+      if (x > 0 && y > 0) return { x, y };
+    }
+  }
+  return null;
 }
 
 export async function uiDump(cfg: VdConfig): Promise<string> {

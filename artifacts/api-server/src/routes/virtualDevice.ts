@@ -4,6 +4,7 @@ import {
   emulatorKey,
   emulatorOpenSignup,
   emulatorTap,
+  emulatorTapLabel,
   emulatorTypeText,
   getEmulatorScreenshotPng,
   getVirtualDeviceStatus,
@@ -12,7 +13,9 @@ import {
   saveVirtualDeviceConfig,
   startGmailCreateJob,
   submitGmailCreateOtp,
+  syncEmulatorTimezoneFromProxy,
   syncGmailCreateFromTelegram,
+  emulatorHideKeyboard,
 } from "../lib/virtualDevice/service.js";
 
 const router: IRouter = Router();
@@ -80,6 +83,36 @@ router.post("/virtual-device/emulator/tap", async (req, res) => {
     }
     await emulatorTap(x, y);
     res.json({ ok: true });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.post("/virtual-device/emulator/tap-label", async (req, res) => {
+  try {
+    const label = String(req.body?.label ?? "").trim();
+    if (!label) {
+      res.status(400).json({ error: "label required (e.g. Create account, SKIP, NEXT)" });
+      return;
+    }
+    res.json(await emulatorTapLabel(label));
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.post("/virtual-device/emulator/hide-keyboard", async (_req, res) => {
+  try {
+    await emulatorHideKeyboard();
+    res.json({ ok: true });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.post("/virtual-device/emulator/sync-timezone", async (_req, res) => {
+  try {
+    res.json({ ok: true, ...(await syncEmulatorTimezoneFromProxy()) });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }

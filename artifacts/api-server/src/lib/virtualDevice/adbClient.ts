@@ -158,6 +158,43 @@ export async function clearEmulatorProxy(cfg: VdConfig): Promise<void> {
   }
 }
 
+export async function getScreenSize(cfg: VdConfig): Promise<{ width: number; height: number }> {
+  try {
+    const out = await adbShell(cfg, "wm size");
+    const m = out.match(/(\d+)x(\d+)/);
+    if (m) return { width: +m[1]!, height: +m[2]! };
+  } catch { /* fallback */ }
+  return { width: 1080, height: 1920 };
+}
+
+/** Dismiss soft keyboard without leaving the screen. */
+export async function hideKeyboard(cfg: VdConfig): Promise<void> {
+  const { width } = await getScreenSize(cfg);
+  await adbShell(cfg, `input tap ${Math.floor(width / 2)} 80`);
+  await new Promise(r => setTimeout(r, 300));
+}
+
+/** Match proxy country — auto time off, fixed TZ. */
+export async function setEmulatorTimezone(cfg: VdConfig, timezone: string, locale = "en-US"): Promise<void> {
+  const tz = timezone.replace(/"/g, "");
+  const loc = locale.replace(/"/g, "");
+  try {
+    await adbShell(cfg, "settings put global auto_time 0");
+    await adbShell(cfg, "settings put global auto_time_zone 0");
+  } catch { /* ignore */ }
+  await adbShell(cfg, `setprop persist.sys.timezone "${tz}"`);
+  try {
+    await adbShell(cfg, `setprop persist.sys.locale ${loc}`);
+  } catch { /* ignore */ }
+  try {
+    await adbShell(
+      cfg,
+      "am broadcast -a android.intent.action.TIMEZONE_CHANGED --ez time-zone-change true",
+    );
+  } catch { /* ignore */ }
+  await vdLog("info", "emulator tz", `${tz} (${loc})`);
+}
+
 export async function adbScreenshotPng(cfg: VdConfig): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     execFile(
