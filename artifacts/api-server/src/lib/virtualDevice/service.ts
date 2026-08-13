@@ -14,6 +14,7 @@ import {
 import {
   adbConnect,
   adbDevices,
+  adbScreenshotPng,
   checkPlayStore,
   resolveEmulatorSerial,
 } from "./adbClient.js";
@@ -35,7 +36,7 @@ import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
-export const VIRTUAL_DEVICE_VERSION = 11;
+export const VIRTUAL_DEVICE_VERSION = 12;
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -170,6 +171,13 @@ export async function connectEmulator(): Promise<{ message: string; emulator: Aw
   return { message: `ADB OK — ${serial}`, emulator };
 }
 
+export async function getEmulatorScreenshotPng(): Promise<Buffer> {
+  const config = await loadVdConfig();
+  if (!config.adbHost) throw new Error("VPS IP set karo");
+  const serial = await resolveEmulatorSerial(config);
+  return adbScreenshotPng({ ...config, emulatorSerial: serial });
+}
+
 export async function syncGmailCreateFromTelegram(): Promise<{
   scanned: number;
   added: number;
@@ -271,6 +279,10 @@ export async function startGmailCreateJob(taskId: string, phone: string): Promis
     await saveVdConfig(config);
 
     const agentPort = await ensureEmulatorReady(config);
+
+    // Pehle Google signup screen (bina proxy) — proxy phone se pehle lagta hai
+    await runSignupUntilPhone(config, task);
+
     const exitIp = await applyTaskProxy(config, prepared.proxyUrl, agentPort);
 
     await updateVdTask(taskId, {
@@ -279,7 +291,6 @@ export async function startGmailCreateJob(taskId: string, phone: string): Promis
       exitIp,
     });
 
-    await runSignupUntilPhone(config, task);
     await enterPhoneOnSignup(config, phone);
     await updateVdTask(taskId, { status: "awaiting_otp", phone });
     const updated = await updateVdTask(taskId, {});

@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import {
   connectEmulator,
+  getEmulatorScreenshotPng,
   getVirtualDeviceStatus,
   requestFarmerTask,
   saveVirtualDeviceConfig,
@@ -48,6 +49,17 @@ router.post("/virtual-device/config", async (req, res) => {
 router.post("/virtual-device/emulator/connect", async (_req, res) => {
   try {
     res.json(await connectEmulator());
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.get("/virtual-device/emulator/screenshot", async (_req, res) => {
+  try {
+    const png = await getEmulatorScreenshotPng();
+    res.setHeader("Content-Type", "image/png");
+    res.setHeader("Cache-Control", "no-store");
+    res.send(png);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }

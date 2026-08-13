@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { apiFetch, parseApiJson } from "@/lib/apiBase";
+import { apiFetch, apiUrl, parseApiJson } from "@/lib/apiBase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -67,6 +67,8 @@ export function VirtualDevice() {
   const [requesting, setRequesting] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
+  const [screenTick, setScreenTick] = useState(0);
+  const [showScreen, setShowScreen] = useState(true);
 
   const refresh = useCallback(async () => {
     try {
@@ -83,6 +85,16 @@ export function VirtualDevice() {
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  useEffect(() => {
+    if (!showScreen || !adbHost.trim()) return;
+    const id = window.setInterval(() => setScreenTick(Date.now()), 3000);
+    return () => window.clearInterval(id);
+  }, [showScreen, adbHost]);
+
+  const screenSrc = adbHost.trim()
+    ? `${apiUrl("/api/virtual-device/emulator/screenshot")}?t=${screenTick}`
+    : "";
 
   useEffect(() => {
     try { localStorage.setItem(LS_PROXY, JSON.stringify(proxyText)); } catch {}
@@ -202,10 +214,9 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
-      {status?.version != null && status.version < 9 && (
+      {status?.version != null && status.version < 12 && (
         <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
-          Purana API v{status.version} chal raha hai — Replit Shell mein:{" "}
-          <code className="text-primary">bash scripts/upgrade-api.sh</code> phir Stop → Run
+          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code>
         </p>
       )}
       <Card>
@@ -260,6 +271,32 @@ export function VirtualDevice() {
           )}
         </CardContent>
       </Card>
+
+      {adbHost.trim() && (
+        <Card>
+          <CardHeader className="pb-2 flex flex-row items-center justify-between">
+            <CardTitle className="text-base font-mono">Emulator Screen (live)</CardTitle>
+            <Button variant="ghost" size="sm" onClick={() => setShowScreen(v => !v)}>
+              {showScreen ? "Hide" : "Show"}
+            </Button>
+          </CardHeader>
+          {showScreen && (
+            <CardContent>
+              <p className="text-xs text-muted-foreground mb-2">
+                Har 3 sec refresh — START SIGNUP ke dauran yahan dikhega kya ho raha hai
+              </p>
+              <div className="rounded border border-border overflow-hidden bg-black/40 max-w-md mx-auto">
+                <img
+                  src={screenSrc}
+                  alt="VPS emulator screen"
+                  className="w-full h-auto"
+                  onError={() => { /* screenshot fail — Connect dabao */ }}
+                />
+              </div>
+            </CardContent>
+          )}
+        </Card>
+      )}
 
       <Card>
         <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2">

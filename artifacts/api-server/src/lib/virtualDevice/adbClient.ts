@@ -146,3 +146,28 @@ export async function adbInputText(cfg: VdConfig, text: string): Promise<void> {
 export async function adbKeyevent(cfg: VdConfig, code: number): Promise<void> {
   await adb(cfg, ["shell", "input", "keyevent", String(code)]);
 }
+
+/** Emulator proxy hatao — Google signup se pehle (proxy baad mein lagta hai). */
+export async function clearEmulatorProxy(cfg: VdConfig): Promise<void> {
+  try {
+    await adbShell(cfg, "settings put global http_proxy :0");
+    await adbShell(cfg, "settings delete global global_http_proxy_host");
+    await adbShell(cfg, "settings delete global global_http_proxy_port");
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function adbScreenshotPng(cfg: VdConfig): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "adb",
+      [...adbGlobalArgs(cfg), "-s", serial(cfg), "exec-out", "screencap", "-p"],
+      { encoding: "buffer", maxBuffer: 15 * 1024 * 1024, timeout: 45_000 },
+      (err, stdout) => {
+        if (err) reject(err);
+        else resolve(stdout as Buffer);
+      },
+    );
+  });
+}

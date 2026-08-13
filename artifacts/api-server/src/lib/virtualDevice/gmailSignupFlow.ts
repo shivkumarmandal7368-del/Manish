@@ -3,6 +3,7 @@ import type { VdTask } from "./store.js";
 import { vdLog } from "./store.js";
 import {
   adbInputText,
+  clearEmulatorProxy,
   openPlayStoreAddAccount,
   wakeAndUnlock,
 } from "./adbClient.js";
@@ -54,21 +55,31 @@ function emailLocalPart(email: string): string {
   return email.split("@")[0] ?? email;
 }
 
-/** Steps: name → DOB → gender → until phone screen. */
+/** Steps: name → DOB → gender → until phone screen (proxy OFF during Google UI). */
 export async function runSignupUntilPhone(cfg: VdConfig, task: VdTask): Promise<void> {
-  await wakeAndUnlock(cfg);
-  await openPlayStoreAddAccount(cfg);
-  await sleep(5000);
+  await clearEmulatorProxy(cfg);
 
-  // Account picker pe "Google" tap
-  await tapAny(cfg, ["Google", "Add account", "Add Account"]);
-  await sleep(3000);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await wakeAndUnlock(cfg);
+    await openPlayStoreAddAccount(cfg);
+    await sleep(5000);
+    await tapAny(cfg, ["Google", "Add account", "Add Account"]);
+    await sleep(3000);
 
-  if (!await waitForAnyText(cfg, SIGNUP_SCREEN_LABELS, 60_000)) {
+    if (await waitForAnyText(cfg, SIGNUP_SCREEN_LABELS, 45_000)) break;
+
     const hints = visibleTextHints(await uiDump(cfg));
-    throw new Error(
-      `Signup screen nahi khula (emulator ${cfg.emulatorSerial ?? "?"}). Screen: ${hints}. VPS: android-stop.sh phir android-start.sh`,
-    );
+    await vdLog("warn", "signup attempt", `${attempt}: ${hints}`);
+    if (/something went wrong|try again/i.test(hints)) {
+      await tapAny(cfg, ["Try again", "Go back", "Back", "OK"]);
+      await sleep(2000);
+      continue;
+    }
+    if (attempt === 3) {
+      throw new Error(
+        `Signup screen nahi khula (${cfg.emulatorSerial ?? "?"}). Screen: ${hints}`,
+      );
+    }
   }
 
   await tapAny(cfg, ["Create account", "Create an account", "Create a Google Account", "For my personal use"]);
