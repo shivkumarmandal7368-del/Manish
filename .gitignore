@@ -58,3 +58,5 @@ artifacts/data/
 # Virtual device runtime data
 artifacts/api-server/data/virtual-device/
 artifacts/data/
+.android-runtime/
+.cursor/install.sh
