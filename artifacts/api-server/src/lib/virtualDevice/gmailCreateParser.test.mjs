@@ -24,4 +24,14 @@ assert.equal(task.lastName, "Paredes");
 assert.equal(task.dateOfBirth, "August 17, 2006");
 assert.equal(task.registrationId, "G60691826");
 
+const NICOLE = `New Task (Registration ID: G37521612)
+First name: Nicole
+Last name: Rhodes
+Date of birth: Month: January | Day: 26 | Year: 1980
+Email: nicolerhodeslqr448@gmail.com
+Password: 9rs9seRVvQu9`;
+const nicole = parseGmailCreateBlock(NICOLE, 1000);
+assert.equal(nicole?.email, "nicolerhodeslqr448@gmail.com");
+assert.equal(nicole?.password, "9rs9seRVvQu9");
+
 console.log("gmailCreateParser.test.mjs OK");
