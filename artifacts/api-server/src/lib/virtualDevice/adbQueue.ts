@@ -1,33 +1,62 @@
-/** Serialize ADB ops — one at a time, no overlap (remote VPS ADB). */
+/** Serial ADB queue — user taps (priority 10) beat screenshots (priority 0). */
 
-let chain: Promise<void> = Promise.resolve();
-let pending = 0;
-let busy = false;
+type Job<T> = {
+  fn: () => Promise<T>;
+  resolve: (v: T) => void;
+  reject: (e: unknown) => void;
+  priority: number;
+};
+
+const queue: Job<unknown>[] = [];
+let running = false;
+let streamPausedUntil = 0;
+
+export function pauseStream(ms = 2500): void {
+  streamPausedUntil = Date.now() + ms;
+}
+
+export function isStreamPaused(): boolean {
+  return Date.now() < streamPausedUntil;
+}
 
 export function adbQueueSize(): number {
-  return pending;
+  return queue.length + (running ? 1 : 0);
 }
 
-export function adbQueueBusy(): boolean {
-  return busy;
-}
-
-export function adbQueueRun<T>(fn: () => Promise<T>): Promise<T> {
-  pending += 1;
-  const run = chain.then(async () => {
-    busy = true;
-    try {
-      return await fn();
-    } finally {
-      busy = false;
-      pending = Math.max(0, pending - 1);
+async function drain(): Promise<void> {
+  if (running) return;
+  running = true;
+  try {
+    while (queue.length > 0) {
+      queue.sort((a, b) => b.priority - a.priority);
+      const job = queue.shift()!;
+      try {
+        job.resolve(await job.fn());
+      } catch (e) {
+        job.reject(e);
+      }
     }
-  });
-  chain = run.then(() => undefined, () => undefined);
-  return run;
+  } finally {
+    running = false;
+    if (queue.length > 0) void drain();
+  }
 }
 
-/** Return immediately; work runs in background queue. */
-export function adbQueueFire(fn: () => Promise<void>): void {
-  void adbQueueRun(fn);
+export function adbQueueRun<T>(fn: () => Promise<T>, priority = 5): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    queue.push({ fn, resolve, reject, priority });
+    void drain();
+  });
+}
+
+/** User tap / key / text — always first. */
+export function adbQueueUser<T>(fn: () => Promise<T>): Promise<T> {
+  pauseStream(3000);
+  return adbQueueRun(fn, 10);
+}
+
+/** Live screenshot frames — lowest priority, skip when user just tapped. */
+export function adbQueueStream<T>(fn: () => Promise<T>): Promise<T | null> {
+  if (isStreamPaused()) return Promise.resolve(null);
+  return adbQueueRun(fn, 0);
 }

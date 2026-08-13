@@ -73,6 +73,7 @@ export function VirtualDevice() {
   const [liveMode, setLiveMode] = useState(true);
   const [screenDataUrl, setScreenDataUrl] = useState("");
   const [streamOk, setStreamOk] = useState(false);
+  const [pendingAction, setPendingAction] = useState("");
   const [manualText, setManualText] = useState("");
   const [tapRipple, setTapRipple] = useState<{ x: number; y: number } | null>(null);
   const lastTapAtRef = useRef(0);
@@ -229,20 +230,30 @@ export function VirtualDevice() {
 
   const bumpScreen = () => setScreenTick(Date.now());
 
-  const fireTap = (x: number, y: number, rippleX?: number, rippleY?: number) => {
+  const fireTap = async (x: number, y: number, rippleX?: number, rippleY?: number) => {
     const now = Date.now();
-    if (now - lastTapAtRef.current < 280) return;
+    if (now - lastTapAtRef.current < 350) return;
     lastTapAtRef.current = now;
     if (rippleX != null && rippleY != null) {
       setTapRipple({ x: rippleX, y: rippleY });
       window.setTimeout(() => setTapRipple(null), 450);
     }
-    void apiFetch("/api/virtual-device/emulator/tap", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ x, y }),
-      timeoutMs: 8_000,
-    }).catch(e => setError(e instanceof Error ? e.message : "Tap failed"));
+    setPendingAction("tap");
+    setError("");
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/emulator/tap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ x, y }),
+        timeoutMs: 30_000,
+      }));
+      setInfo("Tap ✓");
+      bumpScreen();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Tap failed");
+    } finally {
+      setPendingAction("");
+    }
   };
 
   const tapScreenCoords = (clientX: number, clientY: number) => {
@@ -255,7 +266,7 @@ export function VirtualDevice() {
     if (!img.naturalWidth || !img.naturalHeight) return;
     const scaleX = img.naturalWidth / rect.width;
     const scaleY = img.naturalHeight / rect.height;
-    fireTap(relX * scaleX, relY * scaleY, relX, relY);
+    void fireTap(relX * scaleX, relY * scaleY, relX, relY);
   };
 
   const onScreenClick = (e: React.MouseEvent<HTMLImageElement>) => {
@@ -271,19 +282,36 @@ export function VirtualDevice() {
     tapScreenCoords(touch.clientX, touch.clientY);
   };
 
-  const tapLabel = (label: string) => {
-    void apiFetch("/api/virtual-device/emulator/tap-label", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ label }),
-      timeoutMs: 8_000,
-    }).then(() => setInfo(`${label} ✓`))
-      .catch(e => setError(e instanceof Error ? e.message : `Tap ${label} failed`));
+  const tapLabel = async (label: string) => {
+    setPendingAction(label);
+    setError("");
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/emulator/tap-label", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label }),
+        timeoutMs: 30_000,
+      }));
+      setInfo(`${label} ✓`);
+      bumpScreen();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : `Tap ${label} failed`);
+    } finally {
+      setPendingAction("");
+    }
   };
 
-  const hideKeyboard = () => {
-    void apiFetch("/api/virtual-device/emulator/hide-keyboard", { method: "POST", timeoutMs: 8_000 })
-      .catch(e => setError(e instanceof Error ? e.message : "Keyboard hide failed"));
+  const hideKeyboard = async () => {
+    setPendingAction("keyboard");
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/emulator/hide-keyboard", { method: "POST", timeoutMs: 30_000 }));
+      setInfo("Keyboard hidden ✓");
+      bumpScreen();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Keyboard hide failed");
+    } finally {
+      setPendingAction("");
+    }
   };
 
   const syncTimezone = async () => {
@@ -298,26 +326,44 @@ export function VirtualDevice() {
     } finally { setLoading(false); }
   };
 
-  const emulatorKey = (key: string) => {
-    void apiFetch("/api/virtual-device/emulator/key", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ key }),
-      timeoutMs: 8_000,
-    }).catch(e => setError(e instanceof Error ? e.message : "Key failed"));
+  const emulatorKey = async (key: string) => {
+    setPendingAction(key);
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/emulator/key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key }),
+        timeoutMs: 30_000,
+      }));
+      setInfo(`${key} ✓`);
+      bumpScreen();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Key failed");
+    } finally {
+      setPendingAction("");
+    }
   };
 
-  const sendManualText = () => {
+  const sendManualText = async () => {
     if (!manualText.trim()) return;
     const text = manualText;
     setManualText("");
-    void apiFetch("/api/virtual-device/emulator/text", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-      timeoutMs: 8_000,
-    }).then(() => setInfo("Typed ✓"))
-      .catch(e => setError(e instanceof Error ? e.message : "Text failed"));
+    setPendingAction("paste");
+    try {
+      await parseApiJson(await apiFetch("/api/virtual-device/emulator/text", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+        timeoutMs: 30_000,
+      }));
+      setInfo("Pasted ✓");
+      bumpScreen();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Paste failed");
+      setManualText(text);
+    } finally {
+      setPendingAction("");
+    }
   };
 
   const openSignup = async () => {
@@ -365,9 +411,9 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
-      {status?.version != null && status.version < 16 && (
+      {status?.version != null && status.version < 17 && (
         <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
-          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v16 = live stream + instant tap)
+          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v17 = tap fix)
         </p>
       )}
       <Card>
@@ -462,8 +508,8 @@ export function VirtualDevice() {
             <CardContent className="space-y-3">
               <p className="text-xs text-muted-foreground">
                 {liveMode
-                  ? "Live stream — screen auto update (~1 sec). Tap turant bhejta hai, wait nahi. Ek click = ek tap."
-                  : manualMode ? "Manual tap ON — Live ON karo real phone jaisa feel ke liye" : "Screenshot mode"}
+                  ? "Live stream ON. Tap dabao — \"Tap bhej rahe hain...\" dikhega, phir \"Tap ✓\" = kaam hua."
+                  : "Live OFF — Connect ke baad Live ON karo"}
               </p>
               <div
                 className={`relative rounded border overflow-hidden bg-black/40 max-w-md mx-auto ${
@@ -488,40 +534,44 @@ export function VirtualDevice() {
                   />
                 )}
               </div>
+              {pendingAction && (
+                <p className="text-xs text-center text-primary flex items-center justify-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  {pendingAction === "tap" ? "Tap bhej rahe hain..." : `${pendingAction}...`}
+                </p>
+              )}
               {manualMode && (
                 <div className="space-y-2 max-w-md mx-auto">
                   <div className="flex flex-wrap gap-2 justify-center">
-                    <Button size="sm" variant="default" onClick={() => tapLabel("Create account")}>
+                    <Button size="sm" variant="default" disabled={!!pendingAction} onClick={() => void tapLabel("Create account")}>
                       Create account
                     </Button>
-                    <Button size="sm" variant="secondary" onClick={() => tapLabel("SKIP")}>SKIP</Button>
-                    <Button size="sm" variant="secondary" onClick={() => tapLabel("NEXT")}>NEXT</Button>
-                    <Button size="sm" variant="outline" onClick={hideKeyboard}>⌨ Hide</Button>
+                    <Button size="sm" variant="secondary" disabled={!!pendingAction} onClick={() => void tapLabel("SKIP")}>SKIP</Button>
+                    <Button size="sm" variant="secondary" disabled={!!pendingAction} onClick={() => void tapLabel("NEXT")}>NEXT</Button>
+                    <Button size="sm" variant="outline" disabled={!!pendingAction} onClick={() => void hideKeyboard()}>⌨ Hide</Button>
                   </div>
                   <div className="flex flex-wrap gap-2 justify-center">
-                    <Button size="sm" variant="outline" onClick={() => emulatorKey("back")}>◀ Back</Button>
-                    <Button size="sm" variant="outline" onClick={() => emulatorKey("home")}>⌂ Home</Button>
-                    <Button size="sm" variant="outline" onClick={() => emulatorKey("enter")}>↵ Enter</Button>
-                    <Button size="sm" variant="outline" onClick={() => void openSignup()}>Open Signup</Button>
+                    <Button size="sm" variant="outline" disabled={!!pendingAction} onClick={() => void emulatorKey("back")}>◀ Back</Button>
+                    <Button size="sm" variant="outline" disabled={!!pendingAction} onClick={() => void emulatorKey("home")}>⌂ Home</Button>
+                    <Button size="sm" variant="outline" disabled={!!pendingAction} onClick={() => void emulatorKey("enter")}>↵ Enter</Button>
+                    <Button size="sm" variant="outline" disabled={!!pendingAction} onClick={() => void openSignup()}>Open Signup</Button>
                   </div>
                   <div className="flex gap-2">
                     <Input
                       value={manualText}
                       onChange={e => setManualText(e.target.value)}
-                      placeholder="Type — instant paste (clipboard)"
+                      placeholder="Text — Paste dabao"
                       className="font-mono text-xs"
-                      onKeyDown={e => { if (e.key === "Enter") sendManualText(); }}
+                      disabled={!!pendingAction}
+                      onKeyDown={e => { if (e.key === "Enter") void sendManualText(); }}
                     />
-                    <Button size="sm" disabled={!manualText.trim()} onClick={sendManualText}>Paste</Button>
+                    <Button size="sm" disabled={!manualText.trim() || !!pendingAction} onClick={() => void sendManualText()}>Paste</Button>
                   </div>
-                  <p className="text-[10px] text-muted-foreground text-center">
-                    Live ON rakho. Buttons wait nahi karte — screen 1 sec mein update hogi.
-                  </p>
                   <Button
                     className="w-full"
                     variant="secondary"
                     size="sm"
-                    disabled={!selectedId}
+                    disabled={!selectedId || !!pendingAction}
                     onClick={() => void markManualReady()}
                   >
                     Phone OTP ready (manual signup done)
