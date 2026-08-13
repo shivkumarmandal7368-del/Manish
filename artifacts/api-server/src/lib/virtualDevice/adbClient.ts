@@ -22,6 +22,45 @@ function serial(cfg: VdConfig): string {
   return cfg.emulatorSerial?.trim() || DEFAULT_EMULATOR_SERIAL;
 }
 
+/** Pick booted emulator from adb devices (5554 vs 5555 fix). */
+export async function resolveEmulatorSerial(cfg: VdConfig): Promise<string> {
+  if (cfg.emulatorSerial?.trim()) return cfg.emulatorSerial.trim();
+
+  const out = await adbDevices(cfg);
+  const serials = out
+    .split("\n")
+    .filter(l => /\bemulator-\d+\b/.test(l) && /\bdevice\b/.test(l))
+    .map(l => l.split(/\s+/)[0]!)
+    .filter(Boolean);
+
+  if (serials.length === 0) {
+    throw new Error("VPS pe koi emulator device nahi — android-start.sh chalao");
+  }
+
+  for (const s of serials) {
+    try {
+      const boot = await execFile("adb", [
+        ...adbGlobalArgs(cfg), "-s", s, "shell", "getprop", "sys.boot_completed",
+      ], { timeout: 10_000 }).then(r => r.stdout.trim());
+      if (boot === "1") {
+        await vdLog("info", "adb serial", s);
+        return s;
+      }
+    } catch { /* try next */ }
+  }
+
+  const picked = serials[serials.length - 1]!;
+  await vdLog("info", "adb serial fallback", picked);
+  return picked;
+}
+
+export async function wakeAndUnlock(cfg: VdConfig): Promise<void> {
+  await adbShell(cfg, "input keyevent 224");
+  await adbShell(cfg, "input keyevent 82");
+  try { await adbShell(cfg, "wm dismiss-keyguard"); } catch { /* ignore */ }
+  await adbShell(cfg, "input swipe 500 1600 500 600 300");
+}
+
 function adbGlobalArgs(cfg: VdConfig): string[] {
   const server = parseAdbServer(cfg);
   if (!server) return [];
@@ -76,12 +115,26 @@ export async function openGmailSignup(cfg: VdConfig): Promise<void> {
   await vdLog("info", "Opened Google account signup via Play Store");
 }
 
-/** Play Store → Add Google account flow. */
+/** Play Store / Settings → Google account signup. */
 export async function openPlayStoreAddAccount(cfg: VdConfig): Promise<void> {
-  await adb(cfg, [
-    "shell", "am", "start", "-a", "android.settings.ADD_ACCOUNT_SETTINGS",
-    "-e", "account_types", "com.google",
-  ]);
+  await wakeAndUnlock(cfg);
+
+  const tries: string[][] = [
+    ["shell", "am", "start", "-a", "android.settings.ADD_ACCOUNT_SETTINGS", "-e", "account_types", "com.google"],
+    ["shell", "am", "start", "-a", "android.settings.ADD_ACCOUNT_SETTINGS"],
+    ["shell", "am", "start", "-n", "com.google.android.gms/com.google.android.gms.auth.uiflows.addaccount.PreAddAccountActivity"],
+    ["shell", "am", "start", "-n", "com.android.settings/.accounts.AddAccountSettings"],
+  ];
+
+  for (const args of tries) {
+    try {
+      await adb(cfg, args);
+      await vdLog("info", "signup intent", args.slice(-2).join(" "));
+      return;
+    } catch {
+      /* next intent */
+    }
+  }
 }
 
 /** Type text on emulator (spaces → %s). */

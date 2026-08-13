@@ -15,6 +15,7 @@ import {
   adbConnect,
   adbDevices,
   checkPlayStore,
+  resolveEmulatorSerial,
 } from "./adbClient.js";
 import {
   enterOtpOnSignup,
@@ -34,7 +35,7 @@ import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
-export const VIRTUAL_DEVICE_VERSION = 10;
+export const VIRTUAL_DEVICE_VERSION = 11;
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -161,10 +162,12 @@ export async function saveVirtualDeviceConfig(patch: VdConfig): Promise<VdConfig
 }
 
 export async function connectEmulator(): Promise<{ message: string; emulator: Awaited<ReturnType<typeof checkPlayStore>> }> {
-  const config = await loadVdConfig();
-  const msg = await adbConnect(config);
+  let config = await loadVdConfig();
+  await adbConnect(config);
+  const serial = await resolveEmulatorSerial(config);
+  config = await saveVdConfig({ ...config, emulatorSerial: serial });
   const emulator = await checkPlayStore(config);
-  return { message: msg, emulator };
+  return { message: `ADB OK — ${serial}`, emulator };
 }
 
 export async function syncGmailCreateFromTelegram(): Promise<{
@@ -263,6 +266,10 @@ export async function startGmailCreateJob(taskId: string, phone: string): Promis
   await updateVdTask(taskId, { status: "running", phone });
 
   try {
+    const serial = await resolveEmulatorSerial(config);
+    config = { ...config, emulatorSerial: serial };
+    await saveVdConfig(config);
+
     const agentPort = await ensureEmulatorReady(config);
     const exitIp = await applyTaskProxy(config, prepared.proxyUrl, agentPort);
 

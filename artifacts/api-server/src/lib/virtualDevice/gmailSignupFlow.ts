@@ -4,6 +4,7 @@ import { vdLog } from "./store.js";
 import {
   adbInputText,
   openPlayStoreAddAccount,
+  wakeAndUnlock,
 } from "./adbClient.js";
 import {
   clearFocusedAndType,
@@ -11,8 +12,24 @@ import {
   tapAny,
   tapNext,
   tapText,
+  uiDump,
+  visibleTextHints,
   waitForAnyText,
 } from "./uiAutomator.js";
+
+const SIGNUP_SCREEN_LABELS = [
+  "Create account",
+  "Create an account",
+  "Create a Google Account",
+  "First name",
+  "For my personal use",
+  "Sign in",
+  "Add account",
+  "Google",
+  "Set up",
+  "Who will use",
+  "Enter your name",
+];
 
 const MONTHS: Record<string, string> = {
   january: "01", february: "02", march: "03", april: "04", may: "05", june: "06",
@@ -39,14 +56,22 @@ function emailLocalPart(email: string): string {
 
 /** Steps: name → DOB → gender → until phone screen. */
 export async function runSignupUntilPhone(cfg: VdConfig, task: VdTask): Promise<void> {
+  await wakeAndUnlock(cfg);
   await openPlayStoreAddAccount(cfg);
-  await sleep(4000);
+  await sleep(5000);
 
-  if (!await waitForAnyText(cfg, ["Create account", "First name", "For my personal use", "Sign in"], 45_000)) {
-    throw new Error("Signup screen nahi khula — Play Store check karo");
+  // Account picker pe "Google" tap
+  await tapAny(cfg, ["Google", "Add account", "Add Account"]);
+  await sleep(3000);
+
+  if (!await waitForAnyText(cfg, SIGNUP_SCREEN_LABELS, 60_000)) {
+    const hints = visibleTextHints(await uiDump(cfg));
+    throw new Error(
+      `Signup screen nahi khula (emulator ${cfg.emulatorSerial ?? "?"}). Screen: ${hints}. VPS: android-stop.sh phir android-start.sh`,
+    );
   }
 
-  await tapAny(cfg, ["Create account", "Create a Google Account", "For my personal use"]);
+  await tapAny(cfg, ["Create account", "Create an account", "Create a Google Account", "For my personal use"]);
   await sleep(1500);
   await tapAny(cfg, ["For my personal use", "For myself"]);
   await sleep(1500);

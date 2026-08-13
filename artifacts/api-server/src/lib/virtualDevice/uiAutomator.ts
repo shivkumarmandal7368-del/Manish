@@ -85,3 +85,10 @@ export async function waitForAnyText(cfg: VdConfig, labels: string[], timeoutMs 
   }
   return false;
 }
+
+/** Debug — screen pe kya text dikh raha hai. */
+export function visibleTextHints(xml: string, max = 8): string {
+  const texts = [...xml.matchAll(/text="([^"]{2,60})"/g)].map(m => m[1]!);
+  const unique = [...new Set(texts)].filter(t => !/^[\d\s]+$/.test(t));
+  return unique.slice(0, max).join(" | ") || "(koi text nahi)";
+}
