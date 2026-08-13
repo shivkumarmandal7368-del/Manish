@@ -23,7 +23,7 @@ import {
   openGmailSignup,
 } from "./adbClient.js";
 import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
-import { prepareAccountProxy, randomSessionId } from "../proxyAssign.js";
+import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
 export const VIRTUAL_DEVICE_VERSION = 3;
@@ -116,8 +116,16 @@ export async function getVirtualDeviceStatus() {
 export async function saveVirtualDeviceConfig(patch: VdConfig): Promise<VdConfig> {
   const current = await loadVdConfig();
   const next = { ...current, ...patch };
+  if (next.proxy) {
+    try { next.proxy = normalizeProxyUrl(next.proxy); } catch { /* keep raw */ }
+  }
+  if (next.proxies?.length) {
+    next.proxies = next.proxies.map(p => {
+      try { return normalizeProxyUrl(p); } catch { return p; }
+    });
+  }
   await saveVdConfig(next);
-  await vdLog("info", "config saved", JSON.stringify(next));
+  await vdLog("info", "config saved", JSON.stringify({ ...next, proxy: next.proxy ? "[set]" : undefined }));
   return next;
 }
 

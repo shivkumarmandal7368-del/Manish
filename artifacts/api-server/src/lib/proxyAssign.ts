@@ -7,23 +7,57 @@ export type PreparedProxy = {
   requiresStableExitIp: boolean;
 };
 
+const PROXYSCRAPE_STICKY_MINUTES = 30;
+
 export function randomSessionId(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
+/** host:port:user:pass or http://user:pass@host:port */
+export function normalizeProxyUrl(raw: string): string {
+  const line = raw.trim();
+  if (!line) throw new Error("Proxy empty");
+  if (line.includes("://") || line.includes("@")) {
+    const withScheme = line.includes("://") ? line : `http://${line}`;
+    const u = new URL(withScheme);
+    if (!u.hostname) throw new Error("Proxy host missing");
+    u.protocol = "http:";
+    return u.toString();
+  }
+  const parts = line.split(":");
+  if (parts.length >= 4) {
+    const host = parts[0];
+    const port = parts[1];
+    const password = parts[parts.length - 1];
+    const username = parts.slice(2, -1).join(":");
+    return `http://${encodeURIComponent(username)}:${encodeURIComponent(password)}@${host}:${port}`;
+  }
+  return `http://${line}`;
+}
+
 /**
- * Sticky session per account — append `-session-<id>` to proxy username.
- * `rp.scrapegw.com` usernames are left unchanged (opaque provider tokens).
+ * Sticky session per account.
+ * ProxyScrape: `-country-xx-session-{id}-lifetime-{min}` (session AFTER country).
  */
 export function prepareAccountProxy(proxyUrl: string, sessionId: string): PreparedProxy {
   try {
-    const u = new URL(proxyUrl);
+    const u = new URL(normalizeProxyUrl(proxyUrl));
     if (!u.username) {
-      return { proxyUrl, sessionId, stickyMode: "provider-managed", requiresStableExitIp: true };
+      return { proxyUrl: u.toString(), sessionId, stickyMode: "provider-managed", requiresStableExitIp: true };
     }
+
     if (u.hostname.toLowerCase() === "rp.scrapegw.com") {
-      return { proxyUrl, sessionId, stickyMode: "provider-managed", requiresStableExitIp: true };
+      let username = decodeURIComponent(u.username);
+      username = username.replace(/-session-[a-z0-9]+-lifetime-\d+$/i, "");
+      u.username = `${username}-session-${sessionId}-lifetime-${PROXYSCRAPE_STICKY_MINUTES}`;
+      return {
+        proxyUrl: u.toString(),
+        sessionId,
+        stickyMode: "provider-session",
+        requiresStableExitIp: true,
+      };
     }
+
     const username = decodeURIComponent(u.username);
     u.username = `${username}-session-${sessionId}`;
     return {

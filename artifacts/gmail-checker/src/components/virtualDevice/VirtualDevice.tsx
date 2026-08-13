@@ -34,6 +34,8 @@ type VdStatus = {
 };
 
 const LS_PROXY = "vbc_proxy";
+const DEFAULT_VPS_IP = "151.247.197.242";
+const DEFAULT_PROXY_LINE = "rp.scrapegw.com:6060:qz1kytn61xw4suv-country-in:ii3pduweunennc3";
 const parseProxies = (text: string) => text.split(/\n+/).map(l => l.trim()).filter(Boolean);
 
 const STATUS_COLOR: Record<string, string> = {
@@ -46,12 +48,16 @@ const STATUS_COLOR: Record<string, string> = {
 
 export function VirtualDevice() {
   const [status, setStatus] = useState<VdStatus | null>(null);
-  const [adbHost, setAdbHost] = useState("");
+  const [adbHost, setAdbHost] = useState(DEFAULT_VPS_IP);
   const [proxyText, setProxyText] = useState(() => {
     try {
       const v = localStorage.getItem(LS_PROXY);
-      return v != null ? JSON.parse(v) as string : "";
-    } catch { return ""; }
+      if (v != null) {
+        const parsed = JSON.parse(v) as string;
+        if (parsed.trim()) return parsed;
+      }
+    } catch { /* ignore */ }
+    return DEFAULT_PROXY_LINE;
   });
   const [phone, setPhone] = useState("");
   const [otp, setOtp] = useState("");
@@ -67,6 +73,8 @@ export function VirtualDevice() {
       const data = await parseApiJson<VdStatus>(res);
       setStatus(data);
       if (data.config?.adbHost) setAdbHost(data.config.adbHost);
+      if (data.config?.proxy) setProxyText(data.config.proxy);
+      else if (data.config?.proxies?.[0]) setProxyText(data.config.proxies[0]);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Status failed");
     }
@@ -198,7 +206,7 @@ export function VirtualDevice() {
             <Textarea
               value={proxyText}
               onChange={e => setProxyText(e.target.value)}
-              placeholder="http://user:pass@host:port"
+              placeholder="rp.scrapegw.com:6060:user-country-in:password"
               className={`font-mono text-xs min-h-[56px] mt-1 ${parseProxies(proxyText).length > 0 ? "border-green-500/50" : "border-yellow-500/40"}`}
             />
             <p className="text-[10px] text-muted-foreground mt-1">
