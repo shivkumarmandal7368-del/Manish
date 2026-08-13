@@ -18,16 +18,27 @@ export interface TelegramMsgItem {
   id: number;
   text: string;
   date?: number;
+  isOutgoing?: boolean;
 }
 
 const CREATE_START = /^(?:create\s*gmail|gmail\s*create|create)\s*:?\s*/i;
 
+function isMenuNoise(text: string): boolean {
+  const t = text.trim().toLowerCase();
+  if (t.length < 8) return true;
+  if (/^(select an option|you are back|main menu)/i.test(t)) return true;
+  if (/task\s*cancel/i.test(t) && !/@gmail\.com/i.test(t)) return true;
+  return false;
+}
+
 /** Gmail Farmer PRO: "G53954820 — New Task!" with name/email/password */
 export function isFarmerNewTask(text: string): boolean {
   const t = text.trim();
-  if (!/new\s*task/i.test(t)) return false;
   if (!/@gmail\.com/i.test(t)) return false;
-  return /(?:email\s*address|password\s*to\s*be\s*set)/i.test(t);
+  if (/new\s*task/i.test(t)) return true;
+  if (/(?:email\s*address|password\s*to\s*be\s*set)/i.test(t)) return true;
+  if (/(?:first\s*name|last\s*name|date\s*of\s*birth)/i.test(t) && /password/i.test(t)) return true;
+  return false;
 }
 
 export function isGmailCreateStart(text: string): boolean {
@@ -49,11 +60,12 @@ function field(text: string, patterns: RegExp[]): string | undefined {
 function parseFarmerTaskBlock(text: string, messageId: number): GmailCreateTask | null {
   const raw = text.trim();
   const email = field(raw, [
-    /(?:📧\s*)?email\s*address\s*:?\s*(\S+@gmail\.com)/i,
+    /(?:📧\s*)?e-?mail(?:\s*address)?\s*:?\s*(\S+@gmail\.com)/i,
+    /(\S+@gmail\.com)/,
   ]);
   const password = field(raw, [
-    /(?:✉️\s*)?password\s*to\s*be\s*set\s*:?\s*(\S+)/i,
-    /password\s*:\s*(\S+)/i,
+    /(?:✉️|🔑|🔐)?\s*password(?:\s*to\s*be\s*set|\s*to\s*set)?\s*:?\s*(\S+)/i,
+    /task\s*password\s*:\s*(\S+)/i,
   ]);
   if (!email || !password) return null;
 
@@ -82,6 +94,7 @@ function parseFarmerTaskBlock(text: string, messageId: number): GmailCreateTask 
 export function parseGmailCreateBlock(text: string, messageId: number): GmailCreateTask | null {
   const raw = text.trim();
   if (!raw) return null;
+  if (isMenuNoise(raw)) return null;
   if (isFarmerNewTask(raw)) return parseFarmerTaskBlock(raw, messageId);
 
   let email = field(raw, [
@@ -149,13 +162,14 @@ export function parseGmailCreateMessages(
   return { tasks, scanned: items.length, skipped };
 }
 
-/** Gmail Farmer PRO reply-keyboard labels for "New Account". */
+/** @deprecated use FARMER_MENU_LABELS in farmerBotTelegram.ts */
 export const FARMER_NEW_ACCOUNT_LABELS = [
+  "➕ New Gmail",
+  "New Gmail",
   "➕ New Account",
   "+ New Account",
   "New Account",
-  "➕ New account",
-  "+ New account",
+  "Register New Account",
 ] as const;
 
 export const FARMER_DONE_LABELS = [

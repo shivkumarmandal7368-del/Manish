@@ -1,7 +1,7 @@
 import { loadConfig, loadSession } from "../telegramStore.js";
 import { getTelegramLibs, type TelegramClient } from "../telegramLoader.js";
 import { formatTelegramError, safeDisconnect } from "../telegramErrors.js";
-import { FARMER_NEW_ACCOUNT_LABELS, FARMER_DONE_LABELS, type TelegramMsgItem } from "./gmailCreateParser.js";
+import { FARMER_DONE_LABELS } from "./gmailCreateParser.js";
 import {
   loadVdTasks,
   loadVdConfig,
@@ -22,12 +22,17 @@ import {
   enterUsernameAndPassword,
   runSignupUntilPhone,
 } from "./gmailSignupFlow.js";
-import { ingestLatestFarmerTaskOnly } from "./farmerBot.js";
+import { ingestLatestFarmerTaskOnly, parseLatestFarmerTask } from "./farmerBot.js";
+import {
+  clickFarmerNewAccount,
+  previewBotReplies,
+  waitForFarmerTaskMessages,
+} from "./farmerBotTelegram.js";
 import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
-export const VIRTUAL_DEVICE_VERSION = 5;
+export const VIRTUAL_DEVICE_VERSION = 6;
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -81,9 +86,6 @@ async function applyTaskProxy(
   return exitIp;
 }
 
-function messageText(m: { text?: string; message?: string | null; rawText?: string }): string {
-  return (m.text ?? m.message ?? m.rawText ?? "").toString();
-}
 
 async function buildTelegramClient(): Promise<TelegramClient> {
   const config = await loadConfig();
@@ -177,27 +179,25 @@ export async function requestFarmerTask(): Promise<{
   try {
     const entity = await farmerBotEntity(client, vdConfig);
 
-    await client.sendMessage(entity, { message: "/start" });
-    await sleep(2000);
+    // /start mat bhejo — active task cancel ho sakta hai. Seedha "+ New Account".
+    const recent = await client.getMessages(entity, { limit: 15 });
+    const menuLabel = await clickFarmerNewAccount(client, entity, recent);
+    await vdLog("info", "farmer menu click", menuLabel);
 
-    for (const label of FARMER_NEW_ACCOUNT_LABELS) {
-      try {
-        await client.sendMessage(entity, { message: label });
-        break;
-      } catch { /* try next */ }
-    }
-    await sleep(6000);
-
-    const messages = await client.getMessages(entity, { limit: 5 });
-    const items: TelegramMsgItem[] = messages.map(m => ({
-      id: m.id ?? 0,
-      text: messageText(m as { text?: string; message?: string | null; rawText?: string }),
-      date: m.date,
-    })).filter(i => i.id > 0);
+    const items = await waitForFarmerTaskMessages(
+      client,
+      entity,
+      msgs => parseLatestFarmerTask(msgs) !== null,
+      { timeoutMs: 40_000, pollMs: 2_000 },
+    );
 
     const { task } = await ingestLatestFarmerTaskOnly(items);
     if (!task) {
-      return { added: 0, message: "Naya task nahi mila — bot reply check karo" };
+      const hint = previewBotReplies(items);
+      const detail = hint
+        ? `Bot reply: ${hint}`
+        : "Bot ne koi reply nahi diya — channel join karo (@gfprocom) phir dubara try karo";
+      return { added: 0, message: `Naya task nahi mila — ${detail}` };
     }
 
     await vdLog("info", "farmer new task", task.email);

@@ -137,7 +137,12 @@ export function VirtualDevice() {
       const res = await parseApiJson<{ message?: string; email?: string; added?: number; taskId?: string }>(
         await apiFetch("/api/virtual-device/telegram/request-task", { method: "POST" }),
       );
-      setInfo(res.message ?? `Task: ${res.email ?? "ok"}`);
+      if (!res.added || !res.email) {
+        setError(res.message ?? "Naya task nahi mila — Telegram mein bot reply check karo");
+        setInfo("");
+        return;
+      }
+      setInfo(res.message ?? `Task: ${res.email}`);
       if (res.taskId) setSelectedId(res.taskId);
       await refresh();
     } catch (e) {
@@ -256,7 +261,7 @@ export function VirtualDevice() {
               className="font-mono mt-1"
             />
             <p className="text-[10px] text-muted-foreground mt-1">
-              Har baar NEW TASK = /start + New Account → sirf naya task (purana nahi). Phir START SIGNUP.
+              Bot button: <strong>+ New Account</strong> (jaise Telegram mein). Har baar NEW TASK = naya task table mein.
             </p>
           </div>
           <Table>
