@@ -83,6 +83,20 @@ export async function saveVdTasks(tasks: VdTask[]): Promise<void> {
   await writeFile(VD_PATHS.tasks, JSON.stringify({ tasks, updatedAt: Date.now() }, null, 2), "utf8");
 }
 
+/** Sirf ek naya task — purane tasks hata do. */
+export async function replaceWithSingleTask(
+  task: Omit<VdTask, "status" | "createdAt" | "updatedAt">,
+): Promise<VdTask> {
+  const full: VdTask = {
+    ...task,
+    status: "pending",
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  await saveVdTasks([full]);
+  return full;
+}
+
 export async function upsertVdTasks(newTasks: Omit<VdTask, "status" | "createdAt" | "updatedAt">[]): Promise<number> {
   const existing = await loadVdTasks();
   const byEmail = new Map(existing.map(t => [t.email, t]));

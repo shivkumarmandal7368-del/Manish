@@ -65,7 +65,6 @@ export function VirtualDevice() {
   const [loading, setLoading] = useState(false);
   const [farmerBot, setFarmerBot] = useState("");
   const [requesting, setRequesting] = useState(false);
-  const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
 
@@ -135,31 +134,15 @@ export function VirtualDevice() {
     setRequesting(true); setError("");
     try {
       await saveConfig();
-      const res = await parseApiJson<{ message?: string; email?: string; added?: number }>(
+      const res = await parseApiJson<{ message?: string; email?: string; added?: number; taskId?: string }>(
         await apiFetch("/api/virtual-device/telegram/request-task", { method: "POST" }),
       );
       setInfo(res.message ?? `Task: ${res.email ?? "ok"}`);
+      if (res.taskId) setSelectedId(res.taskId);
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "New task failed — Telegram login check karo");
     } finally { setRequesting(false); }
-  };
-
-  const syncTelegram = async () => {
-    setSyncing(true); setError("");
-    try {
-      const res = await parseApiJson<{ added?: number; scanned?: number }>(
-        await apiFetch("/api/virtual-device/telegram/sync", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ limit: 5000 }),
-        }),
-      );
-      setInfo(`Telegram sync: ${res.added ?? 0} naye tasks (${res.scanned ?? 0} scanned)`);
-      await refresh();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Sync failed — pehle TELEGRAM tab se login karo");
-    } finally { setSyncing(false); }
   };
 
   const startTask = async () => {
@@ -175,7 +158,7 @@ export function VirtualDevice() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phone: phone.trim() }),
       }));
-      setInfo("Signup khula — ab OTP daalo");
+      setInfo("Name/DOB/Gender + phone bheja — ab OTP daalo");
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Start failed");
@@ -191,7 +174,7 @@ export function VirtualDevice() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ otp: otp.trim() }),
       }));
-      setInfo("OTP bheja emulator pe");
+      setInfo("Account ban gaya + bot pe Done bheja");
       setOtp("");
       await refresh();
     } catch (e) {
@@ -261,9 +244,6 @@ export function VirtualDevice() {
             <Button onClick={requestTask} disabled={requesting || loading} size="sm" variant="default">
               {requesting ? <Loader2 className="w-4 h-4 animate-spin" /> : "NEW TASK"}
             </Button>
-            <Button onClick={syncTelegram} disabled={syncing} size="sm" variant="outline">
-              {syncing ? <Loader2 className="w-4 h-4 animate-spin" /> : "SYNC"}
-            </Button>
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -276,7 +256,7 @@ export function VirtualDevice() {
               className="font-mono mt-1"
             />
             <p className="text-[10px] text-muted-foreground mt-1">
-              NEW TASK = /start + New Account click → task auto aayega. Same Telegram login as TELEGRAM tab.
+              Har baar NEW TASK = /start + New Account → sirf naya task (purana nahi). Phir START SIGNUP.
             </p>
           </div>
           <Table>
@@ -318,7 +298,9 @@ export function VirtualDevice() {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <p className="text-xs text-muted-foreground">Task select → phone → START → OTP → SUBMIT. Ek waqt mein ek account — complete ke baad agla.</p>
+          <p className="text-xs text-muted-foreground">
+            NEW TASK → phone daalo → START (name/DOB/gender/phone auto) → OTP → SUBMIT (username/password + bot Done auto)
+          </p>
           <div className="grid gap-2 sm:grid-cols-2">
             <Input value={phone} onChange={e => setPhone(e.target.value)} placeholder="+91XXXXXXXXXX" className="font-mono" />
             <Button onClick={startTask} disabled={loading || !selectedId}>

@@ -1,0 +1,166 @@
+import type { VdConfig } from "./store.js";
+import type { VdTask } from "./store.js";
+import { vdLog } from "./store.js";
+import {
+  adbInputText,
+  openPlayStoreAddAccount,
+} from "./adbClient.js";
+import {
+  clearFocusedAndType,
+  sleep,
+  tapAny,
+  tapNext,
+  tapText,
+  waitForAnyText,
+} from "./uiAutomator.js";
+
+const MONTHS: Record<string, string> = {
+  january: "01", february: "02", march: "03", april: "04", may: "05", june: "06",
+  july: "07", august: "08", september: "09", october: "10", november: "11", december: "12",
+};
+
+export function parseFarmerDob(dob?: string): { month: string; day: string; year: string } | null {
+  if (!dob?.trim()) return null;
+  const m = dob.trim().match(/([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/);
+  if (!m) return null;
+  const month = MONTHS[m[1].toLowerCase()];
+  if (!month) return null;
+  return { month, day: m[2].padStart(2, "0"), year: m[3] };
+}
+
+function emailLocalPart(email: string): string {
+  return email.split("@")[0] ?? email;
+}
+
+/** Steps: name → DOB → gender → until phone screen. */
+export async function runSignupUntilPhone(cfg: VdConfig, task: VdTask): Promise<void> {
+  await openPlayStoreAddAccount(cfg);
+  await sleep(4000);
+
+  if (!await waitForAnyText(cfg, ["Create account", "First name", "For my personal use", "Sign in"], 45_000)) {
+    throw new Error("Signup screen nahi khula — Play Store check karo");
+  }
+
+  await tapAny(cfg, ["Create account", "Create a Google Account", "For my personal use"]);
+  await sleep(1500);
+  await tapAny(cfg, ["For my personal use", "For myself"]);
+  await sleep(1500);
+
+  if (task.firstName) {
+    await tapText(cfg, "First name");
+    await adbInputText(cfg, task.firstName);
+    await sleep(500);
+  }
+  if (task.lastName) {
+    await tapText(cfg, "Last name");
+    await adbInputText(cfg, task.lastName);
+    await sleep(500);
+  }
+  await tapNext(cfg);
+
+  const dob = parseFarmerDob(task.dateOfBirth as string | undefined);
+  if (dob) {
+    await sleep(2000);
+    // Month
+    if (await tapText(cfg, "Month")) {
+      await tapAny(cfg, [task.dateOfBirth!.split(" ")[0], dob.month]);
+    } else {
+      await adbInputText(cfg, dob.month);
+    }
+    await sleep(500);
+    if (await tapText(cfg, "Day")) {
+      await adbInputText(cfg, dob.day);
+    } else {
+      await tapText(cfg, "Day");
+      await adbInputText(cfg, dob.day);
+    }
+    await sleep(500);
+    if (await tapText(cfg, "Year")) {
+      await adbInputText(cfg, dob.year);
+    } else {
+      await tapText(cfg, "Year");
+      await adbInputText(cfg, dob.year);
+    }
+    await sleep(500);
+    await tapNext(cfg);
+  }
+
+  // Gender — default Male if shown
+  await sleep(2000);
+  await tapAny(cfg, ["Male", "Female", "Rather not say", "Gender"]);
+  await sleep(800);
+  await tapNext(cfg);
+
+  await vdLog("info", "signup", "name+dob+gender done — phone screen wait");
+  await waitForAnyText(cfg, ["phone number", "Phone number", "mobile", "Use your mobile", "email"], 30_000);
+}
+
+/** Tap "use mobile" path and enter phone. */
+export async function enterPhoneOnSignup(cfg: VdConfig, phone: string): Promise<void> {
+  await tapAny(cfg, [
+    "Use your mobile number",
+    "Use your phone number",
+    "phone number instead",
+    "Mobile number",
+    "Phone number",
+  ]);
+  await sleep(1500);
+
+  const clean = phone.replace(/\s/g, "");
+  await tapAny(cfg, ["Phone number", "Enter phone", "Mobile"]);
+  await adbInputText(cfg, clean);
+  await sleep(500);
+  await tapNext(cfg);
+  await vdLog("info", "signup", `phone entered ${clean.slice(0, 4)}***`);
+  await sleep(3000);
+}
+
+/** Enter OTP and tap Next. */
+export async function enterOtpOnSignup(cfg: VdConfig, otp: string): Promise<void> {
+  const clean = otp.replace(/\D/g, "");
+  await waitForAnyText(cfg, ["Enter code", "code", "G-", "Verify", "verification"], 30_000);
+  await tapAny(cfg, ["Enter code", "code", "G-"]);
+  await adbInputText(cfg, clean);
+  await sleep(500);
+  await tapNext(cfg);
+  await vdLog("info", "signup", "otp submitted");
+  await sleep(4000);
+}
+
+/** Custom username + password from bot task. */
+export async function enterUsernameAndPassword(cfg: VdConfig, task: VdTask): Promise<void> {
+  await sleep(3000);
+  await waitForAnyText(cfg, ["username", "Create a Gmail address", "password", "Password", "@gmail"], 45_000);
+
+  // Edit suggested username → bot wala email
+  const edited = await tapAny(cfg, [
+    "Create your own Gmail address",
+    "Create your own",
+    "edit",
+    "Username",
+  ]);
+  if (edited) await sleep(800);
+
+  await tapAny(cfg, ["Username", "Gmail address", "@gmail.com"]);
+  await clearFocusedAndType(cfg, emailLocalPart(task.email));
+  await sleep(500);
+  await tapNext(cfg);
+
+  await sleep(2000);
+  await tapAny(cfg, ["Password", "Create a password"]);
+  await clearFocusedAndType(cfg, task.password);
+  await sleep(500);
+  await tapAny(cfg, ["Confirm", "Confirm password"]);
+  await clearFocusedAndType(cfg, task.password);
+  await sleep(500);
+  await tapNext(cfg);
+
+  // Agree / accept screens
+  await sleep(2000);
+  for (let i = 0; i < 4; i++) {
+    if (await tapAny(cfg, ["I agree", "Agree", "Accept", "More", "Next"])) {
+      await sleep(2000);
+    }
+  }
+  await vdLog("info", "signup", `username+password set for ${task.email}`);
+}

@@ -157,3 +157,9 @@ export const FARMER_NEW_ACCOUNT_LABELS = [
   "➕ New account",
   "+ New account",
 ] as const;
+
+export const FARMER_DONE_LABELS = [
+  "✅ Done",
+  "Done",
+  "✅ Done ",
+] as const;

@@ -40,9 +40,14 @@ export async function adbConnect(cfg: VdConfig): Promise<string> {
   return `ADB server OK @ ${server.host}:${server.port}`;
 }
 
+export async function adbShell(cfg: VdConfig, cmd: string): Promise<string> {
+  const { stdout } = await exec("adb", [...adbGlobalArgs(cfg), "-s", serial(cfg), "shell", cmd], { timeout: 60_000 });
+  return stdout.trim();
+}
+
 async function adb(cfg: VdConfig, args: string[]): Promise<string> {
   const s = serial(cfg);
-  const { stdout } = await exec("adb", [...adbGlobalArgs(cfg), "-s", s, ...args], { timeout: 30_000 });
+  const { stdout } = await exec("adb", [...adbGlobalArgs(cfg), "-s", s, ...args], { timeout: 60_000 });
   return stdout.trim();
 }
 
@@ -67,11 +72,16 @@ export async function checkPlayStore(cfg: VdConfig): Promise<{ booted: boolean; 
 }
 
 export async function openGmailSignup(cfg: VdConfig): Promise<void> {
+  await openPlayStoreAddAccount(cfg);
+  await vdLog("info", "Opened Google account signup via Play Store");
+}
+
+/** Play Store → Add Google account flow. */
+export async function openPlayStoreAddAccount(cfg: VdConfig): Promise<void> {
   await adb(cfg, [
-    "shell", "am", "start", "-a", "android.intent.action.VIEW",
-    "-d", "https://accounts.google.com/signup/v2/webcreateaccount?flowName=GlifWebSignIn&flowEntry=SignUp",
+    "shell", "am", "start", "-a", "android.settings.ADD_ACCOUNT_SETTINGS",
+    "-e", "account_types", "com.google",
   ]);
-  await vdLog("info", "Opened Gmail signup in browser/emulator");
 }
 
 /** Type text on emulator (spaces → %s). */

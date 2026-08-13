@@ -1,15 +1,12 @@
 import { loadConfig, loadSession } from "../telegramStore.js";
 import { getTelegramLibs, type TelegramClient } from "../telegramLoader.js";
 import { formatTelegramError, safeDisconnect } from "../telegramErrors.js";
-import { parseGmailCreateMessages, FARMER_NEW_ACCOUNT_LABELS, type TelegramMsgItem } from "./gmailCreateParser.js";
+import { FARMER_NEW_ACCOUNT_LABELS, FARMER_DONE_LABELS, type TelegramMsgItem } from "./gmailCreateParser.js";
 import {
-  appendVdProcessedIds,
-  loadVdProcessedIds,
   loadVdTasks,
   loadVdConfig,
   saveVdConfig,
   updateVdTask,
-  upsertVdTasks,
   vdLog,
   type VdConfig,
   type VdTask,
@@ -17,16 +14,20 @@ import {
 import {
   adbConnect,
   adbDevices,
-  adbInputText,
-  adbKeyevent,
   checkPlayStore,
-  openGmailSignup,
 } from "./adbClient.js";
+import {
+  enterOtpOnSignup,
+  enterPhoneOnSignup,
+  enterUsernameAndPassword,
+  runSignupUntilPhone,
+} from "./gmailSignupFlow.js";
+import { ingestLatestFarmerTaskOnly } from "./farmerBot.js";
 import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
 
-export const VIRTUAL_DEVICE_VERSION = 4;
+export const VIRTUAL_DEVICE_VERSION = 5;
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -38,37 +39,14 @@ async function farmerBotEntity(client: TelegramClient, vdConfig: VdConfig) {
   return client.getEntity(bot);
 }
 
-async function ingestFarmerMessages(
-  client: TelegramClient,
-  entity: unknown,
-  limit: number,
-): Promise<{ scanned: number; added: number; skipped: number; latestEmail?: string }> {
-  const processedIds = await loadVdProcessedIds();
-  const messages = await client.getMessages(entity as Parameters<TelegramClient["getMessages"]>[0], { limit });
-  const items: TelegramMsgItem[] = messages.map(m => ({
-    id: m.id ?? 0,
-    text: messageText(m as { text?: string; message?: string | null; rawText?: string }),
-    date: m.date,
-  })).filter(i => i.id > 0);
-
-  const { tasks, scanned, skipped } = parseGmailCreateMessages(items, processedIds);
-  const added = await upsertVdTasks(tasks.map(t => ({
-    id: t.id,
-    messageId: t.messageId,
-    email: t.email,
-    password: t.password,
-    firstName: t.firstName,
-    lastName: t.lastName,
-    recoveryEmail: t.recoveryEmail,
-    dateOfBirth: t.dateOfBirth,
-    registrationId: t.registrationId,
-  })));
-
-  if (tasks.length > 0) {
-    await appendVdProcessedIds(tasks.map(t => t.messageId));
+async function clickFarmerDone(client: TelegramClient, entity: unknown): Promise<void> {
+  for (const label of FARMER_DONE_LABELS) {
+    try {
+      await client.sendMessage(entity as Parameters<TelegramClient["sendMessage"]>[0], { message: label });
+      await vdLog("info", "farmer done", label);
+      return;
+    } catch { /* next */ }
   }
-
-  return { scanned, added, skipped, latestEmail: tasks[0]?.email };
 }
 
 function resolveBaseProxy(config: VdConfig): string {
@@ -179,34 +157,20 @@ export async function connectEmulator(): Promise<{ message: string; emulator: Aw
   return { message: msg, emulator };
 }
 
-export async function syncGmailCreateFromTelegram(limit = 5000): Promise<{
+export async function syncGmailCreateFromTelegram(): Promise<{
   scanned: number;
   added: number;
   skipped: number;
 }> {
-  const tgConfig = await loadConfig();
-  if (!tgConfig) throw new Error("Telegram config missing");
-
-  const vdConfig = await loadVdConfig();
-  const client = await buildTelegramClient();
-  try {
-    const entity = vdConfig.farmerBot?.trim()
-      ? await farmerBotEntity(client, vdConfig)
-      : await client.getEntity(tgConfig.chatTarget);
-
-    const result = await ingestFarmerMessages(client, entity, limit);
-    await vdLog("info", "telegram sync", `scanned=${result.scanned} added=${result.added}`);
-    return { scanned: result.scanned, added: result.added, skipped: result.skipped };
-  } finally {
-    await safeDisconnect(client);
-  }
+  throw new Error("SYNC band hai — sirf NEW TASK use karo (har baar naya task)");
 }
 
-/** Gmail Farmer PRO: /start → New Account → parse latest task. */
+/** Gmail Farmer PRO: /start → New Account → sirf latest task (purana nahi). */
 export async function requestFarmerTask(): Promise<{
   added: number;
   email?: string;
   message: string;
+  taskId?: string;
 }> {
   const vdConfig = await loadVdConfig();
   const client = await buildTelegramClient();
@@ -220,25 +184,28 @@ export async function requestFarmerTask(): Promise<{
       try {
         await client.sendMessage(entity, { message: label });
         break;
-      } catch {
-        /* try next label */
-      }
+      } catch { /* try next */ }
     }
-    await sleep(5000);
+    await sleep(6000);
 
-    const result = await ingestFarmerMessages(client, entity, 15);
-    if (result.added === 0) {
-      return {
-        added: 0,
-        message: "Task nahi mila — bot ne reply diya? SYNC try karo ya bot username check karo",
-      };
+    const messages = await client.getMessages(entity, { limit: 5 });
+    const items: TelegramMsgItem[] = messages.map(m => ({
+      id: m.id ?? 0,
+      text: messageText(m as { text?: string; message?: string | null; rawText?: string }),
+      date: m.date,
+    })).filter(i => i.id > 0);
+
+    const { task } = await ingestLatestFarmerTaskOnly(items);
+    if (!task) {
+      return { added: 0, message: "Naya task nahi mila — bot reply check karo" };
     }
 
-    await vdLog("info", "farmer new task", result.latestEmail ?? "");
+    await vdLog("info", "farmer new task", task.email);
     return {
-      added: result.added,
-      email: result.latestEmail,
-      message: `Task mila: ${result.latestEmail ?? "ok"}`,
+      added: 1,
+      email: task.email,
+      taskId: task.id,
+      message: `Naya task: ${task.email}`,
     };
   } finally {
     await safeDisconnect(client);
@@ -282,7 +249,8 @@ export async function startGmailCreateJob(taskId: string, phone: string): Promis
       exitIp,
     });
 
-    await openGmailSignup(config);
+    await runSignupUntilPhone(config, task);
+    await enterPhoneOnSignup(config, phone);
     await updateVdTask(taskId, { status: "awaiting_otp", phone });
     const updated = await updateVdTask(taskId, {});
     return updated ?? task;
@@ -304,12 +272,22 @@ export async function submitGmailCreateOtp(taskId: string, otp: string): Promise
 
   try {
     const agentPort = await ensureEmulatorReady(config);
-    // OTP step — wahi sticky IP, naya session nahi
     await applyTaskProxy(config, task.proxyUrl, agentPort);
 
-    await adbInputText(config, clean);
-    await adbKeyevent(config, 66); // ENTER
-    await vdLog("info", "otp submitted", `task=${taskId} ip=${task.exitIp ?? "?"}`);
+    await enterOtpOnSignup(config, clean);
+    await enterUsernameAndPassword(config, task);
+
+    // Bot pe Done click
+    const vdConfig = await loadVdConfig();
+    const client = await buildTelegramClient();
+    try {
+      const entity = await farmerBotEntity(client, vdConfig);
+      await clickFarmerDone(client, entity);
+    } finally {
+      await safeDisconnect(client);
+    }
+
+    await vdLog("info", "signup complete", `task=${taskId} ip=${task.exitIp ?? "?"}`);
     const updated = await updateVdTask(taskId, {
       status: "completed",
       otp: clean,

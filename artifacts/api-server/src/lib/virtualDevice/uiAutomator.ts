@@ -1,0 +1,87 @@
+import type { VdConfig } from "./store.js";
+import { adbInputText, adbKeyevent, adbShell } from "./adbClient.js";
+import { vdLog } from "./store.js";
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise(r => setTimeout(r, ms));
+}
+
+function center(bounds: string): { x: number; y: number } | null {
+  const m = bounds.match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
+  if (!m) return null;
+  return {
+    x: Math.floor((+m[1] + +m[3]) / 2),
+    y: Math.floor((+m[2] + +m[4]) / 2),
+  };
+}
+
+/** Find node by text/content-desc (case-insensitive partial). */
+export function findInDump(xml: string, label: string): { x: number; y: number } | null {
+  const esc = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(
+    `(?:text|content-desc)="${esc}[^"]*"|(?:text|content-desc)="[^"]*${esc}[^"]*"`,
+    "i",
+  );
+  const idx = xml.search(re);
+  if (idx < 0) return null;
+  const slice = xml.slice(Math.max(0, idx - 200), idx + 400);
+  const b = slice.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+  if (!b) return null;
+  return {
+    x: Math.floor((+b[1] + +b[3]) / 2),
+    y: Math.floor((+b[2] + +b[4]) / 2),
+  };
+}
+
+export async function uiDump(cfg: VdConfig): Promise<string> {
+  await adbShell(cfg, "uiautomator dump /sdcard/wd.xml");
+  await sleep(400);
+  return adbShell(cfg, "cat /sdcard/wd.xml");
+}
+
+export async function tapText(cfg: VdConfig, label: string, tries = 4): Promise<boolean> {
+  for (let i = 0; i < tries; i++) {
+    const xml = await uiDump(cfg);
+    const pt = findInDump(xml, label);
+    if (pt) {
+      await adbShell(cfg, `input tap ${pt.x} ${pt.y}`);
+      await vdLog("info", "ui tap", label);
+      await sleep(800);
+      return true;
+    }
+    await sleep(1200);
+  }
+  return false;
+}
+
+export async function tapAny(cfg: VdConfig, labels: string[]): Promise<boolean> {
+  for (const l of labels) {
+    if (await tapText(cfg, l, 2)) return true;
+  }
+  return false;
+}
+
+export async function tapNext(cfg: VdConfig): Promise<void> {
+  if (!await tapAny(cfg, ["Next", "NEXT", "Continue", "CONTINUE"])) {
+    await adbKeyevent(cfg, 66);
+  }
+  await sleep(1000);
+}
+
+export async function clearFocusedAndType(cfg: VdConfig, text: string): Promise<void> {
+  // Select all + delete then type
+  await adbShell(cfg, "input keycombination 113 29"); // CTRL+A approx - use repeated del
+  for (let i = 0; i < 40; i++) await adbKeyevent(cfg, 67); // DEL
+  await adbInputText(cfg, text);
+  await sleep(400);
+}
+
+export async function waitForAnyText(cfg: VdConfig, labels: string[], timeoutMs = 30_000): Promise<boolean> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const xml = await uiDump(cfg);
+    if (labels.some(l => findInDump(xml, l))) return true;
+    await sleep(1500);
+  }
+  return false;
+}
