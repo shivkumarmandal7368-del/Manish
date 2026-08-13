@@ -5,29 +5,49 @@ import { vdLog } from "./store.js";
 
 const exec = promisify(execFile);
 
+const DEFAULT_EMULATOR_SERIAL = "emulator-5555";
+const DEFAULT_ADB_SERVER_PORT = "5037";
+
+function parseAdbServer(cfg: VdConfig): { host: string; port: string } | null {
+  const raw = cfg.adbHost?.trim();
+  if (!raw) return null;
+  if (raw.includes(":")) {
+    const [host, port] = raw.split(":");
+    return { host, port: port || cfg.adbPort || DEFAULT_ADB_SERVER_PORT };
+  }
+  return { host: raw, port: cfg.adbPort || DEFAULT_ADB_SERVER_PORT };
+}
+
 function serial(cfg: VdConfig): string {
-  if (cfg.emulatorSerial) return cfg.emulatorSerial;
-  const port = cfg.adbPort ?? "5555";
-  return `emulator-${port.replace(/^.*:/, "")}`;
+  return cfg.emulatorSerial?.trim() || DEFAULT_EMULATOR_SERIAL;
+}
+
+function adbGlobalArgs(cfg: VdConfig): string[] {
+  const server = parseAdbServer(cfg);
+  if (!server) return [];
+  return ["-H", server.host, "-P", server.port];
 }
 
 export async function adbConnect(cfg: VdConfig): Promise<string> {
-  const host = cfg.adbHost?.trim();
-  if (!host) throw new Error("ADB host set karo — VPS IP:5555 (Settings mein)");
-  const target = host.includes(":") ? host : `${host}:5555`;
-  const { stdout } = await exec("adb", ["connect", target], { timeout: 15_000 });
-  await vdLog("info", "adb connect", stdout.trim());
-  return stdout.trim();
+  const server = parseAdbServer(cfg);
+  if (!server) throw new Error("ADB host set karo — VPS IP (Settings mein, port 5037)");
+  const { stdout } = await exec("adb", [...adbGlobalArgs(cfg), "devices"], { timeout: 15_000 });
+  const line = stdout.trim();
+  await vdLog("info", "adb server check", `${server.host}:${server.port} | ${line}`);
+  if (!line.includes("emulator-") && !line.includes("device")) {
+    throw new Error(`VPS pe emulator nahi mila — android-start.sh chalao (${server.host}:${server.port})`);
+  }
+  return `ADB server OK @ ${server.host}:${server.port}`;
 }
 
 async function adb(cfg: VdConfig, args: string[]): Promise<string> {
   const s = serial(cfg);
-  const { stdout } = await exec("adb", ["-s", s, ...args], { timeout: 30_000 });
+  const { stdout } = await exec("adb", [...adbGlobalArgs(cfg), "-s", s, ...args], { timeout: 30_000 });
   return stdout.trim();
 }
 
-export async function adbDevices(): Promise<string> {
-  const { stdout } = await exec("adb", ["devices", "-l"], { timeout: 10_000 });
+export async function adbDevices(cfg?: VdConfig): Promise<string> {
+  const { stdout } = await exec("adb", [...adbGlobalArgs(cfg ?? {}), "devices", "-l"], { timeout: 10_000 });
   return stdout;
 }
 

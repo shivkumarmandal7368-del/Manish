@@ -155,8 +155,8 @@ export function VirtualDevice() {
           </p>
           <div className="flex flex-wrap gap-2 items-end">
             <div className="flex-1 min-w-[200px]">
-              <label className="text-xs text-muted-foreground">ADB Host (VPS IP:5555)</label>
-              <Input value={adbHost} onChange={e => setAdbHost(e.target.value)} placeholder="123.45.67.89:5555" className="font-mono" />
+              <label className="text-xs text-muted-foreground">VPS IP (ADB server port 5037)</label>
+              <Input value={adbHost} onChange={e => setAdbHost(e.target.value)} placeholder="151.247.197.242" className="font-mono" />
             </div>
             <Button onClick={saveConfig} disabled={loading} variant="outline" size="sm">Save</Button>
             <Button onClick={connectEmu} disabled={loading} size="sm">Connect</Button>

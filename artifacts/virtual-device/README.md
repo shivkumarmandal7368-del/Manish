@@ -42,14 +42,14 @@ bash android-start.sh
 bash android-status.sh   # Play Store + GMS OK
 ```
 
-Emulator ko network pe expose karo (API host se connect):
+Emulator ko network pe expose karo (Replit API se connect):
 
 ```bash
-# VPS pe — emulator already port 5555 pe
-adb tcpip 5555   # optional for USB devices
+# VPS pe — adb server sab interfaces pe (port 5037)
+bash adb-server-start.sh
 ```
 
-UI mein **ADB Host** = `VPS_IP:5555`
+UI mein **VPS IP** = `151.247.197.242` (default ADB server port **5037**)
 
 ## API endpoints
 

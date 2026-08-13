@@ -56,7 +56,7 @@ export async function getVirtualDeviceStatus() {
   let devices = "";
   let emulator: { booted: boolean; playStore: boolean; gms: boolean } | null = null;
   try {
-    devices = await adbDevices();
+    devices = await adbDevices(config);
     if (config.adbHost) {
       emulator = await checkPlayStore(config);
     }
