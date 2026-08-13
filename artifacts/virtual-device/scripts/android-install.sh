@@ -51,8 +51,12 @@ install_cmdline_tools() {
 create_avd() {
   [[ "$INSTALL_MODE" == "lite" ]] && return 0
   local avd_dir="$ANDROID_AVD_HOME/${ANDROID_AVD_NAME}.avd"
-  [[ -d "$avd_dir" ]] && return 0
+  if [[ -d "$avd_dir" ]]; then
+    log "AVD exists: $avd_dir"
+    return 0
+  fi
   echo no | avdmanager create avd -n "$ANDROID_AVD_NAME" -k "$ANDROID_SYSTEM_IMAGE" -d "$ANDROID_DEVICE_PROFILE" --force
+  [[ -f "$avd_dir/config.ini" ]] || die "AVD not created at $avd_dir"
   { echo PlayStore.enabled=yes; echo hw.ramSize=3072; } >> "$avd_dir/config.ini"
 }
 
