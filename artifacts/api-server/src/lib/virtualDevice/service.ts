@@ -239,7 +239,7 @@ export async function requestFarmerTask(): Promise<{
 }
 
 export async function startGmailCreateJob(taskId: string, phone: string): Promise<VdTask> {
-  const config = await loadVdConfig();
+  let config = await loadVdConfig();
   if (!config.adbHost) throw new Error("VPS IP set karo (Settings mein)");
   if (!hasConfiguredProxy(config.proxy, config.proxies)) {
     throw new Error(PROXY_REQUIRED_MESSAGE);
