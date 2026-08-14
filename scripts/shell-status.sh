@@ -34,5 +34,6 @@ if curl -sf "http://127.0.0.1:8080/" 2>/dev/null | grep -qi "<html"; then
 elif curl -sf "http://127.0.0.1:5173/" -o /dev/null 2>/dev/null; then
   echo "  UI :5173 ✅ (purana vite dev)"
 else
-  echo "  UI ❌ — chalao: bash scripts/shell-run-bg.sh"
+  echo "  UI ❌ — chalao: bash scripts/shell-phone.sh"
+  echo "  (shell tab BAND MAT KARO jab tak kaam kar rahe ho)"
 fi
