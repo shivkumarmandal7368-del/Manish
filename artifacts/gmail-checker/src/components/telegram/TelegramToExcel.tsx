@@ -281,6 +281,70 @@ export function TelegramToExcel() {
     setError("");
     setInfo("");
     pushLog(setUiLogs, "SYNC... (max 100 tasks per run, ~3-5 min)");
+
+    // Is run ke logs — purana "Sync done" match na ho (pehle wale bug se bachne ke liye)
+    let baselineLogId = 0;
+    try {
+      const bl = await apiFetch("/api/telegram/logs?limit=5", { timeoutMs: 5_000 });
+      const bj = await parseApiJson<{ entries?: Array<{ id: number }> }>(bl);
+      const ids = bj.entries?.map(e => e.id) ?? [];
+      if (ids.length) baselineLogId = Math.max(...ids);
+    } catch {
+      // ignore
+    }
+
+    let finished = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let pollDelayTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const stopWatchdog = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (pollDelayTimer) {
+        clearTimeout(pollDelayTimer);
+        pollDelayTimer = null;
+      }
+    };
+
+    const completeSync = (infoMsg: string, logLine: string) => {
+      if (finished) return;
+      finished = true;
+      stopWatchdog();
+      setSyncing(false);
+      setInfo(infoMsg);
+      pushLog(setUiLogs, logLine);
+      void refreshStatus();
+      void fetchServerLogs();
+    };
+
+    // Sirf tab: HTTP response 90s+ late ho aur server pe sync khatam ho chuka ho
+    pollDelayTimer = setTimeout(() => {
+      pollTimer = setInterval(() => {
+        void (async () => {
+          if (finished) return;
+          try {
+            const lr = await apiFetch("/api/telegram/logs?limit=80", { timeoutMs: 8_000 });
+            const lj = await parseApiJson<{
+              entries?: Array<{ id: number; step: string; message: string }>;
+            }>(lr);
+            const fresh = (lj.entries ?? []).filter(e => e.id > baselineLogId);
+            const started = fresh.some(e => e.step === "sync" && e.message === "Sync started");
+            const done = fresh.some(e => e.step === "sync" && e.message === "Sync done");
+            if (started && done) {
+              completeSync(
+                "Sync complete — agar tasks baaki hon to dubara SYNC dabao",
+                "Sync done ✓ (server finished, UI updated)",
+              );
+            }
+          } catch {
+            // sync chal raha — API busy
+          }
+        })();
+      }, 20_000);
+    }, 90_000);
+
     try {
       const res = await apiFetch("/api/telegram/sync", {
         method: "POST",
@@ -301,24 +365,30 @@ export function TelegramToExcel() {
         error?: string;
       }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+
       const taskHint = (data.taskMessagesFound ?? 0) === 0
         ? " — koi Task: email@gmail.com message nahi mila, RESET SCAN try karo ya sahi bot check karo"
         : "";
       const remainHint = (data.tasksRemaining ?? 0) > 0
         ? ` — ${data.tasksRemaining} tasks baaki, dubara SYNC dabao`
         : "";
-      setInfo(
+      completeSync(
         `${data.appended ?? 0} row Excel mein (${data.tasksParsed ?? 0} is run, ${data.tasksRemaining ?? 0} baaki)${remainHint}${taskHint}`,
+        `Sync done — ${data.appended ?? 0} rows, 2FA=${data.withTwoFa ?? 0}`,
       );
-      pushLog(setUiLogs, `Sync done — ${data.appended ?? 0} rows, 2FA=${data.withTwoFa ?? 0}`);
-      await refreshStatus();
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "Sync failed";
-      setError(msg);
-      pushLog(setUiLogs, `ERROR: ${msg}`);
-      await fetchServerLogs();
+      if (!finished) {
+        finished = true;
+        stopWatchdog();
+        setSyncing(false);
+        const msg = e instanceof Error ? e.message : "Sync failed";
+        setError(msg);
+        pushLog(setUiLogs, `ERROR: ${msg}`);
+        void fetchServerLogs();
+      }
     } finally {
-      setSyncing(false);
+      stopWatchdog();
+      if (!finished) setSyncing(false);
     }
   };
 
