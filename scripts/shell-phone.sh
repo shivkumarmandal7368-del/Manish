@@ -18,17 +18,15 @@ print_open_url() {
     base="${domains%%,*}"
   fi
   echo ""
-  echo "  📱 PHONE BROWSER — YE URL KHOLO (:5173 NAHI):"
+  echo "  📱 PHONE BROWSER — dono try karo:"
   if [[ -n "$base" ]]; then
+    echo "  https://${base}:5173/"
     echo "  https://${base}/"
-    echo ""
-    echo "  ❌ Galat: https://${base}:5173/  (purana preview)"
   else
-    echo "  https://0a70aabb-....sisko.repl.co/  (bina :5173)"
-    echo "  Replit notification wala URL — :5173 hata do"
+    echo "  https://....sisko.repl.co:5173/"
   fi
   echo ""
-  echo "  ❌ sisko.repl.co (short) mat use karo"
+  echo "  (redirect loop fix — ab :5173 pe UI chalega)"
 }
 
 stop_all() {
@@ -67,7 +65,7 @@ echo "=== [6] API start ==="
 bash scripts/replit-api-watchdog.sh >> /tmp/api.log 2>&1 &
 WATCH_PID=$!
 
-bash scripts/port5173-redirect.sh 2>/dev/null || true
+bash scripts/start-web-5173.sh 2>/dev/null || true
 
 echo "=== [7] wait health (60s) ==="
 READY=false
