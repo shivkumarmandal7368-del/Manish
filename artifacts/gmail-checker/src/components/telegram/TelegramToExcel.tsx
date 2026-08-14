@@ -281,6 +281,43 @@ export function TelegramToExcel() {
     setError("");
     setInfo("");
     pushLog(setUiLogs, "SYNC... (max 100 tasks per run, ~3-5 min)");
+
+    const startRowCount = status?.excelRowCount ?? 0;
+    let resolved = false;
+
+    const finishSync = (infoMsg: string, logLine: string) => {
+      if (resolved) return;
+      resolved = true;
+      setInfo(infoMsg);
+      pushLog(setUiLogs, logLine);
+      setSyncing(false);
+      void refreshStatus();
+    };
+
+    // Replit/mobile kabhi sync response late/atka deta hai — server se completion detect karo
+    const pollTimer = window.setInterval(() => {
+      void (async () => {
+        if (resolved) return;
+        try {
+          await fetchServerLogs();
+          const logsRes = await apiFetch("/api/telegram/logs?limit=50", { timeoutMs: 8_000 });
+          const logsData = await parseApiJson<{ text?: string }>(logsRes);
+          if (/\[sync\]\s+Sync done/i.test(logsData.text ?? "")) {
+            finishSync("Sync complete — Excel update ho gaya", "Sync done ✓ (server finished)");
+            return;
+          }
+          const stRes = await apiFetch("/api/telegram/status", { timeoutMs: 8_000 });
+          const st = await parseApiJson<TelegramStatus>(stRes);
+          if ((st.excelRowCount ?? 0) > startRowCount) {
+            const added = (st.excelRowCount ?? 0) - startRowCount;
+            finishSync(`${added} row Excel mein add hui`, `Sync done ✓ (+${added} rows)`);
+          }
+        } catch {
+          // API busy during long sync — next poll
+        }
+      })();
+    }, 10_000);
+
     try {
       const res = await apiFetch("/api/telegram/sync", {
         method: "POST",
@@ -301,23 +338,27 @@ export function TelegramToExcel() {
         error?: string;
       }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      if (resolved) return;
+
       const taskHint = (data.taskMessagesFound ?? 0) === 0
         ? " — koi Task: email@gmail.com message nahi mila, RESET SCAN try karo ya sahi bot check karo"
         : "";
       const remainHint = (data.tasksRemaining ?? 0) > 0
         ? ` — ${data.tasksRemaining} tasks baaki, dubara SYNC dabao`
         : "";
-      setInfo(
+      finishSync(
         `${data.appended ?? 0} row Excel mein (${data.tasksParsed ?? 0} is run, ${data.tasksRemaining ?? 0} baaki)${remainHint}${taskHint}`,
+        `Sync done — ${data.appended ?? 0} rows, 2FA=${data.withTwoFa ?? 0}`,
       );
-      pushLog(setUiLogs, `Sync done — ${data.appended ?? 0} rows, 2FA=${data.withTwoFa ?? 0}`);
-      await refreshStatus();
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "Sync failed";
-      setError(msg);
-      pushLog(setUiLogs, `ERROR: ${msg}`);
-      await fetchServerLogs();
+      if (!resolved) {
+        const msg = e instanceof Error ? e.message : "Sync failed";
+        setError(msg);
+        pushLog(setUiLogs, `ERROR: ${msg}`);
+        void fetchServerLogs();
+      }
     } finally {
+      window.clearInterval(pollTimer);
       setSyncing(false);
     }
   };
