@@ -25,8 +25,14 @@ fi
 
 echo ""
 echo "=== UI kaise kholein (phone) ==="
-echo "  ❌ Chrome mein sisko.repl.co:5173 MAT likho — bahar se band rehta hai"
-echo "  ✅ Replit APP kholo → apna project → upar 'Webview' / preview icon dabao"
-echo "  ✅ Ya Replit browser tab mein project ke andar preview kholo"
+echo "  ❌ sisko.repl.co:5173 MAT use karo"
+echo "  ✅ https://sisko.repl.co  (bina :5173)"
+echo "  ✅ Ya Replit app → project preview"
 echo ""
-echo "  Agar dono band hon: bash scripts/shell-run-bg.sh"
+if curl -sf "http://127.0.0.1:8080/" 2>/dev/null | grep -qi "<html"; then
+  echo "  UI :8080 ✅ (API ke saath)"
+elif curl -sf "http://127.0.0.1:5173/" -o /dev/null 2>/dev/null; then
+  echo "  UI :5173 ✅ (purana vite dev)"
+else
+  echo "  UI ❌ — chalao: bash scripts/shell-run-bg.sh"
+fi
