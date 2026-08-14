@@ -32,6 +32,16 @@ Password: MySecretPass123
 Name: Rahul Kumar
 ```
 
+## VPS FAST mode (VMOS jaisa tap) — scripts missing fix
+
+Agar `No such file or directory` aaye to Termux se **ye ek line** chalao:
+
+```bash
+curl -fsSL "https://raw.githubusercontent.com/shivkumarmandal7368-del/Manish/main/artifacts/virtual-device/scripts/vps-quick-setup.sh" | bash
+```
+
+Ye scripts download karke **emulator-agent** (port 9091) start karega. UI mein **FAST ✓** dikhega.
+
 ## VPS setup (phone se SSH)
 
 ```bash
