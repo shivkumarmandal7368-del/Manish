@@ -11,19 +11,24 @@ WATCH_PID=""
 print_open_url() {
   local dev="${REPLIT_DEV_DOMAIN:-}"
   local domains="${REPLIT_DOMAINS:-}"
-  echo ""
-  echo "  📱 PHONE BROWSER MEIN YE URL KHOLO:"
+  local base=""
   if [[ -n "$dev" ]]; then
-    echo "  https://${dev}"
+    base="$dev"
   elif [[ -n "$domains" ]]; then
-    echo "  https://${domains%%,*}"
-  else
-    echo "  Replit notification: 'Port :8080 opened on ....replit.dev'"
-    echo "  Us .replit.dev link pe TAP karo"
+    base="${domains%%,*}"
   fi
   echo ""
-  echo "  ❌ sisko.repl.co MAT use karo (deployment URL — kaam nahi karta)"
-  echo "  ❌ :5173 MAT lagao"
+  echo "  📱 PHONE BROWSER — YE URL KHOLO (:5173 NAHI):"
+  if [[ -n "$base" ]]; then
+    echo "  https://${base}/"
+    echo ""
+    echo "  ❌ Galat: https://${base}:5173/  (purana preview)"
+  else
+    echo "  https://0a70aabb-....sisko.repl.co/  (bina :5173)"
+    echo "  Replit notification wala URL — :5173 hata do"
+  fi
+  echo ""
+  echo "  ❌ sisko.repl.co (short) mat use karo"
 }
 
 stop_all() {
@@ -61,6 +66,8 @@ echo "=== [5] API build ==="
 echo "=== [6] API start ==="
 bash scripts/replit-api-watchdog.sh >> /tmp/api.log 2>&1 &
 WATCH_PID=$!
+
+bash scripts/port5173-redirect.sh 2>/dev/null || true
 
 echo "=== [7] wait health (60s) ==="
 READY=false
