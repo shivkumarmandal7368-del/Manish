@@ -33,20 +33,20 @@ function presetKey(label: string): string {
 export async function fastTapLabel(
   cfg: VdConfig,
   label: string,
+  presetIndex = 0,
 ): Promise<{ ok: boolean; label: string; method: string }> {
   const key = presetKey(label);
   const presets = FAST_TAP_PRESETS[key];
   const { width, height } = await getScreenSize(cfg);
-
-  // Dismiss keyboard first (status bar tap + back key won't navigate on sign-in)
   const hideKb = `input tap ${Math.floor(width / 2)} 60; input keyevent 111`;
 
   if (presets?.length) {
-    const p = presets[0]!;
+    const idx = Math.min(presetIndex, presets.length - 1);
+    const p = presets[idx]!;
     await adbShell(cfg, hideKb);
     await adbTap(cfg, p.rx * width, p.ry * height);
-    await vdLog("info", "fast tap", `${label} @${p.rx},${p.ry}`);
-    return { ok: true, label, method: "fast" };
+    await vdLog("info", "fast tap", `${label} @${p.rx},${p.ry} #${idx}`);
+    return { ok: true, label, method: `fast${idx}` };
   }
 
   const xml = await uiDumpFast(cfg);

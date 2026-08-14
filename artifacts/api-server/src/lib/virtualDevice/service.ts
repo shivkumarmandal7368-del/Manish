@@ -40,7 +40,7 @@ import { adbQueueStream, adbQueueUser, isStreamPaused } from "./adbQueue.js";
 import { clearScreenshotCache, getEmulatorScreenshotJpeg } from "./screenshot.js";
 import type { Response } from "express";
 
-export const VIRTUAL_DEVICE_VERSION = 17;
+export const VIRTUAL_DEVICE_VERSION = 18;
 
 let emulatorCfgCache: { cfg: VdConfig; at: number } | null = null;
 
@@ -249,7 +249,7 @@ export function streamEmulatorLive(res: Response, onClose: () => void): void {
       } catch (err: unknown) {
         send({ type: "error", message: err instanceof Error ? err.message : String(err) });
       }
-      await sleep(isStreamPaused() ? 1200 : 1800);
+      await sleep(isStreamPaused() ? 2000 : 2500);
     }
     try { res.end(); } catch { /* closed */ }
   };
@@ -276,21 +276,33 @@ async function emulatorCfg(): Promise<VdConfig> {
 }
 
 export async function emulatorTap(x: number, y: number): Promise<void> {
-  const { adbTap } = await import("./adbClient.js");
-  const cfg = await emulatorCfg();
+  const { adbTap, ensureScreenOn } = await import("./adbClient.js");
   clearScreenshotCache();
   await adbQueueUser(async () => {
+    const cfg = await emulatorCfg();
+    await ensureScreenOn(cfg);
     await adbTap(cfg, x, y);
     await vdLog("info", "manual tap", `${x},${y}`);
   });
 }
 
-/** Fast tap — preset coords. */
+/** Fast tap — preset coords; retries alternate position on common buttons. */
 export async function emulatorTapLabel(label: string): Promise<{ ok: boolean; label: string; method?: string }> {
   const { fastTapLabel } = await import("./fastTap.js");
-  const cfg = await emulatorCfg();
   clearScreenshotCache();
-  return adbQueueUser(() => fastTapLabel(cfg, label));
+  try {
+    return await adbQueueUser(async () => {
+      const cfg = await emulatorCfg();
+      const { ensureScreenOn } = await import("./adbClient.js");
+      await ensureScreenOn(cfg);
+      return fastTapLabel(cfg, label, 0);
+    });
+  } catch {
+    return adbQueueUser(async () => {
+      const cfg = await emulatorCfg();
+      return fastTapLabel(cfg, label, 1);
+    });
+  }
 }
 
 export async function emulatorHideKeyboard(): Promise<void> {

@@ -97,29 +97,46 @@ export function VirtualDevice() {
   useEffect(() => { void refresh(); }, [refresh]);
 
   useEffect(() => {
-    if (!liveMode || !showScreen || !adbHost.trim()) {
-      setStreamOk(false);
+    if (!liveMode || !showScreen || !adbHost.trim() || pendingAction) {
+      if (pendingAction) setStreamOk(false);
       return;
     }
     const url = apiUrl("/api/virtual-device/emulator/stream");
-    const es = new EventSource(url);
-    es.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data as string) as { type?: string; b64?: string; message?: string };
-        if (data.type === "frame" && data.b64) {
-          setScreenDataUrl(`data:image/jpeg;base64,${data.b64}`);
-          setStreamOk(true);
-        } else if (data.type === "error" && data.message) {
-          setStreamOk(false);
+    let es: EventSource | null = null;
+    let reconnectTimer: number | undefined;
+    let closed = false;
+
+    const connect = () => {
+      if (closed) return;
+      es?.close();
+      es = new EventSource(url);
+      es.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data as string) as { type?: string; b64?: string; message?: string };
+          if (data.type === "frame" && data.b64) {
+            setScreenDataUrl(`data:image/jpeg;base64,${data.b64}`);
+            setStreamOk(true);
+          } else if (data.type === "error" && data.message) {
+            setStreamOk(false);
+          }
+        } catch { /* ignore */ }
+      };
+      es.onerror = () => {
+        setStreamOk(false);
+        es?.close();
+        if (!closed) {
+          reconnectTimer = window.setTimeout(connect, 2500);
         }
-      } catch { /* ignore */ }
+      };
     };
-    es.onerror = () => {
-      setStreamOk(false);
-      es.close();
+
+    connect();
+    return () => {
+      closed = true;
+      es?.close();
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
     };
-    return () => es.close();
-  }, [liveMode, showScreen, adbHost]);
+  }, [liveMode, showScreen, adbHost, pendingAction]);
 
   useEffect(() => {
     if (liveMode || !showScreen || !adbHost.trim()) return;
@@ -230,27 +247,31 @@ export function VirtualDevice() {
 
   const bumpScreen = () => setScreenTick(Date.now());
 
-  const fireTap = async (x: number, y: number, rippleX?: number, rippleY?: number) => {
+  const fireTap = async (x: number, y: number, rippleX?: number, rippleY?: number, retry = 0) => {
     const now = Date.now();
-    if (now - lastTapAtRef.current < 350) return;
-    lastTapAtRef.current = now;
-    if (rippleX != null && rippleY != null) {
+    if (retry === 0 && now - lastTapAtRef.current < 400) return;
+    if (retry === 0) lastTapAtRef.current = now;
+    if (rippleX != null && rippleY != null && retry === 0) {
       setTapRipple({ x: rippleX, y: rippleY });
       window.setTimeout(() => setTapRipple(null), 450);
     }
-    setPendingAction("tap");
+    setPendingAction(retry > 0 ? "tap retry" : "tap");
     setError("");
     try {
       await parseApiJson(await apiFetch("/api/virtual-device/emulator/tap", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ x, y }),
-        timeoutMs: 30_000,
+        timeoutMs: 45_000,
       }));
-      setInfo("Tap ✓");
+      setInfo(retry > 0 ? "Tap ✓ (retry)" : "Tap ✓");
       bumpScreen();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Tap failed");
+      if (retry < 1) {
+        await fireTap(x, y, rippleX, rippleY, retry + 1);
+      } else {
+        setError(e instanceof Error ? e.message : "Tap failed — Connect dubara dabao");
+      }
     } finally {
       setPendingAction("");
     }
@@ -411,9 +432,9 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
-      {status?.version != null && status.version < 17 && (
+      {status?.version != null && status.version < 18 && (
         <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
-          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v17 = tap fix)
+          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v18 = reliable tap)
         </p>
       )}
       <Card>
@@ -507,9 +528,9 @@ export function VirtualDevice() {
           {showScreen && (
             <CardContent className="space-y-3">
               <p className="text-xs text-muted-foreground">
-                {liveMode
-                  ? "Live stream ON. Tap dabao — \"Tap bhej rahe hain...\" dikhega, phir \"Tap ✓\" = kaam hua."
-                  : "Live OFF — Connect ke baad Live ON karo"}
+                {liveMode && streamOk
+                  ? "LIVE ✓ — tap dabao, \"Tap ✓\" aane tak wait. Fail ho to auto retry."
+                  : liveMode ? "Stream connect ho rahi hai... Connect dabao agar stuck ho" : "Live OFF"}
               </p>
               <div
                 className={`relative rounded border overflow-hidden bg-black/40 max-w-md mx-auto ${

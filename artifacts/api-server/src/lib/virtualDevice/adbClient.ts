@@ -7,6 +7,28 @@ const exec = promisify(execFile);
 
 const DEFAULT_EMULATOR_SERIAL = "emulator-5555";
 const DEFAULT_ADB_SERVER_PORT = "5037";
+const ADB_TIMEOUT_MS = 25_000;
+const ADB_RETRIES = 3;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(r => setTimeout(r, ms));
+}
+
+async function withAdbRetry<T>(fn: () => Promise<T>, label: string): Promise<T> {
+  let last: unknown;
+  for (let attempt = 1; attempt <= ADB_RETRIES; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      last = e;
+      if (attempt < ADB_RETRIES) {
+        await vdLog("warn", "adb retry", `${label} #${attempt}`);
+        await sleep(400 * attempt);
+      }
+    }
+  }
+  throw last instanceof Error ? last : new Error(String(last));
+}
 
 function parseAdbServer(cfg: VdConfig): { host: string; port: string } | null {
   const raw = cfg.adbHost?.trim();
@@ -54,6 +76,12 @@ export async function resolveEmulatorSerial(cfg: VdConfig): Promise<string> {
   return picked;
 }
 
+export async function ensureScreenOn(cfg: VdConfig): Promise<void> {
+  try {
+    await adbShell(cfg, "input keyevent 224");
+  } catch { /* ignore */ }
+}
+
 export async function wakeAndUnlock(cfg: VdConfig): Promise<void> {
   await adbShell(cfg, "input keyevent 224");
   await adbShell(cfg, "input keyevent 82");
@@ -80,10 +108,12 @@ export async function adbConnect(cfg: VdConfig): Promise<string> {
 }
 
 export async function adbShell(cfg: VdConfig, cmd: string): Promise<string> {
-  const { stdout } = await exec("adb", [...adbGlobalArgs(cfg), "-s", serial(cfg), "shell", cmd], {
-    timeout: 60_000,
-  });
-  return stdout.trim();
+  return withAdbRetry(async () => {
+    const { stdout } = await exec("adb", [...adbGlobalArgs(cfg), "-s", serial(cfg), "shell", cmd], {
+      timeout: ADB_TIMEOUT_MS,
+    });
+    return stdout.trim();
+  }, `shell:${cmd.slice(0, 24)}`);
 }
 
 /** Multiple shell cmds in ONE adb round-trip (critical for slow remote ADB). */
@@ -93,9 +123,13 @@ export async function adbShellBatch(cfg: VdConfig, cmds: string[]): Promise<void
 }
 
 async function adb(cfg: VdConfig, args: string[]): Promise<string> {
-  const s = serial(cfg);
-  const { stdout } = await exec("adb", [...adbGlobalArgs(cfg), "-s", s, ...args], { timeout: 60_000 });
-  return stdout.trim();
+  return withAdbRetry(async () => {
+    const s = serial(cfg);
+    const { stdout } = await exec("adb", [...adbGlobalArgs(cfg), "-s", s, ...args], {
+      timeout: ADB_TIMEOUT_MS,
+    });
+    return stdout.trim();
+  }, `adb:${args.slice(0, 3).join(" ")}`);
 }
 
 export async function adbDevices(cfg?: VdConfig): Promise<string> {
@@ -145,11 +179,14 @@ export async function openPlayStoreAddAccount(cfg: VdConfig): Promise<void> {
   }
 }
 
-/** Reliable touch — swipe-in-place registers better than tap on some emulators. */
+/** Reliable touch — double swipe-in-place for flaky remote ADB. */
 export async function adbTap(cfg: VdConfig, x: number, y: number): Promise<void> {
   const rx = Math.round(x);
   const ry = Math.round(y);
-  await adbShell(cfg, `input swipe ${rx} ${ry} ${rx} ${ry} 40`);
+  const cmd = `input swipe ${rx} ${ry} ${rx} ${ry} 50`;
+  await adbShell(cfg, cmd);
+  await sleep(120);
+  await adbShell(cfg, cmd);
 }
 
 /** Type text on emulator (spaces → %s). Slow for long strings — use adbPasteText. */

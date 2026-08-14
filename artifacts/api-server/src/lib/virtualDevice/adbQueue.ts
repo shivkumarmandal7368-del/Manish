@@ -7,11 +7,11 @@ type Job<T> = {
   priority: number;
 };
 
-const queue: Job<unknown>[] = [];
+let queue: Job<unknown>[] = [];
 let running = false;
 let streamPausedUntil = 0;
 
-export function pauseStream(ms = 2500): void {
+export function pauseStream(ms = 6000): void {
   streamPausedUntil = Date.now() + ms;
 }
 
@@ -21,6 +21,18 @@ export function isStreamPaused(): boolean {
 
 export function adbQueueSize(): number {
   return queue.length + (running ? 1 : 0);
+}
+
+function dropStreamJobs(): void {
+  const kept: Job<unknown>[] = [];
+  for (const job of queue) {
+    if (job.priority === 0) {
+      job.reject(new Error("skipped for user action"));
+    } else {
+      kept.push(job);
+    }
+  }
+  queue = kept;
 }
 
 async function drain(): Promise<void> {
@@ -49,13 +61,14 @@ export function adbQueueRun<T>(fn: () => Promise<T>, priority = 5): Promise<T> {
   });
 }
 
-/** User tap / key / text — always first. */
+/** User tap / key / text — drop pending screenshots, pause stream. */
 export function adbQueueUser<T>(fn: () => Promise<T>): Promise<T> {
-  pauseStream(3000);
+  pauseStream(6000);
+  dropStreamJobs();
   return adbQueueRun(fn, 10);
 }
 
-/** Live screenshot frames — lowest priority, skip when user just tapped. */
+/** Live screenshot — skip when user just acted. */
 export function adbQueueStream<T>(fn: () => Promise<T>): Promise<T | null> {
   if (isStreamPaused()) return Promise.resolve(null);
   return adbQueueRun(fn, 0);
