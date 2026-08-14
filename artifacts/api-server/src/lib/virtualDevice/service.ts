@@ -50,7 +50,7 @@ import { adbQueueStream, adbQueueUser, isStreamPaused } from "./adbQueue.js";
 import { cacheJpegFrame, clearScreenshotCache, getCachedJpegFrame, getEmulatorScreenshotJpeg, pngBufferToJpeg } from "./screenshot.js";
 import type { Response } from "express";
 
-export const VIRTUAL_DEVICE_VERSION = 22;
+export const VIRTUAL_DEVICE_VERSION = 23;
 
 let emulatorCfgCache: { cfg: VdConfig; at: number } | null = null;
 
