@@ -3,7 +3,18 @@ import type { VdConfig } from "./store.js";
 import { adbScreenshotPng } from "./adbClient.js";
 
 let lastFrame: { buf: Buffer; at: number } | null = null;
-const FRAME_TTL_MS = 200;
+const FRAME_TTL_MS = 4000;
+
+export function cacheJpegFrame(jpeg: Buffer): void {
+  lastFrame = { buf: jpeg, at: Date.now() };
+}
+
+export function getCachedJpegFrame(): Buffer | null {
+  if (lastFrame && Date.now() - lastFrame.at < FRAME_TTL_MS) {
+    return lastFrame.buf;
+  }
+  return null;
+}
 
 export async function pngBufferToJpeg(png: Buffer, quality = 55): Promise<Buffer> {
   const img = await Jimp.read(png);

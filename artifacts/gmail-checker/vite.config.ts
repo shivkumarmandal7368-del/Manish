@@ -76,6 +76,8 @@ export default defineConfig({
       '/api': {
         target: `http://localhost:${process.env.API_PORT ?? 8080}`,
         changeOrigin: true,
+        timeout: 120_000,
+        proxyTimeout: 120_000,
         configure: (proxy) => {
           proxy.on('proxyReq', (proxyReq, req) => {
             if (req.url?.includes('/stream')) {
@@ -95,6 +97,8 @@ export default defineConfig({
       '/api': {
         target: `http://localhost:${process.env.API_PORT ?? 8080}`,
         changeOrigin: true,
+        timeout: 120_000,
+        proxyTimeout: 120_000,
         configure: (proxy) => {
           proxy.on('proxyReq', (proxyReq, req) => {
             if (req.url?.includes('/stream')) {
