@@ -35,17 +35,47 @@ import {
 import { hasConfiguredProxy, PROXY_REQUIRED_MESSAGE } from "../proxyPolicy.js";
 import { prepareAccountProxy, randomSessionId, normalizeProxyUrl } from "../proxyAssign.js";
 import { applyEmulatorProxy, checkProxyAgent } from "./vpsProxyAgent.js";
+import {
+  checkEmulatorAgent,
+  DEFAULT_EMULATOR_AGENT_PORT,
+  vpsAgentHideKeyboard,
+  vpsAgentKey,
+  vpsAgentScreenshot,
+  vpsAgentTap,
+  vpsAgentTapLabel,
+  vpsAgentText,
+} from "./vpsEmulatorAgent.js";
 import { localeForProxy, timezoneForProxy } from "./emulatorTimezone.js";
 import { adbQueueStream, adbQueueUser, isStreamPaused } from "./adbQueue.js";
-import { clearScreenshotCache, getEmulatorScreenshotJpeg } from "./screenshot.js";
+import { clearScreenshotCache, getEmulatorScreenshotJpeg, pngBufferToJpeg } from "./screenshot.js";
 import type { Response } from "express";
 
-export const VIRTUAL_DEVICE_VERSION = 18;
+export const VIRTUAL_DEVICE_VERSION = 19;
 
 let emulatorCfgCache: { cfg: VdConfig; at: number } | null = null;
 
 export function clearEmulatorCfgCache(): void {
   emulatorCfgCache = null;
+  fastVpsCache = null;
+}
+
+let fastVpsCache: { host: string; at: number } | null = null;
+
+/** VPS local emulator-agent (9091) — fast like VMOS; no remote adb -H from Replit. */
+async function resolveFastVpsHost(config: VdConfig): Promise<string | null> {
+  const host = config.adbHost?.trim();
+  if (!host) return null;
+  const port = config.emulatorAgentPort ?? DEFAULT_EMULATOR_AGENT_PORT;
+  const now = Date.now();
+  if (fastVpsCache && fastVpsCache.host === host && now - fastVpsCache.at < 45_000) {
+    return fastVpsCache.host;
+  }
+  if (await checkEmulatorAgent(host, port)) {
+    fastVpsCache = { host, at: now };
+    return host;
+  }
+  fastVpsCache = null;
+  return null;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -142,6 +172,10 @@ export async function getVirtualDeviceStatus() {
     // adb not installed on API host — expected on Replit
   }
 
+  const emulatorAgentOk = config.adbHost
+    ? await checkEmulatorAgent(config.adbHost, config.emulatorAgentPort ?? DEFAULT_EMULATOR_AGENT_PORT)
+    : false;
+
   return {
     version: VIRTUAL_DEVICE_VERSION,
     config,
@@ -153,6 +187,8 @@ export async function getVirtualDeviceStatus() {
     proxyAgentOk: config.adbHost
       ? await checkProxyAgent(config.adbHost, config.proxyAgentPort ?? 9090)
       : false,
+    emulatorAgentOk,
+    controlMode: emulatorAgentOk ? "vps-fast" : config.adbHost ? "remote-adb-slow" : "none",
   };
 }
 
@@ -209,6 +245,10 @@ export async function connectEmulator(): Promise<{
 export async function getEmulatorScreenshotPng(): Promise<Buffer> {
   const config = await loadVdConfig();
   if (!config.adbHost) throw new Error("VPS IP set karo");
+  const fast = await resolveFastVpsHost(config);
+  if (fast) {
+    return vpsAgentScreenshot(fast, config.emulatorAgentPort ?? DEFAULT_EMULATOR_AGENT_PORT);
+  }
   const serial = await resolveEmulatorSerial(config);
   const buf = await adbQueueStream(() => adbScreenshotPng({ ...config, emulatorSerial: serial }));
   if (!buf) throw new Error("Busy — thodi der baad try karo");
@@ -239,17 +279,23 @@ export function streamEmulatorLive(res: Response, onClose: () => void): void {
   const loop = async () => {
     while (alive) {
       try {
-        if (!isStreamPaused()) {
+        const config = await loadVdConfig();
+        const fast = await resolveFastVpsHost(config);
+        if (fast && !isStreamPaused()) {
+          const png = await vpsAgentScreenshot(fast, config.emulatorAgentPort ?? DEFAULT_EMULATOR_AGENT_PORT);
+          const jpeg = await pngBufferToJpeg(png);
+          send({ type: "frame", b64: jpeg.toString("base64"), t: Date.now(), mode: "vps-fast" });
+        } else if (!isStreamPaused()) {
           const cfg = await emulatorCfg();
           const jpeg = await adbQueueStream(() => getEmulatorScreenshotJpeg(cfg));
           if (jpeg) {
-            send({ type: "frame", b64: jpeg.toString("base64"), t: Date.now() });
+            send({ type: "frame", b64: jpeg.toString("base64"), t: Date.now(), mode: "remote-adb" });
           }
         }
       } catch (err: unknown) {
         send({ type: "error", message: err instanceof Error ? err.message : String(err) });
       }
-      await sleep(isStreamPaused() ? 2000 : 2500);
+      await sleep(isStreamPaused() ? 1500 : 800);
     }
     try { res.end(); } catch { /* closed */ }
   };
@@ -276,8 +322,14 @@ async function emulatorCfg(): Promise<VdConfig> {
 }
 
 export async function emulatorTap(x: number, y: number): Promise<void> {
-  const { adbTap, ensureScreenOn } = await import("./adbClient.js");
+  const config = await loadVdConfig();
   clearScreenshotCache();
+  const fast = await resolveFastVpsHost(config);
+  if (fast) {
+    await vpsAgentTap(fast, x, y, config.emulatorAgentPort ?? DEFAULT_EMULATOR_AGENT_PORT);
+    return;
+  }
+  const { adbTap, ensureScreenOn } = await import("./adbClient.js");
   await adbQueueUser(async () => {
     const cfg = await emulatorCfg();
     await ensureScreenOn(cfg);
@@ -288,27 +340,46 @@ export async function emulatorTap(x: number, y: number): Promise<void> {
 
 /** Fast tap — preset coords; retries alternate position on common buttons. */
 export async function emulatorTapLabel(label: string): Promise<{ ok: boolean; label: string; method?: string }> {
-  const { fastTapLabel } = await import("./fastTap.js");
+  const config = await loadVdConfig();
   clearScreenshotCache();
+  const fast = await resolveFastVpsHost(config);
+  const port = config.emulatorAgentPort ?? DEFAULT_EMULATOR_AGENT_PORT;
+  if (fast) {
+    try {
+      await vpsAgentTapLabel(fast, label, port);
+      return { ok: true, label, method: "vps-fast" };
+    } catch {
+      await vpsAgentTapLabel(fast, label, port);
+      return { ok: true, label, method: "vps-fast-retry" };
+    }
+  }
   try {
     return await adbQueueUser(async () => {
       const cfg = await emulatorCfg();
       const { ensureScreenOn } = await import("./adbClient.js");
+      const { fastTapLabel } = await import("./fastTap.js");
       await ensureScreenOn(cfg);
       return fastTapLabel(cfg, label, 0);
     });
   } catch {
     return adbQueueUser(async () => {
       const cfg = await emulatorCfg();
+      const { fastTapLabel } = await import("./fastTap.js");
       return fastTapLabel(cfg, label, 1);
     });
   }
 }
 
 export async function emulatorHideKeyboard(): Promise<void> {
+  const config = await loadVdConfig();
+  clearScreenshotCache();
+  const fast = await resolveFastVpsHost(config);
+  if (fast) {
+    await vpsAgentHideKeyboard(fast, config.emulatorAgentPort ?? DEFAULT_EMULATOR_AGENT_PORT);
+    return;
+  }
   const { hideKeyboard } = await import("./adbClient.js");
   const cfg = await emulatorCfg();
-  clearScreenshotCache();
   await adbQueueUser(() => hideKeyboard(cfg));
 }
 
@@ -334,18 +405,30 @@ const KEY_CODES: Record<string, number> = {
 };
 
 export async function emulatorKey(key: string): Promise<void> {
+  const config = await loadVdConfig();
+  const fast = await resolveFastVpsHost(config);
+  clearScreenshotCache();
+  if (fast) {
+    await vpsAgentKey(fast, key, config.emulatorAgentPort ?? DEFAULT_EMULATOR_AGENT_PORT);
+    return;
+  }
   const { adbKeyevent } = await import("./adbClient.js");
   const code = KEY_CODES[key.toLowerCase()];
   if (!code) throw new Error(`Unknown key: ${key}`);
   const cfg = await emulatorCfg();
-  clearScreenshotCache();
   await adbQueueUser(() => adbKeyevent(cfg, code));
 }
 
 export async function emulatorTypeText(text: string): Promise<void> {
+  const config = await loadVdConfig();
+  const fast = await resolveFastVpsHost(config);
+  clearScreenshotCache();
+  if (fast) {
+    await vpsAgentText(fast, text, config.emulatorAgentPort ?? DEFAULT_EMULATOR_AGENT_PORT);
+    return;
+  }
   const { adbPasteText } = await import("./adbClient.js");
   const cfg = await emulatorCfg();
-  clearScreenshotCache();
   await adbQueueUser(() => adbPasteText(cfg, text));
 }
 

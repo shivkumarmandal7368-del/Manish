@@ -38,6 +38,7 @@ export interface VdConfig {
   proxy?: string;
   proxies?: string[];
   proxyAgentPort?: number;
+  emulatorAgentPort?: number;
   /** Gmail Farmer PRO bot @username */
   farmerBot?: string;
 }

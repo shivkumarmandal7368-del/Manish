@@ -3,22 +3,23 @@ import type { VdConfig } from "./store.js";
 import { adbScreenshotPng } from "./adbClient.js";
 
 let lastFrame: { buf: Buffer; at: number } | null = null;
-const FRAME_TTL_MS = 350;
+const FRAME_TTL_MS = 200;
 
-/** JPEG frame — smaller + faster over Replit → VPS ADB. */
-export async function getEmulatorScreenshotJpeg(cfg: VdConfig, quality = 55): Promise<Buffer> {
+export async function pngBufferToJpeg(png: Buffer, quality = 55): Promise<Buffer> {
+  const img = await Jimp.read(png);
+  if (img.width > 540) img.resize({ w: 540 });
+  return img.getBuffer("image/jpeg", { quality });
+}
+
+/** JPEG frame — smaller + faster over network. */
+export async function getEmulatorScreenshotJpeg(cfg: VdConfig, quality = 55, pngOverride?: Buffer): Promise<Buffer> {
   const now = Date.now();
-  if (lastFrame && now - lastFrame.at < FRAME_TTL_MS) {
+  if (!pngOverride && lastFrame && now - lastFrame.at < FRAME_TTL_MS) {
     return lastFrame.buf;
   }
 
-  const png = await adbScreenshotPng(cfg);
-  const img = await Jimp.read(png);
-  const w = img.width;
-  if (w > 540) {
-    img.resize({ w: 540 });
-  }
-  const jpeg = await img.getBuffer("image/jpeg", { quality });
+  const png = pngOverride ?? await adbScreenshotPng(cfg);
+  const jpeg = await pngBufferToJpeg(png, quality);
   lastFrame = { buf: jpeg, at: now };
   return jpeg;
 }

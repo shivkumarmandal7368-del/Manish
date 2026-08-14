@@ -31,6 +31,8 @@ type VdStatus = {
   emulator?: { booted: boolean; playStore: boolean; gms: boolean } | null;
   adbDevices?: string;
   proxyAgentOk?: boolean;
+  emulatorAgentOk?: boolean;
+  controlMode?: "vps-fast" | "remote-adb-slow" | "none";
 };
 
 const LS_PROXY = "vbc_proxy";
@@ -432,9 +434,16 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
-      {status?.version != null && status.version < 18 && (
+      {status?.version != null && status.version < 19 && (
         <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
-          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v18 = reliable tap)
+          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v19 = VPS fast mode)
+        </p>
+      )}
+      {status?.controlMode === "remote-adb-slow" && (
+        <p className="text-sm text-orange-400 border border-orange-500/40 rounded-md p-2">
+          <strong>SLOW mode</strong> — VPS pe ek baar chalao (Termux):{" "}
+          <code className="text-primary text-xs">bash /root/virtual-device/scripts/emulator-agent-start.sh</code>
+          {" "}→ FAST mode (VMOS jaisa). Browser Check fast hai kyunki Chrome Replit pe chalta hai; yahan VPS emulator hai.
         </p>
       )}
       <Card>
@@ -486,6 +495,9 @@ export function VirtualDevice() {
               <Badge variant="outline" className={status?.proxyAgentOk ? "text-green-400" : "text-yellow-400"}>
                 Proxy Agent: {status?.proxyAgentOk ? "OK" : "OFF"}
               </Badge>
+              <Badge variant="outline" className={status?.emulatorAgentOk ? "text-green-400" : "text-orange-400"}>
+                {status?.emulatorAgentOk ? "FAST ✓" : "SLOW (agent OFF)"}
+              </Badge>
             </div>
           )}
         </CardContent>
@@ -496,6 +508,9 @@ export function VirtualDevice() {
           <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2">
             <CardTitle className="text-base font-mono flex items-center gap-2">
               Virtual Phone
+              {status?.emulatorAgentOk && (
+                <Badge variant="outline" className="text-green-400 text-[10px]">FAST</Badge>
+              )}
               {liveMode && streamOk && (
                 <Badge variant="outline" className="text-green-400 text-[10px]">LIVE</Badge>
               )}

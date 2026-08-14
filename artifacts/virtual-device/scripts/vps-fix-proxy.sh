@@ -28,9 +28,16 @@ fi
 echo "=== [4/5] proxy-agent start ==="
 bash /root/virtual-device/scripts/proxy-agent-start.sh
 
-echo "=== [5/5] check ==="
+echo "=== [5/6] emulator-agent start (FAST tap — VMOS jaisa) ==="
+if [[ -f /root/virtual-device/scripts/emulator-agent-start.sh ]]; then
+  bash /root/virtual-device/scripts/emulator-agent-start.sh
+else
+  echo "WARN: emulator-agent-start.sh missing — git pull scripts on VPS"
+fi
+
+echo "=== [6/6] check ==="
 curl -fsS "http://127.0.0.1:9090/health" && echo "  <- proxy OK"
+curl -fsS "http://127.0.0.1:9091/health" && echo "  <- emulator-agent FAST OK" || echo "emulator-agent OFF — slow mode"
 bash /root/virtual-device/scripts/android-status.sh 2>/dev/null || echo "Emulator check: android-status.sh"
 
-echo ""
-echo "✅ VPS proxy fix done — ab Replit se START SIGNUP dubara try karo"
+echo "✅ VPS fix done — emulator-agent (9091) = fast tap. Replit pull + upgrade-api.sh"
