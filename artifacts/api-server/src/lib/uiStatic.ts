@@ -10,7 +10,6 @@ function findUiRoot(): string | null {
   const candidates = [
     path.resolve(process.cwd(), "artifacts/gmail-checker/dist/public"),
     path.resolve(process.cwd(), "gmail-checker/dist/public"),
-    path.resolve(distDir, "..", "..", "gmail-checker", "dist", "public"),
     path.resolve(distDir, "..", "..", "..", "gmail-checker", "dist", "public"),
   ];
   for (const root of candidates) {
@@ -21,7 +20,7 @@ function findUiRoot(): string | null {
   return null;
 }
 
-function fallbackHtml(): string {
+function phoneHtml(): string {
   const distDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     path.resolve(distDir, "..", "..", "static", "phone-ui.html"),
@@ -32,39 +31,34 @@ function fallbackHtml(): string {
       return readFileSync(p, "utf8");
     }
   }
-  const dev = process.env.REPLIT_DEV_DOMAIN;
-  const url = dev ? `https://${dev}` : "Replit notification wala .replit.dev URL";
   return `<!DOCTYPE html><html><body style="background:#111;color:#fff;padding:20px;font-family:sans-serif">
-<h1>API OK</h1><p>UI build missing. Phone URL: <b>${url}</b></p>
-<p>sisko.repl.co mat use karo</p></body></html>`;
+<h1>Vanguard MX</h1><p>API OK — Connect VPS from full UI after build.</p></body></html>`;
 }
 
-/** Serve built gmail-checker on same port as API (8080) — Replit preview :5173 ki zaroorat nahi. */
-export function mountUiStatic(app: Express): boolean {
+/** UI on API port 8080 — no :5173 (redirect loop fix). */
+export function mountUiStatic(app: Express): void {
+  const phone = phoneHtml();
+
+  // Guaranteed phone UI — redirect loop se bachne ke liye /phone use karo
+  app.get("/phone", (_req, res) => {
+    res.type("html").send(phone);
+  });
+
   const UI_ROOT = findUiRoot();
   if (!UI_ROOT) {
-    logger.warn("UI build missing — serving phone-ui.html fallback");
-    const html = fallbackHtml();
+    logger.warn("UI build missing — / and /phone serve phone-ui.html");
     app.get("/", (_req, res) => {
-      res.type("html").send(html);
+      res.type("html").send(phone);
     });
-    app.get(/^(?!\/api\/).*/, (req, res, next) => {
-      if (req.path.startsWith("/api/")) {
-        next();
-        return;
-      }
-      res.type("html").send(html);
-    });
-    return false;
+    return;
   }
 
   const indexHtml = path.join(UI_ROOT, "index.html");
   app.use(express.static(UI_ROOT, { index: false, maxAge: "1h" }));
-  app.use((req, res, next) => {
-    if (req.method !== "GET" && req.method !== "HEAD") {
-      next();
-      return;
-    }
+  app.get("/", (_req, res) => {
+    res.sendFile(indexHtml);
+  });
+  app.get(/^\/(?!api\/).+/, (req, res, next) => {
     if (req.path.startsWith("/api/")) {
       next();
       return;
@@ -73,5 +67,4 @@ export function mountUiStatic(app: Express): boolean {
   });
 
   logger.info({ UI_ROOT }, "Serving gmail-checker UI from API");
-  return true;
 }

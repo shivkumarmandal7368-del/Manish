@@ -1,77 +1,48 @@
 #!/usr/bin/env bash
-# Phone user: Shell tab BAND MAT KARO — ye script foreground mein chalti rehti hai
-# Usage: cd ~/workspace && git pull && bash scripts/shell-phone.sh
+# Phone: Shell tab BAND MAT KARO. Sirf port 8080 — :5173 redirect loop fix.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 WATCH_PID=""
-
-print_open_url() {
-  local dev="${REPLIT_DEV_DOMAIN:-}"
-  local domains="${REPLIT_DOMAINS:-}"
-  local base=""
-  if [[ -n "$dev" ]]; then
-    base="$dev"
-  elif [[ -n "$domains" ]]; then
-    base="${domains%%,*}"
-  fi
-  echo ""
-  echo "  📱 PHONE BROWSER — dono try karo:"
-  if [[ -n "$base" ]]; then
-    echo "  https://${base}:5173/"
-    echo "  https://${base}/"
-  else
-    echo "  https://....sisko.repl.co:5173/"
-  fi
-  echo ""
-  echo "  (redirect loop fix — ab :5173 pe UI chalega)"
-}
+BASE="${REPLIT_DEV_DOMAIN:-${REPLIT_DOMAINS%%,*}}"
 
 stop_all() {
   echo ""
-  echo "[phone] band ho raha hai..."
+  echo "[phone] stopping..."
   [[ -n "$WATCH_PID" ]] && kill "$WATCH_PID" 2>/dev/null || true
   fuser -k 8080/tcp 5173/tcp 2>/dev/null || true
 }
 trap stop_all EXIT INT TERM
 
-echo "=== [1] git pull ==="
+echo "=== git pull ==="
 git pull origin main || true
 
-echo "=== [2] purana band ==="
+echo "=== stop all (5173 band — redirect loop fix) ==="
 fuser -k 8080/tcp 5173/tcp 2>/dev/null || true
 pkill -f "replit-api-watchdog" 2>/dev/null || true
 pkill -f "artifacts/api-server/dist/index.mjs" 2>/dev/null || true
+pkill -f "@workspace/gmail-checker" 2>/dev/null || true
+pkill -f "vite" 2>/dev/null || true
 sleep 2
 
-echo "=== [3] deps ==="
-if [[ ! -d node_modules ]]; then
-  pnpm install --frozen-lockfile 2>/dev/null || pnpm install || true
-fi
+echo "=== deps ==="
+[[ -d node_modules ]] || pnpm install --frozen-lockfile 2>/dev/null || pnpm install || true
 
-echo "=== [4] UI build ==="
-if (cd artifacts/gmail-checker && PORT=5173 BASE_PATH=/ pnpm run build); then
-  echo "UI build OK"
-else
-  echo "⚠️ UI build fail — phone-ui.html fallback chalega"
-fi
+echo "=== UI build ==="
+(cd artifacts/gmail-checker && PORT=5173 BASE_PATH=/ pnpm run build) || echo "⚠️ UI build fail — /phone fallback"
 
-echo "=== [5] API build ==="
+echo "=== API build ==="
 (cd artifacts/api-server && node ./build.mjs)
 
-echo "=== [6] API start ==="
+echo "=== API start (UI bhi :8080) ==="
 bash scripts/replit-api-watchdog.sh >> /tmp/api.log 2>&1 &
 WATCH_PID=$!
 
-bash scripts/start-web-5173.sh 2>/dev/null || true
-
-echo "=== [7] wait health (60s) ==="
 READY=false
 for _ in $(seq 1 60); do
-  if HEALTH=$(curl -sf "http://127.0.0.1:8080/api/healthz" 2>/dev/null); then
-    echo "healthz: $HEALTH"
+  if curl -sf "http://127.0.0.1:8080/api/healthz" >/dev/null 2>&1; then
     READY=true
     break
   fi
@@ -79,32 +50,42 @@ for _ in $(seq 1 60); do
 done
 
 if ! $READY; then
-  echo "❌ API start fail — log:"
-  tail -30 /tmp/api.log 2>/dev/null || true
+  echo "❌ API fail — tail /tmp/api.log"
+  tail -40 /tmp/api.log 2>/dev/null || true
   exit 1
 fi
 
+# Local redirect check
+REDIRECTS=$(curl -sI "http://127.0.0.1:8080/phone" 2>/dev/null | grep -ci "^location:" || true)
+PHONE_OK=$(curl -sf "http://127.0.0.1:8080/phone" 2>/dev/null | head -1 || true)
+
 echo ""
 echo "============================================"
-echo "✅ CHAL RAHA HAI"
+echo "✅ CHAL RAHA HAI — SHELL BAND MAT KARO"
 echo ""
-echo "  ⚠️  IS SHELL TAB KO BAND MAT KARO"
-print_open_url
-echo "  GMAIL CREATE → Connect → FAST ✓"
+if [[ -n "$BASE" ]]; then
+  echo "  📱 YE URL KHOLO (copy-paste):"
+  echo ""
+  echo "  https://${BASE}/phone"
+  echo ""
+  echo "  ❌ :5173 mat use karo"
+else
+  echo "  📱 https://<tumhara-host>.sisko.repl.co/phone"
+fi
+echo ""
+echo "  local /phone: ${PHONE_OK:0:40}..."
+echo "  redirects on /phone: $REDIRECTS (0 hona chahiye)"
 echo "============================================"
 echo ""
 
 while true; do
-  sleep 45
+  sleep 60
   if ! kill -0 "$WATCH_PID" 2>/dev/null; then
-    echo "[$(date +%H:%M)] API band — restart..."
+    echo "[$(date +%H:%M)] restart API..."
     bash scripts/replit-api-watchdog.sh >> /tmp/api.log 2>&1 &
     WATCH_PID=$!
-    sleep 5
   fi
-  if curl -sf "http://127.0.0.1:8080/api/healthz" >/dev/null 2>&1; then
-    echo "[$(date +%H:%M)] ✅ API up — .replit.dev URL kholo"
-  else
-    echo "[$(date +%H:%M)] ❌ API down — tail /tmp/api.log"
-  fi
+  curl -sf "http://127.0.0.1:8080/api/healthz" >/dev/null && \
+    echo "[$(date +%H:%M)] ✅ up — /phone kholo" || \
+    echo "[$(date +%H:%M)] ❌ down"
 done

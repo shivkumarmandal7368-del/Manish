@@ -9,9 +9,10 @@ router.get("/replit-info", (_req, res) => {
   const openUrl = dev ? `https://${dev}` : domains[0] ? `https://${domains[0]}` : null;
   res.json({
     openUrl,
+    phoneUrl: openUrl ? `${openUrl}/phone` : null,
     devDomain: dev ?? null,
     domains,
-    hint: "Chrome mein sisko.repl.co mat kholo — openUrl use karo",
+    hint: "Use /phone — no :5173. Short sisko.repl.co does not work.",
   });
 });
 
