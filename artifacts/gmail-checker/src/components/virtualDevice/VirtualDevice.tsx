@@ -74,6 +74,7 @@ export function VirtualDevice() {
   const [manualMode, setManualMode] = useState(true);
   const [liveMode, setLiveMode] = useState(true);
   const [screenDataUrl, setScreenDataUrl] = useState("");
+  const [screenError, setScreenError] = useState("");
   const [streamOk, setStreamOk] = useState(false);
   const [pendingAction, setPendingAction] = useState("");
   const [manualText, setManualText] = useState("");
@@ -120,6 +121,7 @@ export function VirtualDevice() {
             setStreamOk(true);
           } else if (data.type === "error" && data.message) {
             setStreamOk(false);
+            setScreenError(data.message);
           }
         } catch { /* ignore */ }
       };
@@ -140,17 +142,56 @@ export function VirtualDevice() {
     };
   }, [liveMode, showScreen, adbHost, pendingAction]);
 
+  // Screenshot polling — SSE often fails on Replit :5173 proxy; polling always works
+  useEffect(() => {
+    if (!showScreen || !adbHost.trim() || pendingAction) return;
+    let cancelled = false;
+    let blobUrl: string | null = null;
+
+    const poll = async () => {
+      if (liveMode && streamOk) return;
+      try {
+        const res = await fetch(apiUrl(`/api/virtual-device/emulator/screenshot.jpg?t=${Date.now()}`));
+        if (!res.ok) {
+          const text = await res.text();
+          let msg = text.slice(0, 160);
+          try {
+            const j = JSON.parse(text) as { error?: string };
+            if (j.error) msg = j.error;
+          } catch { /* raw text */ }
+          throw new Error(msg);
+        }
+        const blob = await res.blob();
+        if (cancelled || !blob.type.startsWith("image/")) return;
+        const url = URL.createObjectURL(blob);
+        if (blobUrl) URL.revokeObjectURL(blobUrl);
+        blobUrl = url;
+        setScreenDataUrl(url);
+        setScreenError("");
+      } catch (e) {
+        if (!cancelled) {
+          setScreenError(e instanceof Error ? e.message : String(e));
+        }
+      }
+    };
+
+    void poll();
+    const id = window.setInterval(() => void poll(), 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [showScreen, adbHost, pendingAction, liveMode, streamOk]);
+
   useEffect(() => {
     if (liveMode || !showScreen || !adbHost.trim()) return;
     const id = window.setInterval(() => setScreenTick(Date.now()), 5000);
     return () => window.clearInterval(id);
   }, [liveMode, showScreen, adbHost]);
 
-  const screenSrc = liveMode && screenDataUrl
-    ? screenDataUrl
-    : adbHost.trim()
-      ? `${apiUrl("/api/virtual-device/emulator/screenshot")}?t=${screenTick}`
-      : "";
+  const screenSrc = screenDataUrl
+    || (adbHost.trim() ? `${apiUrl("/api/virtual-device/emulator/screenshot.jpg")}?t=${screenTick}` : "");
 
   useEffect(() => {
     try { localStorage.setItem(LS_PROXY, JSON.stringify(proxyText)); } catch {}
@@ -434,9 +475,9 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
-      {status?.version != null && status.version < 20 && (
+      {status?.version != null && status.version < 21 && (
         <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
-          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v20 = VPS setup via Replit)
+          Purana API v{status.version} — Replit Shell: <code className="text-primary">git pull && bash scripts/shell-restore.sh</code> (v21 = screen fix)
         </p>
       )}
       {status?.controlMode === "remote-adb-slow" && (
@@ -547,7 +588,11 @@ export function VirtualDevice() {
               <p className="text-xs text-muted-foreground">
                 {liveMode && streamOk
                   ? "LIVE ✓ — tap dabao, \"Tap ✓\" aane tak wait. Fail ho to auto retry."
-                  : liveMode ? "Stream connect ho rahi hai... Connect dabao agar stuck ho" : "Live OFF"}
+                  : screenError
+                    ? `Screen: ${screenError}`
+                    : liveMode
+                      ? "Screenshot load ho rahi hai... (2–3 sec)"
+                      : "Live OFF — screenshot har 5 sec"}
               </p>
               <div
                 className={`relative rounded border overflow-hidden bg-black/40 max-w-md mx-auto ${

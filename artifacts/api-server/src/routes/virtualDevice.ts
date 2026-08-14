@@ -8,6 +8,7 @@ import {
   emulatorTapLabel,
   emulatorTypeText,
   getEmulatorScreenshotPng,
+  getEmulatorScreenshotJpegBuffer,
   getVirtualDeviceStatus,
   markTaskAwaitingOtp,
   requestFarmerTask,
@@ -73,6 +74,17 @@ router.get("/virtual-device/emulator/screenshot", async (_req, res) => {
     res.setHeader("Content-Type", "image/png");
     res.setHeader("Cache-Control", "no-store");
     res.send(png);
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+router.get("/virtual-device/emulator/screenshot.jpg", async (_req, res) => {
+  try {
+    const jpeg = await getEmulatorScreenshotJpegBuffer();
+    res.setHeader("Content-Type", "image/jpeg");
+    res.setHeader("Cache-Control", "no-store");
+    res.send(jpeg);
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   }

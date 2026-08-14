@@ -50,7 +50,7 @@ import { adbQueueStream, adbQueueUser, isStreamPaused } from "./adbQueue.js";
 import { clearScreenshotCache, getEmulatorScreenshotJpeg, pngBufferToJpeg } from "./screenshot.js";
 import type { Response } from "express";
 
-export const VIRTUAL_DEVICE_VERSION = 20;
+export const VIRTUAL_DEVICE_VERSION = 21;
 
 let emulatorCfgCache: { cfg: VdConfig; at: number } | null = null;
 
@@ -253,6 +253,21 @@ export async function getEmulatorScreenshotPng(): Promise<Buffer> {
   const buf = await adbQueueStream(() => adbScreenshotPng({ ...config, emulatorSerial: serial }));
   if (!buf) throw new Error("Busy — thodi der baad try karo");
   return buf;
+}
+
+/** JPEG for phone UI polling (smaller than PNG). */
+export async function getEmulatorScreenshotJpegBuffer(): Promise<Buffer> {
+  const config = await loadVdConfig();
+  if (!config.adbHost) throw new Error("VPS IP set karo — Save + Connect");
+  const fast = await resolveFastVpsHost(config);
+  if (fast) {
+    const png = await vpsAgentScreenshot(fast, config.emulatorAgentPort ?? DEFAULT_EMULATOR_AGENT_PORT);
+    return pngBufferToJpeg(png);
+  }
+  const serial = await resolveEmulatorSerial(config);
+  const jpeg = await adbQueueStream(() => getEmulatorScreenshotJpeg({ ...config, emulatorSerial: serial }));
+  if (!jpeg) throw new Error("Busy — thodi der baad try karo");
+  return jpeg;
 }
 
 /** SSE live screen — ~1.2 FPS JPEG stream (real-phone feel). */

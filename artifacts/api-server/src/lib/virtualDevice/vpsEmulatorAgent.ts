@@ -2,6 +2,7 @@ import { vdLog } from "./store.js";
 
 export const DEFAULT_EMULATOR_AGENT_PORT = 9091;
 const AGENT_TIMEOUT_MS = 30_000;
+const SCREENSHOT_TIMEOUT_MS = 45_000;
 
 function vpsHost(raw: string): string {
   return raw.replace(/^https?:\/\//, "").split(":")[0]!;
@@ -12,10 +13,11 @@ async function agentFetch(
   path: string,
   init?: RequestInit,
   port = DEFAULT_EMULATOR_AGENT_PORT,
+  timeoutMs = AGENT_TIMEOUT_MS,
 ): Promise<Response> {
   const url = `http://${vpsHost(host)}:${port}${path}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), AGENT_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {
@@ -35,7 +37,7 @@ export async function checkEmulatorAgent(host: string, port = DEFAULT_EMULATOR_A
 }
 
 export async function vpsAgentScreenshot(host: string, port = DEFAULT_EMULATOR_AGENT_PORT): Promise<Buffer> {
-  const res = await agentFetch(host, "/screenshot", undefined, port);
+  const res = await agentFetch(host, "/screenshot", undefined, port, SCREENSHOT_TIMEOUT_MS);
   if (!res.ok) {
     const err = await res.text();
     throw new Error(err || `VPS emulator-agent screenshot failed (${res.status})`);
