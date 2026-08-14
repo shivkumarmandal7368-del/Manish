@@ -12,6 +12,7 @@ import {
   fastTapNext,
   fastTypeText,
   getFastVpsHost,
+  runFastSignupFromSignIn,
 } from "./fastAutomation.js";
 import {
   clearFocusedAndType,
@@ -66,7 +67,9 @@ async function smartTapAny(
   labels: string[],
   fast: string | null,
 ): Promise<boolean> {
-  if (fast && await fastTapLabels(cfg, fast, labels)) return true;
+  if (fast) {
+    return fastTapLabels(cfg, fast, labels);
+  }
   return tapAny(cfg, labels);
 }
 
@@ -92,7 +95,13 @@ async function smartType(cfg: VdConfig, fast: string | null, text: string, field
 }
 
 async function ensureSignupScreen(cfg: VdConfig, fast: string | null): Promise<void> {
-  if (await waitForAnyText(cfg, SIGNUP_SCREEN_LABELS, fast ? 12_000 : 8_000)) {
+  // FAST mode: screen already open (Sign in) — UI dump skip (remote adb = 30s+ hang)
+  if (fast) {
+    await vdLog("info", "signup", "FAST — skip ui dump wait");
+    return;
+  }
+
+  if (await waitForAnyText(cfg, SIGNUP_SCREEN_LABELS, 8_000)) {
     return;
   }
 
@@ -125,27 +134,29 @@ async function ensureSignupScreen(cfg: VdConfig, fast: string | null): Promise<v
 export async function runSignupUntilPhone(cfg: VdConfig, task: VdTask): Promise<void> {
   await clearEmulatorProxy(cfg);
   const fast = await getFastVpsHost(cfg);
-  if (fast) await vdLog("info", "signup", "FAST VPS agent — preset taps");
+  if (fast) await vdLog("info", "signup", "FAST VPS agent — instant preset taps");
 
   await ensureSignupScreen(cfg, fast);
 
-  // Sign in → Create account → For my personal use → name
-  if (!await smartTapAny(cfg, ["Create account", "Create an account", "Create a Google Account"], fast)) {
-    throw new Error("Create account tap fail — manual mode se ek baar dabao");
+  if (fast) {
+    await runFastSignupFromSignIn(cfg, fast, task);
+  } else {
+    if (!await smartTapAny(cfg, ["Create account", "Create an account", "Create a Google Account"], fast)) {
+      throw new Error("Create account tap fail — manual mode se ek baar dabao");
+    }
+    await sleep(1500);
+    if (!await smartTapAny(cfg, ["For my personal use", "For myself"], fast)) {
+      throw new Error("For my personal use tap fail");
+    }
+    await sleep(1500);
+    if (task.firstName) {
+      await smartType(cfg, fast, task.firstName, ["First name"]);
+    }
+    if (task.lastName) {
+      await smartType(cfg, fast, task.lastName, ["Surname", "Last name", "Last Name"]);
+    }
+    await smartTapNext(cfg, fast);
   }
-  await sleep(1500);
-  if (!await smartTapAny(cfg, ["For my personal use", "For myself"], fast)) {
-    throw new Error("For my personal use tap fail");
-  }
-  await sleep(1500);
-
-  if (task.firstName) {
-    await smartType(cfg, fast, task.firstName, ["First name"]);
-  }
-  if (task.lastName) {
-    await smartType(cfg, fast, task.lastName, ["Surname", "Last name", "Last Name"]);
-  }
-  await smartTapNext(cfg, fast);
 
   const dob = parseFarmerDob(task.dateOfBirth as string | undefined);
   if (dob) {

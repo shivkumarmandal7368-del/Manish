@@ -221,6 +221,9 @@ class H(BaseHTTPRequestHandler):
                 except Exception:
                     shell("input text " + t.replace(" ", "%s"))
                 self.json(200, {"ok": True})
+            elif self.path == "/wake":
+                wake_screen()
+                self.json(200, {"ok": True})
             else:
                 self.json(404, {"error": "not found"})
         except Exception as e:

@@ -444,9 +444,9 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
-      {status?.version != null && status.version < 22 && (
+      {status?.version != null && status.version < 23 && (
         <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
-          Purana API v{status.version} — Shell: <code className="text-primary">git pull && bash scripts/shell-restore.sh</code> (v22 = screen fix)
+          Purana API v{status.version} — Shell: <code className="text-primary">git pull && bash scripts/shell-restore.sh</code> (v23 = VPS screen fix)
         </p>
       )}
       {status?.controlMode === "remote-adb-slow" && (

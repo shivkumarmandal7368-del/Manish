@@ -97,3 +97,10 @@ export async function vpsAgentHideKeyboard(host: string, port = DEFAULT_EMULATOR
   const res = await agentFetch(host, "/hide-keyboard", { method: "POST" }, port);
   if (!res.ok) throw new Error(`VPS hide-keyboard failed (${res.status})`);
 }
+
+export async function vpsAgentWake(host: string, port = DEFAULT_EMULATOR_AGENT_PORT): Promise<void> {
+  const res = await agentFetch(host, "/wake", { method: "POST" }, port);
+  if (!res.ok) {
+    await vpsAgentKey(host, "home", port).catch(() => undefined);
+  }
+}
