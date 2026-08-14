@@ -8,6 +8,24 @@ cd "$ROOT"
 
 WATCH_PID=""
 
+print_open_url() {
+  local dev="${REPLIT_DEV_DOMAIN:-}"
+  local domains="${REPLIT_DOMAINS:-}"
+  echo ""
+  echo "  📱 PHONE BROWSER MEIN YE URL KHOLO:"
+  if [[ -n "$dev" ]]; then
+    echo "  https://${dev}"
+  elif [[ -n "$domains" ]]; then
+    echo "  https://${domains%%,*}"
+  else
+    echo "  Replit notification: 'Port :8080 opened on ....replit.dev'"
+    echo "  Us .replit.dev link pe TAP karo"
+  fi
+  echo ""
+  echo "  ❌ sisko.repl.co MAT use karo (deployment URL — kaam nahi karta)"
+  echo "  ❌ :5173 MAT lagao"
+}
+
 stop_all() {
   echo ""
   echo "[phone] band ho raha hai..."
@@ -31,10 +49,10 @@ if [[ ! -d node_modules ]]; then
 fi
 
 echo "=== [4] UI build ==="
-if PORT=5173 BASE_PATH=/ pnpm --filter @workspace/gmail-checker run build; then
+if (cd artifacts/gmail-checker && PORT=5173 BASE_PATH=/ pnpm run build); then
   echo "UI build OK"
 else
-  echo "⚠️ UI build fail — API chalega, UI shayad na dikhe"
+  echo "⚠️ UI build fail — phone-ui.html fallback chalega"
 fi
 
 echo "=== [5] API build ==="
@@ -66,16 +84,11 @@ echo "============================================"
 echo "✅ CHAL RAHA HAI"
 echo ""
 echo "  ⚠️  IS SHELL TAB KO BAND MAT KARO"
-echo "  ⚠️  Replit app background mein rakho"
-echo ""
-echo "  Browser kholo:"
-echo "  https://sisko.repl.co"
-echo ""
+print_open_url
 echo "  GMAIL CREATE → Connect → FAST ✓"
 echo "============================================"
 echo ""
 
-# Foreground keepalive — shell band = sab band
 while true; do
   sleep 45
   if ! kill -0 "$WATCH_PID" 2>/dev/null; then
@@ -84,9 +97,9 @@ while true; do
     WATCH_PID=$!
     sleep 5
   fi
-  if H=$(curl -sf "http://127.0.0.1:8080/api/healthz" 2>/dev/null); then
-    echo "[$(date +%H:%M)] ✅ API up"
+  if curl -sf "http://127.0.0.1:8080/api/healthz" >/dev/null 2>&1; then
+    echo "[$(date +%H:%M)] ✅ API up — .replit.dev URL kholo"
   else
-    echo "[$(date +%H:%M)] ❌ API down — check /tmp/api.log"
+    echo "[$(date +%H:%M)] ❌ API down — tail /tmp/api.log"
   fi
 done

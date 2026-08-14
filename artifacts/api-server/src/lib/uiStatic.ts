@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Express } from "express";
@@ -21,11 +21,40 @@ function findUiRoot(): string | null {
   return null;
 }
 
+function fallbackHtml(): string {
+  const distDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(distDir, "..", "..", "static", "phone-ui.html"),
+    path.resolve(process.cwd(), "artifacts/api-server/static/phone-ui.html"),
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) {
+      return readFileSync(p, "utf8");
+    }
+  }
+  const dev = process.env.REPLIT_DEV_DOMAIN;
+  const url = dev ? `https://${dev}` : "Replit notification wala .replit.dev URL";
+  return `<!DOCTYPE html><html><body style="background:#111;color:#fff;padding:20px;font-family:sans-serif">
+<h1>API OK</h1><p>UI build missing. Phone URL: <b>${url}</b></p>
+<p>sisko.repl.co mat use karo</p></body></html>`;
+}
+
 /** Serve built gmail-checker on same port as API (8080) — Replit preview :5173 ki zaroorat nahi. */
 export function mountUiStatic(app: Express): boolean {
   const UI_ROOT = findUiRoot();
   if (!UI_ROOT) {
-    logger.warn("UI build missing — run: PORT=5173 BASE_PATH=/ pnpm --filter @workspace/gmail-checker run build");
+    logger.warn("UI build missing — serving phone-ui.html fallback");
+    const html = fallbackHtml();
+    app.get("/", (_req, res) => {
+      res.type("html").send(html);
+    });
+    app.get(/^(?!\/api\/).*/, (req, res, next) => {
+      if (req.path.startsWith("/api/")) {
+        next();
+        return;
+      }
+      res.type("html").send(html);
+    });
     return false;
   }
 
