@@ -33,7 +33,7 @@ outputType = "console"
 
 [[workflows.workflow.tasks]]
 task = "shell.exec"
-args = "bash scripts/replit-api-watchdog.sh"
+args = "bash scripts/replit-project-start.sh"
 waitForPort = 8080
 
 [[workflows.workflow]]
@@ -61,9 +61,11 @@ channel = "stable-25_05"
 packages = ["geckodriver", "android-tools"]
 
 [[ports]]
-localPort = 5173
-externalPort = 5173
-
-[[ports]]
 localPort = 8080
 externalPort = 80
+exposeLocalhost = true
+
+[[ports]]
+localPort = 5173
+externalPort = 5173
+exposeLocalhost = true
