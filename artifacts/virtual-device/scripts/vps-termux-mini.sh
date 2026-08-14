@@ -27,7 +27,19 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 SERIAL = "emulator-5555"
 PORT = 9091
-PRESETS = {"create account": (0.28, 0.86), "next": (0.88, 0.86), "skip": (0.12, 0.86)}
+PRESETS = {
+    "create account": [(0.28, 0.86), (0.28, 0.11), (0.22, 0.93)],
+    "next": [(0.88, 0.86), (0.88, 0.11)],
+    "skip": [(0.12, 0.86), (0.15, 0.93)],
+    "for my personal use": [(0.5, 0.72), (0.45, 0.68)],
+    "for myself": [(0.5, 0.72)],
+    "use mobile": [(0.22, 0.68), (0.28, 0.72)],
+    "use your mobile": [(0.22, 0.68)],
+    "use your mobile number": [(0.22, 0.68)],
+    "first name": [(0.5, 0.42), (0.5, 0.38)],
+    "surname": [(0.5, 0.52), (0.5, 0.48)],
+    "last name": [(0.5, 0.52)],
+}
 
 def adb(*args):
     return subprocess.run(["adb", "-s", SERIAL, *args], capture_output=True, text=True, timeout=25, check=True)
@@ -188,7 +200,8 @@ class H(BaseHTTPRequestHandler):
                 if label not in PRESETS:
                     self.json(400, {"error": label})
                     return
-                rx, ry = PRESETS[label]
+                idx = min(int(data.get("index", 0)), len(PRESETS[label]) - 1)
+                rx, ry = PRESETS[label][idx]
                 tap(rx * w, ry * h)
                 self.json(200, {"ok": True, "label": label})
             elif self.path == "/key":

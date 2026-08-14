@@ -50,7 +50,7 @@ import { adbQueueStream, adbQueueUser, isStreamPaused } from "./adbQueue.js";
 import { cacheJpegFrame, clearScreenshotCache, getCachedJpegFrame, getEmulatorScreenshotJpeg, pngBufferToJpeg } from "./screenshot.js";
 import type { Response } from "express";
 
-export const VIRTUAL_DEVICE_VERSION = 23;
+export const VIRTUAL_DEVICE_VERSION = 24;
 
 let emulatorCfgCache: { cfg: VdConfig; at: number } | null = null;
 
@@ -369,12 +369,13 @@ export async function emulatorTapLabel(label: string): Promise<{ ok: boolean; la
   const fast = await resolveFastVpsHost(config);
   const port = config.emulatorAgentPort ?? DEFAULT_EMULATOR_AGENT_PORT;
   if (fast) {
-    try {
-      await vpsAgentTapLabel(fast, label, port);
-      return { ok: true, label, method: "vps-fast" };
-    } catch {
-      await vpsAgentTapLabel(fast, label, port);
-      return { ok: true, label, method: "vps-fast-retry" };
+    for (let index = 0; index < 2; index++) {
+      try {
+        await vpsAgentTapLabel(fast, label, port, index);
+        return { ok: true, label, method: `vps-fast${index}` };
+      } catch {
+        /* try alternate preset */
+      }
     }
   }
   try {

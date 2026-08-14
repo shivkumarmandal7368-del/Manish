@@ -58,11 +58,16 @@ export async function vpsAgentTap(host: string, x: number, y: number, port = DEF
   await vdLog("info", "vps-agent tap", `${x},${y}`);
 }
 
-export async function vpsAgentTapLabel(host: string, label: string, port = DEFAULT_EMULATOR_AGENT_PORT): Promise<void> {
+export async function vpsAgentTapLabel(
+  host: string,
+  label: string,
+  port = DEFAULT_EMULATOR_AGENT_PORT,
+  index = 0,
+): Promise<void> {
   const res = await agentFetch(host, "/tap-label", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ label }),
+    body: JSON.stringify({ label, index }),
   }, port);
   if (!res.ok) {
     const body = await res.json().catch(() => ({})) as { error?: string };

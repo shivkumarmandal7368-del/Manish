@@ -8,6 +8,12 @@ import {
   wakeAndUnlock,
 } from "./adbClient.js";
 import {
+  fastTapLabels,
+  fastTapNext,
+  fastTypeText,
+  getFastVpsHost,
+} from "./fastAutomation.js";
+import {
   clearFocusedAndType,
   sleep,
   tapAny,
@@ -55,24 +61,55 @@ function emailLocalPart(email: string): string {
   return email.split("@")[0] ?? email;
 }
 
-/** Steps: name → DOB → gender → until phone screen (proxy OFF during Google UI). */
-export async function runSignupUntilPhone(cfg: VdConfig, task: VdTask): Promise<void> {
-  await clearEmulatorProxy(cfg);
+async function smartTapAny(
+  cfg: VdConfig,
+  labels: string[],
+  fast: string | null,
+): Promise<boolean> {
+  if (fast && await fastTapLabels(cfg, fast, labels)) return true;
+  return tapAny(cfg, labels);
+}
+
+async function smartTapNext(cfg: VdConfig, fast: string | null): Promise<void> {
+  if (fast && await fastTapNext(cfg, fast)) {
+    await sleep(1000);
+    return;
+  }
+  await tapNext(cfg);
+}
+
+async function smartType(cfg: VdConfig, fast: string | null, text: string, fieldLabels: string[]): Promise<void> {
+  if (fast) {
+    await smartTapAny(cfg, fieldLabels, fast);
+    await fastTypeText(cfg, fast, text);
+    return;
+  }
+  for (const label of fieldLabels) {
+    if (await tapText(cfg, label)) break;
+  }
+  await adbInputText(cfg, text);
+  await sleep(500);
+}
+
+async function ensureSignupScreen(cfg: VdConfig, fast: string | null): Promise<void> {
+  if (await waitForAnyText(cfg, SIGNUP_SCREEN_LABELS, fast ? 12_000 : 8_000)) {
+    return;
+  }
 
   for (let attempt = 1; attempt <= 3; attempt++) {
     await wakeAndUnlock(cfg);
     await openPlayStoreAddAccount(cfg);
-    await sleep(5000);
-    await tapAny(cfg, ["Google", "Add account", "Add Account"]);
-    await sleep(3000);
-    await tapAny(cfg, ["SKIP", "Skip", "NEXT", "Next"]);
+    await sleep(fast ? 4000 : 5000);
+    await smartTapAny(cfg, ["Google", "Add account", "Add Account"], fast);
+    await sleep(2000);
+    await smartTapAny(cfg, ["SKIP", "Skip", "NEXT", "Next"], fast);
 
-    if (await waitForAnyText(cfg, SIGNUP_SCREEN_LABELS, 45_000)) break;
+    if (await waitForAnyText(cfg, SIGNUP_SCREEN_LABELS, fast ? 30_000 : 45_000)) return;
 
     const hints = visibleTextHints(await uiDump(cfg));
     await vdLog("warn", "signup attempt", `${attempt}: ${hints}`);
     if (/something went wrong|try again/i.test(hints)) {
-      await tapAny(cfg, ["Try again", "Go back", "Back", "OK"]);
+      await smartTapAny(cfg, ["Try again", "Go back", "Back", "OK"], fast);
       await sleep(2000);
       continue;
     }
@@ -82,28 +119,37 @@ export async function runSignupUntilPhone(cfg: VdConfig, task: VdTask): Promise<
       );
     }
   }
+}
 
-  await tapAny(cfg, ["Create account", "Create an account", "Create a Google Account", "For my personal use"]);
+/** Steps: name → DOB → gender → until phone screen (proxy OFF during Google UI). */
+export async function runSignupUntilPhone(cfg: VdConfig, task: VdTask): Promise<void> {
+  await clearEmulatorProxy(cfg);
+  const fast = await getFastVpsHost(cfg);
+  if (fast) await vdLog("info", "signup", "FAST VPS agent — preset taps");
+
+  await ensureSignupScreen(cfg, fast);
+
+  // Sign in → Create account → For my personal use → name
+  if (!await smartTapAny(cfg, ["Create account", "Create an account", "Create a Google Account"], fast)) {
+    throw new Error("Create account tap fail — manual mode se ek baar dabao");
+  }
   await sleep(1500);
-  await tapAny(cfg, ["For my personal use", "For myself"]);
+  if (!await smartTapAny(cfg, ["For my personal use", "For myself"], fast)) {
+    throw new Error("For my personal use tap fail");
+  }
   await sleep(1500);
 
   if (task.firstName) {
-    await tapText(cfg, "First name");
-    await adbInputText(cfg, task.firstName);
-    await sleep(500);
+    await smartType(cfg, fast, task.firstName, ["First name"]);
   }
   if (task.lastName) {
-    await tapText(cfg, "Last name");
-    await adbInputText(cfg, task.lastName);
-    await sleep(500);
+    await smartType(cfg, fast, task.lastName, ["Surname", "Last name", "Last Name"]);
   }
-  await tapNext(cfg);
+  await smartTapNext(cfg, fast);
 
   const dob = parseFarmerDob(task.dateOfBirth as string | undefined);
   if (dob) {
     await sleep(2000);
-    // Month
     if (await tapText(cfg, "Month")) {
       await tapAny(cfg, [task.dateOfBirth!.split(" ")[0], dob.month]);
     } else {
@@ -124,14 +170,23 @@ export async function runSignupUntilPhone(cfg: VdConfig, task: VdTask): Promise<
       await adbInputText(cfg, dob.year);
     }
     await sleep(500);
-    await tapNext(cfg);
+    await smartTapNext(cfg, fast);
   }
 
-  // Gender — default Male if shown
   await sleep(2000);
-  await tapAny(cfg, ["Male", "Female", "Rather not say", "Gender"]);
+  await smartTapAny(cfg, ["Male", "Female", "Rather not say", "Gender"], fast);
   await sleep(800);
-  await tapNext(cfg);
+  await smartTapNext(cfg, fast);
+
+  // Gmail address screen — "Use mobile" link
+  await sleep(2000);
+  await smartTapAny(cfg, [
+    "Use mobile",
+    "Use your mobile number",
+    "Use your phone number",
+    "phone number instead",
+  ], fast);
+  await sleep(1500);
 
   await vdLog("info", "signup", "name+dob+gender done — phone screen wait");
   await waitForAnyText(cfg, ["phone number", "Phone number", "mobile", "Use your mobile", "email"], 30_000);
@@ -139,32 +194,43 @@ export async function runSignupUntilPhone(cfg: VdConfig, task: VdTask): Promise<
 
 /** Tap "use mobile" path and enter phone. */
 export async function enterPhoneOnSignup(cfg: VdConfig, phone: string): Promise<void> {
-  await tapAny(cfg, [
+  const fast = await getFastVpsHost(cfg);
+  await smartTapAny(cfg, [
+    "Use mobile",
     "Use your mobile number",
     "Use your phone number",
     "phone number instead",
     "Mobile number",
     "Phone number",
-  ]);
+  ], fast);
   await sleep(1500);
 
   const clean = phone.replace(/\s/g, "");
-  await tapAny(cfg, ["Phone number", "Enter phone", "Mobile"]);
-  await adbInputText(cfg, clean);
+  await smartTapAny(cfg, ["Phone number", "Enter phone", "Mobile"], fast);
+  if (fast) {
+    await fastTypeText(cfg, fast, clean);
+  } else {
+    await adbInputText(cfg, clean);
+  }
   await sleep(500);
-  await tapNext(cfg);
+  await smartTapNext(cfg, fast);
   await vdLog("info", "signup", `phone entered ${clean.slice(0, 4)}***`);
   await sleep(3000);
 }
 
 /** Enter OTP and tap Next. */
 export async function enterOtpOnSignup(cfg: VdConfig, otp: string): Promise<void> {
+  const fast = await getFastVpsHost(cfg);
   const clean = otp.replace(/\D/g, "");
   await waitForAnyText(cfg, ["Enter code", "code", "G-", "Verify", "verification"], 30_000);
-  await tapAny(cfg, ["Enter code", "code", "G-"]);
-  await adbInputText(cfg, clean);
+  await smartTapAny(cfg, ["Enter code", "code", "G-"], fast);
+  if (fast) {
+    await fastTypeText(cfg, fast, clean);
+  } else {
+    await adbInputText(cfg, clean);
+  }
   await sleep(500);
-  await tapNext(cfg);
+  await smartTapNext(cfg, fast);
   await vdLog("info", "signup", "otp submitted");
   await sleep(4000);
 }
@@ -174,33 +240,44 @@ export async function enterUsernameAndPassword(cfg: VdConfig, task: VdTask): Pro
   await sleep(3000);
   await waitForAnyText(cfg, ["username", "Create a Gmail address", "password", "Password", "@gmail"], 45_000);
 
-  // Edit suggested username → bot wala email
-  const edited = await tapAny(cfg, [
+  const fast = await getFastVpsHost(cfg);
+  const edited = await smartTapAny(cfg, [
     "Create your own Gmail address",
     "Create your own",
     "edit",
     "Username",
-  ]);
+  ], fast);
   if (edited) await sleep(800);
 
-  await tapAny(cfg, ["Username", "Gmail address", "@gmail.com"]);
-  await clearFocusedAndType(cfg, emailLocalPart(task.email));
+  await smartTapAny(cfg, ["Username", "Gmail address", "@gmail.com"], fast);
+  if (fast) {
+    await fastTypeText(cfg, fast, emailLocalPart(task.email));
+  } else {
+    await clearFocusedAndType(cfg, emailLocalPart(task.email));
+  }
   await sleep(500);
-  await tapNext(cfg);
+  await smartTapNext(cfg, fast);
 
   await sleep(2000);
-  await tapAny(cfg, ["Password", "Create a password"]);
-  await clearFocusedAndType(cfg, task.password);
+  await smartTapAny(cfg, ["Password", "Create a password"], fast);
+  if (fast) {
+    await fastTypeText(cfg, fast, task.password);
+  } else {
+    await clearFocusedAndType(cfg, task.password);
+  }
   await sleep(500);
-  await tapAny(cfg, ["Confirm", "Confirm password"]);
-  await clearFocusedAndType(cfg, task.password);
+  await smartTapAny(cfg, ["Confirm", "Confirm password"], fast);
+  if (fast) {
+    await fastTypeText(cfg, fast, task.password);
+  } else {
+    await clearFocusedAndType(cfg, task.password);
+  }
   await sleep(500);
-  await tapNext(cfg);
+  await smartTapNext(cfg, fast);
 
-  // Agree / accept screens
   await sleep(2000);
   for (let i = 0; i < 4; i++) {
-    if (await tapAny(cfg, ["I agree", "Agree", "Accept", "More", "Next"])) {
+    if (await smartTapAny(cfg, ["I agree", "Agree", "Accept", "More", "Next"], fast)) {
       await sleep(2000);
     }
   }

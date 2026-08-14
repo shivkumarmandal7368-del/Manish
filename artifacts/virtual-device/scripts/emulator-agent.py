@@ -23,9 +23,19 @@ ADB_SERIAL = os.environ.get("ADB_SERIAL", "emulator-5555")
 LISTEN_PORT = int(os.environ.get("EMULATOR_AGENT_PORT", "9091"))
 
 FAST_TAPS: dict[str, list[tuple[float, float]]] = {
-    "create account": [(0.28, 0.11), (0.28, 0.86), (0.22, 0.93)],
-    "next": [(0.88, 0.11), (0.88, 0.86)],
-    "skip": [(0.12, 0.86), (0.15, 0.93)],
+    "create account": [(0.28, 0.86), (0.28, 0.11), (0.22, 0.93)],
+    "next": [(0.88, 0.86), (0.88, 0.11), (0.85, 0.93)],
+    "skip": [(0.12, 0.86), (0.15, 0.93), (0.88, 0.11)],
+    "for my personal use": [(0.5, 0.72), (0.45, 0.68)],
+    "for myself": [(0.5, 0.72)],
+    "use mobile": [(0.22, 0.68), (0.28, 0.72)],
+    "use your mobile": [(0.22, 0.68)],
+    "use your mobile number": [(0.22, 0.68)],
+    "first name": [(0.5, 0.42), (0.5, 0.38)],
+    "surname": [(0.5, 0.52), (0.5, 0.48)],
+    "last name": [(0.5, 0.52)],
+    "i agree": [(0.85, 0.92)],
+    "agree": [(0.85, 0.92)],
 }
 
 _screen_lock = threading.Lock()
@@ -297,7 +307,8 @@ class Handler(BaseHTTPRequestHandler):
                 w, h = _screen_size()
                 _hide_keyboard()
                 if presets:
-                    rx, ry = presets[0]
+                    idx = min(int(data.get("index", 0)), len(presets) - 1)
+                    rx, ry = presets[idx]
                     _tap_xy(rx * w, ry * h)
                 else:
                     self._json(400, {"error": f"unknown label: {label}"})

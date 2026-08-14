@@ -4,15 +4,15 @@ import { findInDump, uiDumpFast } from "./uiAutomator.js";
 import { vdLog } from "./store.js";
 
 /** Relative screen positions — instant tap, no UI dump (works over slow VPS ADB). */
-const FAST_TAP_PRESETS: Record<string, Array<{ rx: number; ry: number }>> = {
+export const FAST_TAP_PRESETS: Record<string, Array<{ rx: number; ry: number }>> = {
   "create account": [
-    { rx: 0.28, ry: 0.11 }, // keyboard open — top-left link
-    { rx: 0.28, ry: 0.86 }, // keyboard closed — bottom-left
+    { rx: 0.28, ry: 0.86 },
+    { rx: 0.28, ry: 0.11 },
     { rx: 0.22, ry: 0.93 },
   ],
   next: [
-    { rx: 0.88, ry: 0.11 },
     { rx: 0.88, ry: 0.86 },
+    { rx: 0.88, ry: 0.11 },
     { rx: 0.85, ry: 0.93 },
   ],
   skip: [
@@ -20,7 +20,26 @@ const FAST_TAP_PRESETS: Record<string, Array<{ rx: number; ry: number }>> = {
     { rx: 0.15, ry: 0.93 },
     { rx: 0.88, ry: 0.11 },
   ],
-  "for my personal use": [{ rx: 0.5, ry: 0.72 }],
+  "for my personal use": [
+    { rx: 0.5, ry: 0.72 },
+    { rx: 0.45, ry: 0.68 },
+  ],
+  "for myself": [{ rx: 0.5, ry: 0.72 }],
+  "use mobile": [
+    { rx: 0.22, ry: 0.68 },
+    { rx: 0.28, ry: 0.72 },
+  ],
+  "use your mobile": [{ rx: 0.22, ry: 0.68 }],
+  "use your mobile number": [{ rx: 0.22, ry: 0.68 }],
+  "first name": [
+    { rx: 0.5, ry: 0.42 },
+    { rx: 0.5, ry: 0.38 },
+  ],
+  surname: [
+    { rx: 0.5, ry: 0.52 },
+    { rx: 0.5, ry: 0.48 },
+  ],
+  "last name": [{ rx: 0.5, ry: 0.52 }],
   "i agree": [{ rx: 0.85, ry: 0.92 }],
   agree: [{ rx: 0.85, ry: 0.92 }],
 };
