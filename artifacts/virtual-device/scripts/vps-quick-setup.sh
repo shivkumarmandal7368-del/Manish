@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/shivkumarmandal7368-del/Manish/main/artifacts/virtual-device/scripts}"
+REPO_RAW="${REPO_RAW:-__SCRIPT_BASE__}"
 DEST="${VD_SCRIPTS:-/root/virtual-device/scripts}"
 
 echo "=== VPS Quick Setup ==="

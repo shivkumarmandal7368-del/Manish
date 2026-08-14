@@ -4,10 +4,12 @@ import emailsRouter from "./emails";
 import jobsRouter from "./jobs";
 import proxyRouter from "./proxy";
 import virtualDeviceRouter from "./virtualDevice";
+import vpsScriptsRouter from "./vpsScripts";
 
 const router: IRouter = Router();
 
 router.use(healthRouter);
+router.use(vpsScriptsRouter);
 router.use(emailsRouter);
 router.use(jobsRouter);
 router.use(proxyRouter);

@@ -434,18 +434,18 @@ export function VirtualDevice() {
 
   return (
     <div className="space-y-4">
-      {status?.version != null && status.version < 19 && (
+      {status?.version != null && status.version < 20 && (
         <p className="text-sm text-yellow-400 border border-yellow-500/40 rounded-md p-2">
-          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v19 = VPS fast mode)
+          Purana API v{status.version} — Replit: <code className="text-primary">git pull && bash scripts/upgrade-api.sh</code> (v20 = VPS setup via Replit)
         </p>
       )}
       {status?.controlMode === "remote-adb-slow" && (
         <p className="text-sm text-orange-400 border border-orange-500/40 rounded-md p-2 space-y-1">
-          <strong>SLOW mode</strong> — VPS pe scripts nahi hain ya agent band hai. Termux (SSH) mein <strong>ek line</strong> paste karo:
+          <strong>SLOW mode</strong> — VPS pe scripts upload karo. Termux (SSH) mein ye line (GitHub private hai — Replit se):
           <code className="block text-primary text-[10px] mt-1 break-all">
-            curl -fsSL &quot;https://raw.githubusercontent.com/shivkumarmandal7368-del/Manish/main/artifacts/virtual-device/scripts/vps-quick-setup.sh&quot; | bash
+            curl -fsSL &quot;{apiUrl("/api/virtual-device/vps-setup.sh")}&quot; | bash
           </code>
-          Phir Replit refresh — <strong>FAST ✓</strong> dikhega. Browser Check fast hai (Chrome Replit pe); yahan VPS emulator hai.
+          End mein <strong>FAST ✓</strong> dikhe. Pehle Replit: git pull + upgrade-api.sh
         </p>
       )}
       <Card>

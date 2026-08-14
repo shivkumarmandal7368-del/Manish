@@ -32,15 +32,17 @@ Password: MySecretPass123
 Name: Rahul Kumar
 ```
 
-## VPS FAST mode (VMOS jaisa tap) — scripts missing fix
+## VPS FAST mode — Termux one-liner (repo private — GitHub raw 404)
 
-Agar `No such file or directory` aaye to Termux se **ye ek line** chalao:
+Pehle **Replit** pe `git pull` + `bash scripts/upgrade-api.sh`, phir VPS (SSH):
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/shivkumarmandal7368-del/Manish/main/artifacts/virtual-device/scripts/vps-quick-setup.sh" | bash
+curl -fsSL "https://sisko.repl.co/api/virtual-device/vps-setup.sh" | bash
 ```
 
-Ye scripts download karke **emulator-agent** (port 9091) start karega. UI mein **FAST ✓** dikhega.
+(apni Replit URL use karo — UI mein SLOW mode warning mein exact line dikhegi)
+
+GitHub `raw.githubusercontent.com` **404** dega — repo private hai.
 
 ## VPS setup (phone se SSH)
 
