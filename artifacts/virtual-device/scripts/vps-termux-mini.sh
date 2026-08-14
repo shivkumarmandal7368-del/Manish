@@ -19,6 +19,7 @@ echo "=== [1/4] emulator-agent (port 9091) ==="
 pkill -f emulator-agent.py 2>/dev/null || true
 sleep 1
 
+if [[ "${VD_SKIP_AGENT_WRITE:-}" != "1" ]]; then
 cat > /root/virtual-device/scripts/emulator-agent.py << 'PY'
 #!/usr/bin/env python3
 import json, subprocess, time
@@ -44,36 +45,94 @@ def size():
         pass
     return 1080, 1920
 
-def wake_screen():
+def wake_screen(serial=None):
+    serial = serial or detect_serial()
+    for args in (
+        ["shell", "input", "keyevent", "224"],
+        ["shell", "input", "keyevent", "82"],
+        ["shell", "wm", "dismiss-keyguard"],
+        ["shell", "settings", "put", "system", "screen_off_timeout", "600000"],
+    ):
+        try:
+            subprocess.run(["adb", "-s", serial, *args], capture_output=True, timeout=10)
+        except Exception:
+            pass
+    time.sleep(0.35)
     try:
-        shell("input keyevent 224")
-        time.sleep(0.3)
-        shell("wm dismiss-keyguard")
+        w, h = size_for(serial)
+        subprocess.run(
+            ["adb", "-s", serial, "shell", f"input swipe {w//2} {int(h*0.75)} {w//2} {int(h*0.25)} 250"],
+            capture_output=True, timeout=10,
+        )
     except Exception:
         pass
+    time.sleep(0.25)
+
+def detect_serial():
+    try:
+        r = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=10)
+        for line in r.stdout.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "device":
+                return parts[0]
+    except Exception:
+        pass
+    return SERIAL
+
+def size_for(serial):
+    try:
+        r = subprocess.run(["adb", "-s", serial, "shell", "wm", "size"], capture_output=True, text=True, timeout=10)
+        for p in r.stdout.replace("Physical size:", "").split():
+            if "x" in p:
+                w, h = p.split("x", 1)
+                return int(w), int(h)
+    except Exception:
+        pass
+    return 1080, 1920
+
+def valid_png(data):
+    return len(data) > 1000 and data[:8] == b"\x89PNG\r\n\x1a\n"
 
 def screenshot_png():
-    wake_screen()
-    r = subprocess.run(
-        ["adb", "-s", SERIAL, "exec-out", "screencap", "-p"],
-        capture_output=True, timeout=45,
-    )
-    if r.returncode == 0 and len(r.stdout) > 1000:
-        return r.stdout
-    # fallback: screencap to file then pull
-    shell("screencap -p /sdcard/vd_screen.png")
-    r2 = subprocess.run(
-        ["adb", "-s", SERIAL, "pull", "/sdcard/vd_screen.png", "/tmp/vd_screen.png"],
-        capture_output=True, timeout=45,
-    )
-    if r2.returncode != 0:
-        err = (r.stderr or r2.stderr or b"").decode(errors="replace")[:200]
-        raise RuntimeError(f"screencap fail: {err or 'unknown'}")
-    with open("/tmp/vd_screen.png", "rb") as f:
-        data = f.read()
-    if len(data) < 1000:
-        raise RuntimeError("screencap empty — emulator screen off?")
-    return data
+    serial = detect_serial()
+    errors = []
+    for attempt in range(3):
+        wake_screen(serial)
+        r = subprocess.run(
+            ["adb", "-s", serial, "exec-out", "screencap", "-p"],
+            capture_output=True, timeout=45,
+        )
+        if r.returncode == 0 and valid_png(r.stdout):
+            return r.stdout
+        errors.append(f"exec-out#{attempt}:{r.returncode}:{len(r.stdout)}")
+        time.sleep(0.4)
+    local = "/tmp/vd_screen.png"
+    for remote in ("/data/local/tmp/vd_screen.png", "/sdcard/vd_screen.png"):
+        subprocess.run(["adb", "-s", serial, "shell", "rm", "-f", remote], capture_output=True, timeout=10)
+        r1 = subprocess.run(
+            ["adb", "-s", serial, "shell", "screencap", "-p", remote],
+            capture_output=True, timeout=45,
+        )
+        if r1.returncode != 0:
+            errors.append(f"shell-{remote}:{r1.returncode}")
+            continue
+        r2 = subprocess.run(
+            ["adb", "-s", serial, "pull", remote, local],
+            capture_output=True, timeout=45,
+        )
+        if r2.returncode != 0:
+            errors.append(f"pull-{remote}:{r2.returncode}")
+            continue
+        try:
+            with open(local, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            errors.append(f"read:{e}")
+            continue
+        if valid_png(data):
+            return data
+        errors.append(f"bad-png:{len(data)}")
+    raise RuntimeError("screencap failed — " + "; ".join(errors[-5:]))
 
 def tap(x, y):
     wake_screen()
@@ -158,6 +217,7 @@ if __name__ == "__main__":
     print(f"[emulator-agent] :{PORT} {SERIAL}")
     HTTPServer(("0.0.0.0", PORT), H).serve_forever()
 PY
+fi
 chmod +x /root/virtual-device/scripts/emulator-agent.py
 iptables -C INPUT -p tcp --dport 9091 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport 9091 -j ACCEPT || true
 nohup python3 /root/virtual-device/scripts/emulator-agent.py > /root/emulator-agent.log 2>&1 &
@@ -166,6 +226,11 @@ sleep 2
 echo "=== [2/4] adb / emulator ==="
 source /root/virtual-device/scripts/env.sh
 adb devices -l || true
+
+# Stale offline emulators confuse adb
+adb devices 2>/dev/null | awk '/offline/{print $1}' | while read -r off; do
+  adb disconnect "$off" 2>/dev/null || true
+done
 
 SERIAL="emulator-${ANDROID_EMULATOR_PORT}"
 if ! adb -s "$SERIAL" get-state 2>/dev/null | grep -q device; then
@@ -189,6 +254,15 @@ if ! adb -s "$SERIAL" get-state 2>/dev/null | grep -q device; then
   fi
 fi
 
+echo "Boot check for $SERIAL..."
+for _ in $(seq 1 30); do
+  BC=$(adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)
+  [[ "$BC" == "1" ]] && break
+  sleep 2
+done
+adb -s "$SERIAL" shell settings put system screen_off_timeout 600000 2>/dev/null || true
+adb -s "$SERIAL" shell input keyevent 224 2>/dev/null || true
+
 echo "=== [3/4] agent health ==="
 curl -fsS "http://127.0.0.1:9091/health" && echo ""
 
@@ -203,7 +277,10 @@ if curl -fsS -o /tmp/vps-screen.png "http://127.0.0.1:9091/screenshot"; then
   fi
   echo "✅ VPS screen OK — Replit UI mein Connect dabao"
 else
-  echo "❌ screenshot fail — cat /root/emulator-agent.log"
-  tail -20 /root/emulator-agent.log 2>/dev/null || true
+  echo "❌ screenshot fail — agent log:"
+  curl -s "http://127.0.0.1:9091/screenshot" | head -c 500; echo ""
+  tail -30 /root/emulator-agent.log 2>/dev/null || true
+  echo "--- adb screencap direct ---"
+  adb -s "$SERIAL" exec-out screencap -p 2>/dev/null | wc -c || true
   exit 1
 fi

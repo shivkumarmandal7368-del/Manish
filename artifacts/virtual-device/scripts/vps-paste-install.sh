@@ -53,7 +53,63 @@ def _hide_keyboard() -> None:
 
 def _screenshot_png() -> bytes:
     with _screen_lock:
-        return subprocess.run(["adb", "-s", ADB_SERIAL, "exec-out", "screencap", "-p"], capture_output=True, timeout=35, check=True).stdout
+        serial = ADB_SERIAL
+        try:
+            r = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=10)
+            for line in r.stdout.splitlines()[1:]:
+                parts = line.split()
+                if len(parts) >= 2 and parts[1] == "device":
+                    serial = parts[0]
+                    break
+        except Exception:
+            pass
+        errors: list[str] = []
+        for attempt in range(3):
+            for args in (
+                ["shell", "input", "keyevent", "224"],
+                ["shell", "wm", "dismiss-keyguard"],
+                ["shell", "settings", "put", "system", "screen_off_timeout", "600000"],
+            ):
+                try:
+                    subprocess.run(["adb", "-s", serial, *args], capture_output=True, timeout=10)
+                except Exception:
+                    pass
+            time.sleep(0.35)
+            r = subprocess.run(
+                ["adb", "-s", serial, "exec-out", "screencap", "-p"],
+                capture_output=True, timeout=45,
+            )
+            if r.returncode == 0 and len(r.stdout) > 1000 and r.stdout[:8] == b"\x89PNG\r\n\x1a\n":
+                return r.stdout
+            errors.append(f"exec-out#{attempt}:{r.returncode}:{len(r.stdout)}")
+            time.sleep(0.4)
+        local = "/tmp/vd_screen.png"
+        for remote in ("/data/local/tmp/vd_screen.png", "/sdcard/vd_screen.png"):
+            subprocess.run(["adb", "-s", serial, "shell", "rm", "-f", remote], capture_output=True, timeout=10)
+            r1 = subprocess.run(
+                ["adb", "-s", serial, "shell", "screencap", "-p", remote],
+                capture_output=True, timeout=45,
+            )
+            if r1.returncode != 0:
+                errors.append(f"shell-{remote}:{r1.returncode}")
+                continue
+            r2 = subprocess.run(
+                ["adb", "-s", serial, "pull", remote, local],
+                capture_output=True, timeout=45,
+            )
+            if r2.returncode != 0:
+                errors.append(f"pull-{remote}:{r2.returncode}")
+                continue
+            try:
+                with open(local, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                errors.append(f"read:{e}")
+                continue
+            if len(data) > 1000 and data[:8] == b"\x89PNG\r\n\x1a\n":
+                return data
+            errors.append(f"bad-png:{len(data)}")
+        raise RuntimeError("screencap failed — " + "; ".join(errors[-5:]))
 
 def _paste_text(text: str) -> None:
     safe = text.replace("\\", "\\\\").replace('"', '\\"')

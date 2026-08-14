@@ -69,14 +69,123 @@ def _hide_keyboard() -> None:
     _adb_shell(f"input tap {w // 2} 60; input keyevent 111")
 
 
+def _detect_serial() -> str:
+    try:
+        r = subprocess.run(
+            ["adb", "devices"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        for line in r.stdout.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "device":
+                return parts[0]
+    except Exception:
+        pass
+    return ADB_SERIAL
+
+
+def _wake_screen(serial: str) -> None:
+    for args in (
+        ["shell", "input", "keyevent", "224"],
+        ["shell", "input", "keyevent", "82"],
+        ["shell", "wm", "dismiss-keyguard"],
+        ["shell", "settings", "put", "system", "screen_off_timeout", "600000"],
+    ):
+        try:
+            subprocess.run(
+                ["adb", "-s", serial, *args],
+                capture_output=True,
+                timeout=10,
+            )
+        except Exception:
+            pass
+    time.sleep(0.35)
+    try:
+        r = subprocess.run(
+            ["adb", "-s", serial, "shell", "wm", "size"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        w, h = 1080, 1920
+        for part in r.stdout.replace("Physical size:", "").split():
+            if "x" in part:
+                w, h = map(int, part.split("x", 1))
+                break
+        subprocess.run(
+            [
+                "adb",
+                "-s",
+                serial,
+                "shell",
+                f"input swipe {w // 2} {int(h * 0.75)} {w // 2} {int(h * 0.25)} 250",
+            ],
+            capture_output=True,
+            timeout=10,
+        )
+    except Exception:
+        pass
+    time.sleep(0.25)
+
+
+def _valid_png(data: bytes) -> bool:
+    return len(data) > 1000 and data[:8] == b"\x89PNG\r\n\x1a\n"
+
+
 def _screenshot_png() -> bytes:
     with _screen_lock:
-        return subprocess.run(
-            ["adb", "-s", ADB_SERIAL, "exec-out", "screencap", "-p"],
-            capture_output=True,
-            timeout=35,
-            check=True,
-        ).stdout
+        serial = _detect_serial()
+        errors: list[str] = []
+
+        for attempt in range(3):
+            _wake_screen(serial)
+            r = subprocess.run(
+                ["adb", "-s", serial, "exec-out", "screencap", "-p"],
+                capture_output=True,
+                timeout=45,
+            )
+            if r.returncode == 0 and _valid_png(r.stdout):
+                return r.stdout
+            errors.append(f"exec-out#{attempt}:{r.returncode}:{len(r.stdout)}")
+            time.sleep(0.4)
+
+        local = "/tmp/vd_screen.png"
+        for remote in ("/data/local/tmp/vd_screen.png", "/sdcard/vd_screen.png"):
+            subprocess.run(
+                ["adb", "-s", serial, "shell", "rm", "-f", remote],
+                capture_output=True,
+                timeout=10,
+            )
+            r1 = subprocess.run(
+                ["adb", "-s", serial, "shell", "screencap", "-p", remote],
+                capture_output=True,
+                timeout=45,
+            )
+            if r1.returncode != 0:
+                err = (r1.stderr or b"").decode(errors="replace")[:100]
+                errors.append(f"shell-{remote}:{err or r1.returncode}")
+                continue
+            r2 = subprocess.run(
+                ["adb", "-s", serial, "pull", remote, local],
+                capture_output=True,
+                timeout=45,
+            )
+            if r2.returncode != 0:
+                errors.append(f"pull-{remote}:{r2.returncode}")
+                continue
+            try:
+                with open(local, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                errors.append(f"read:{e}")
+                continue
+            if _valid_png(data):
+                return data
+            errors.append(f"bad-png-{remote}:{len(data)}")
+
+        raise RuntimeError("screencap failed — " + "; ".join(errors[-5:]))
 
 
 def _paste_text(text: str) -> None:

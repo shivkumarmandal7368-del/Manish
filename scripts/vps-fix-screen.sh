@@ -5,12 +5,16 @@ set -euo pipefail
 VPS_HOST="${1:-151.247.197.242}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MINI="$ROOT/artifacts/virtual-device/scripts/vps-termux-mini.sh"
+AGENT="$ROOT/artifacts/virtual-device/scripts/emulator-agent.py"
 
 echo "=== VPS fix screen → root@${VPS_HOST} ==="
 [[ -f "$MINI" ]] || { echo "ERROR: $MINI missing"; exit 1; }
+[[ -f "$AGENT" ]] || { echo "ERROR: $AGENT missing"; exit 1; }
 
 echo "SSH password (VPS root)..."
-ssh -o StrictHostKeyChecking=accept-new "root@${VPS_HOST}" 'bash -s' < "$MINI"
+ssh -o StrictHostKeyChecking=accept-new "root@${VPS_HOST}" "mkdir -p /root/virtual-device/scripts"
+scp -o StrictHostKeyChecking=accept-new "$AGENT" "root@${VPS_HOST}:/root/virtual-device/scripts/emulator-agent.py"
+VD_SKIP_AGENT_WRITE=1 ssh -o StrictHostKeyChecking=accept-new "root@${VPS_HOST}" 'bash -s' < "$MINI"
 
 echo ""
 echo "=== Replit API screenshot test ==="
