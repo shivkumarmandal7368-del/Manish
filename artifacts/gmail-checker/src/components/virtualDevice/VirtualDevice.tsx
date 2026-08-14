@@ -440,10 +440,12 @@ export function VirtualDevice() {
         </p>
       )}
       {status?.controlMode === "remote-adb-slow" && (
-        <p className="text-sm text-orange-400 border border-orange-500/40 rounded-md p-2">
-          <strong>SLOW mode</strong> — VPS pe ek baar chalao (Termux):{" "}
-          <code className="text-primary text-xs">bash /root/virtual-device/scripts/emulator-agent-start.sh</code>
-          {" "}→ FAST mode (VMOS jaisa). Browser Check fast hai kyunki Chrome Replit pe chalta hai; yahan VPS emulator hai.
+        <p className="text-sm text-orange-400 border border-orange-500/40 rounded-md p-2 space-y-1">
+          <strong>SLOW mode</strong> — VPS pe scripts nahi hain ya agent band hai. Termux (SSH) mein <strong>ek line</strong> paste karo:
+          <code className="block text-primary text-[10px] mt-1 break-all">
+            curl -fsSL &quot;https://raw.githubusercontent.com/shivkumarmandal7368-del/Manish/main/artifacts/virtual-device/scripts/vps-quick-setup.sh&quot; | bash
+          </code>
+          Phir Replit refresh — <strong>FAST ✓</strong> dikhega. Browser Check fast hai (Chrome Replit pe); yahan VPS emulator hai.
         </p>
       )}
       <Card>
