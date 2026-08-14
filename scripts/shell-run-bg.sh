@@ -37,10 +37,12 @@ for _ in $(seq 1 30); do
     if echo "$HEALTH" | grep -q '"virtualDeviceVersion":20'; then
       echo ""
       echo "✅ READY — API v20 + Web chal rahe hain"
-      echo "   UI:  https://sisko.repl.co:5173"
-      echo "   VPS: curl -fsSL \"https://sisko.repl.co/api/virtual-device/vps-setup.sh\" | bash"
+      echo ""
+      echo "   VPS FAST install (Replit Shell mein):"
+      echo "   bash scripts/vps-push-from-replit.sh 151.247.197.242"
+      echo ""
+      echo "   (sisko.repl.co curl Termux pe kaam NAHI karega — shell se SSH karo)"
       echo "   Logs: tail -f /tmp/api.log /tmp/web.log"
-      echo "   Shell band kar sakte ho — background mein chalega"
       exit 0
     fi
     if echo "$HEALTH" | grep -q '"virtualDeviceVersion"'; then
