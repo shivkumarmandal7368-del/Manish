@@ -44,7 +44,39 @@ def size():
         pass
     return 1080, 1920
 
+def wake_screen():
+    try:
+        shell("input keyevent 224")
+        time.sleep(0.3)
+        shell("wm dismiss-keyguard")
+    except Exception:
+        pass
+
+def screenshot_png():
+    wake_screen()
+    r = subprocess.run(
+        ["adb", "-s", SERIAL, "exec-out", "screencap", "-p"],
+        capture_output=True, timeout=45,
+    )
+    if r.returncode == 0 and len(r.stdout) > 1000:
+        return r.stdout
+    # fallback: screencap to file then pull
+    shell("screencap -p /sdcard/vd_screen.png")
+    r2 = subprocess.run(
+        ["adb", "-s", SERIAL, "pull", "/sdcard/vd_screen.png", "/tmp/vd_screen.png"],
+        capture_output=True, timeout=45,
+    )
+    if r2.returncode != 0:
+        err = (r.stderr or r2.stderr or b"").decode(errors="replace")[:200]
+        raise RuntimeError(f"screencap fail: {err or 'unknown'}")
+    with open("/tmp/vd_screen.png", "rb") as f:
+        data = f.read()
+    if len(data) < 1000:
+        raise RuntimeError("screencap empty — emulator screen off?")
+    return data
+
 def tap(x, y):
+    wake_screen()
     rx, ry = int(round(x)), int(round(y))
     cmd = f"input swipe {rx} {ry} {rx} {ry} 50"
     shell(cmd)
@@ -73,13 +105,7 @@ class H(BaseHTTPRequestHandler):
             if self.path in ("/health", "/"):
                 self.json(200, {"ok": True, "serial": SERIAL, "mode": "vps-local"})
             elif self.path == "/screenshot":
-                png = subprocess.run(
-                    ["adb", "-s", SERIAL, "exec-out", "screencap", "-p"],
-                    capture_output=True, timeout=45, check=True,
-                ).stdout
-                if len(png) < 1000:
-                    self.json(500, {"error": "screencap too small — emulator screen off?"})
-                    return
+                png = screenshot_png()
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Access-Control-Allow-Origin", "*")
