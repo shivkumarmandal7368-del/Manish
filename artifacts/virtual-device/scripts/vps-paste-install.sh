@@ -211,7 +211,15 @@ PID_FILE="/root/emulator-agent.pid"
 pkill -f emulator-agent.py 2>/dev/null || true
 sleep 1
 iptables -C INPUT -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport "$PORT" -j ACCEPT || true
-nohup python3 "$DEST/emulator-agent.py" > /root/emulator-agent.log 2>&1 &
+
+if [[ -f "$DEST/env.sh" ]]; then
+  # shellcheck source=/dev/null
+  source "$DEST/env.sh"
+fi
+ADB_BIN="$(command -v adb || true)"
+export ADB_BIN
+nohup env PATH="$PATH" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-}" ADB_BIN="${ADB_BIN:-}" \
+  python3 "$DEST/emulator-agent.py" > /root/emulator-agent.log 2>&1 &
 echo $! > "$PID_FILE"
 sleep 2
 

@@ -16,7 +16,10 @@ fi
 iptables -C INPUT -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null || \
   iptables -I INPUT -p tcp --dport "$PORT" -j ACCEPT || true
 
-nohup python3 "$SCRIPT" > /root/emulator-agent.log 2>&1 &
+ADB_BIN="$(command -v adb)"
+export ADB_BIN
+nohup env PATH="$PATH" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-}" ADB_BIN="$ADB_BIN" \
+  python3 "$SCRIPT" > /root/emulator-agent.log 2>&1 &
 echo $! > "$PID_FILE"
 sleep 1
 curl -fsS "http://127.0.0.1:${PORT}/health" && echo " emulator-agent OK (fast local adb)"

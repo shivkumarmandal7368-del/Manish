@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -28,11 +29,40 @@ FAST_TAPS: dict[str, list[tuple[float, float]]] = {
 }
 
 _screen_lock = threading.Lock()
+_adb_path: str | None = None
+
+
+def _adb_bin() -> str:
+    global _adb_path
+    if _adb_path:
+        return _adb_path
+    explicit = os.environ.get("ADB_BIN", "").strip()
+    if explicit and os.path.isfile(explicit):
+        _adb_path = explicit
+        return _adb_path
+    found = shutil.which("adb")
+    if found:
+        _adb_path = found
+        return _adb_path
+    for root in (
+        os.environ.get("ANDROID_SDK_ROOT", "").strip(),
+        os.environ.get("ANDROID_HOME", "").strip(),
+        os.path.expanduser("~/.android-sdk"),
+        "/root/.android-sdk",
+    ):
+        if not root:
+            continue
+        candidate = os.path.join(root, "platform-tools", "adb")
+        if os.path.isfile(candidate):
+            _adb_path = candidate
+            return _adb_path
+    _adb_path = "adb"
+    return _adb_path
 
 
 def _adb(*args: str, timeout: int = 25) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["adb", "-s", ADB_SERIAL, *args],
+        [_adb_bin(), "-s", ADB_SERIAL, *args],
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -72,7 +102,7 @@ def _hide_keyboard() -> None:
 def _detect_serial() -> str:
     try:
         r = subprocess.run(
-            ["adb", "devices"],
+            [_adb_bin(), "devices"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -95,7 +125,7 @@ def _wake_screen(serial: str) -> None:
     ):
         try:
             subprocess.run(
-                ["adb", "-s", serial, *args],
+                [_adb_bin(), "-s", serial, *args],
                 capture_output=True,
                 timeout=10,
             )
@@ -104,7 +134,7 @@ def _wake_screen(serial: str) -> None:
     time.sleep(0.35)
     try:
         r = subprocess.run(
-            ["adb", "-s", serial, "shell", "wm", "size"],
+            [_adb_bin(), "-s", serial, "shell", "wm", "size"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -116,7 +146,7 @@ def _wake_screen(serial: str) -> None:
                 break
         subprocess.run(
             [
-                "adb",
+                _adb_bin(),
                 "-s",
                 serial,
                 "shell",
@@ -142,7 +172,7 @@ def _screenshot_png() -> bytes:
         for attempt in range(3):
             _wake_screen(serial)
             r = subprocess.run(
-                ["adb", "-s", serial, "exec-out", "screencap", "-p"],
+                [_adb_bin(), "-s", serial, "exec-out", "screencap", "-p"],
                 capture_output=True,
                 timeout=45,
             )
@@ -154,12 +184,12 @@ def _screenshot_png() -> bytes:
         local = "/tmp/vd_screen.png"
         for remote in ("/data/local/tmp/vd_screen.png", "/sdcard/vd_screen.png"):
             subprocess.run(
-                ["adb", "-s", serial, "shell", "rm", "-f", remote],
+                [_adb_bin(), "-s", serial, "shell", "rm", "-f", remote],
                 capture_output=True,
                 timeout=10,
             )
             r1 = subprocess.run(
-                ["adb", "-s", serial, "shell", "screencap", "-p", remote],
+                [_adb_bin(), "-s", serial, "shell", "screencap", "-p", remote],
                 capture_output=True,
                 timeout=45,
             )
@@ -168,7 +198,7 @@ def _screenshot_png() -> bytes:
                 errors.append(f"shell-{remote}:{err or r1.returncode}")
                 continue
             r2 = subprocess.run(
-                ["adb", "-s", serial, "pull", remote, local],
+                [_adb_bin(), "-s", serial, "pull", remote, local],
                 capture_output=True,
                 timeout=45,
             )
@@ -237,7 +267,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         try:
             if self.path in ("/health", "/"):
-                self._json(200, {"ok": True, "serial": ADB_SERIAL, "mode": "vps-local"})
+                self._json(200, {"ok": True, "serial": ADB_SERIAL, "mode": "vps-local", "adb": _adb_bin()})
                 return
             if self.path == "/screenshot":
                 self._png(_screenshot_png())
@@ -308,7 +338,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    print(f"[emulator-agent] local adb @ {ADB_SERIAL} — port {LISTEN_PORT}")
+    print(f"[emulator-agent] adb={_adb_bin()} serial={ADB_SERIAL} port={LISTEN_PORT}")
     HTTPServer(("0.0.0.0", LISTEN_PORT), Handler).serve_forever()
 
 

@@ -220,8 +220,6 @@ PY
 fi
 chmod +x /root/virtual-device/scripts/emulator-agent.py
 iptables -C INPUT -p tcp --dport 9091 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport 9091 -j ACCEPT || true
-nohup python3 /root/virtual-device/scripts/emulator-agent.py > /root/emulator-agent.log 2>&1 &
-sleep 2
 
 echo "=== [2/4] adb / emulator ==="
 source /root/virtual-device/scripts/env.sh
@@ -263,10 +261,18 @@ done
 adb -s "$SERIAL" shell settings put system screen_off_timeout 600000 2>/dev/null || true
 adb -s "$SERIAL" shell input keyevent 224 2>/dev/null || true
 
-echo "=== [3/4] agent health ==="
-curl -fsS "http://127.0.0.1:9091/health" && echo ""
+echo "=== [3/4] start emulator-agent (adb PATH set) ==="
+pkill -f emulator-agent.py 2>/dev/null || true
+sleep 1
+ADB_BIN="$(command -v adb)"
+export ADB_BIN
+nohup env PATH="$PATH" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-}" ADB_BIN="$ADB_BIN" \
+  python3 /root/virtual-device/scripts/emulator-agent.py > /root/emulator-agent.log 2>&1 &
+sleep 2
+echo "agent adb: ${ADB_BIN:-missing}"
 
-echo "=== [4/4] screenshot test ==="
+echo "=== [4/4] health + screenshot ==="
+curl -fsS "http://127.0.0.1:9091/health" && echo ""
 if curl -fsS -o /tmp/vps-screen.png "http://127.0.0.1:9091/screenshot"; then
   SZ=$(wc -c < /tmp/vps-screen.png)
   echo "screenshot: ${SZ} bytes"
