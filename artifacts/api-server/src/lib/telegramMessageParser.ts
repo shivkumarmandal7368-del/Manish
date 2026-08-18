@@ -20,7 +20,7 @@ const TASK_GMAIL_LINE =
   /task\s*(?:\(\s*gmail\s*\))?\s*:\s*([a-zA-Z0-9._%+\-]+@(?:gmail\.com|googlemail\.com))/i;
 const TASK_PASSWORD_LINE = /task\s*password\s*:\s*(\S+)/i;
 
-type TaskBlock = {
+export type TaskBlock = {
   taskMessageId: number;
   messageIds: number[];
   /** User QR screenshots in chronological order */
@@ -102,7 +102,22 @@ function splitBlocks(items: TelegramMessageItem[]): TaskBlock[] {
     const text = item.text ?? "";
 
     if (text && isTaskStartMessage(text)) {
-      if (current) blocks.push(current);
+      const newFields = parseFieldsFromText(text);
+      if (current) {
+        const curFields = parseFieldsFromText(current.textParts.join("\n"));
+        const sameEmail =
+          newFields.email
+          && curFields.email
+          && newFields.email.toLowerCase() === curFields.email.toLowerCase();
+        // Bot kabhi same task dubara bhejta hai (wrong QR ke baad) — block mat todo
+        if (sameEmail) {
+          current.messageIds.push(item.id);
+          current.sequence.push(item);
+          current.textParts.push(text);
+          continue;
+        }
+        blocks.push(current);
+      }
       current = {
         taskMessageId: item.id,
         messageIds: [item.id],
@@ -146,13 +161,26 @@ function scoreQrValidation(botText: string): number {
   if (/checking your app password/.test(t)) score += 3;
   if (/app password verified/.test(t)) score += 5;
   if (/account submitted with 2fa/.test(t)) score += 8;
-  if (/wrong|invalid|fail|error|does not belong|not belong|rejected/.test(t)) score -= 15;
+  if (/wrong account|wrong qr|does not belong|not belong|found in qr:\s*wrong/.test(t)) {
+    score -= 20;
+  }
   return score;
+}
+
+const BOT_SUCCESS_RE = /app\s+password\s+verified|account\s+submitted\s+with\s+2fa/i;
+const BOT_WRONG_RE = /wrong\s+account|wrong\s+qr|does\s+not\s+belong|not\s+belong|found\s+in\s+qr\s*:\s*wrong/i;
+
+function qrBotFeedback(botText: string): { rejected: boolean; confirmed: boolean } {
+  const t = botText.toLowerCase();
+  const confirmed = BOT_SUCCESS_RE.test(t);
+  const rejected = BOT_WRONG_RE.test(t) && !confirmed;
+  return { rejected, confirmed };
 }
 
 /**
  * Multiple QR ho to bot-confirmed wala scan karo.
- * Sirf ek QR ho to wahi (pehle jaisa).
+ * "App Password Verified" / "Account Submitted with 2FA" ke turant upar wala QR.
+ * Galat QR (Wrong Account) kabhi mat lo — pehle wala fallback hata diya.
  */
 export function pickQrPhotoIdsToScan(block: TaskBlock): number[] {
   const qrIndices: number[] = [];
@@ -169,24 +197,45 @@ export function pickQrPhotoIdsToScan(block: TaskBlock): number[] {
     return id ? [id] : [];
   }
 
-  let bestScore = 0;
-  let bestId: number | null = null;
+  const confirmed: number[] = [];
+  const notRejected: number[] = [];
+
   for (const idx of qrIndices) {
     const item = block.sequence[idx];
     if (!item) continue;
+    const feedback = qrBotFeedback(botTextAfterQr(block.sequence, idx));
+    if (feedback.rejected) continue;
+    notRejected.push(idx);
+    if (feedback.confirmed) confirmed.push(idx);
+  }
+
+  // Bot ne success likha — last (sabse naya sahi) QR
+  if (confirmed.length > 0) {
+    const pick = confirmed[confirmed.length - 1]!;
+    const id = block.sequence[pick]?.id;
+    return id ? [id] : [];
+  }
+
+  // Score fallback — kabhi pehla QR mat lo jab reject/success unclear ho
+  let bestScore = Number.NEGATIVE_INFINITY;
+  let bestIdx: number | null = null;
+  for (const idx of notRejected.length ? notRejected : qrIndices) {
     const score = scoreQrValidation(botTextAfterQr(block.sequence, idx));
     if (score > bestScore) {
       bestScore = score;
-      bestId = item.id;
+      bestIdx = idx;
     }
   }
+  if (bestIdx !== null && bestScore >= 5) {
+    const id = block.sequence[bestIdx]?.id;
+    return id ? [id] : [];
+  }
 
-  // Bot ne confirm kiya — sirf wahi QR
-  if (bestId !== null && bestScore >= 3) return [bestId];
-
-  // Fallback: pehla QR try karo
-  const firstId = block.sequence[qrIndices[0]!]?.id;
-  return firstId ? [firstId] : [];
+  // Last resort: last uploaded non-rejected QR (retry usually sahi hota hai)
+  const tryOrder = (notRejected.length ? notRejected : qrIndices).slice().reverse();
+  return tryOrder
+    .map(idx => block.sequence[idx]?.id)
+    .filter((id): id is number => typeof id === "number");
 }
 
 export function analyzeTaskItems(

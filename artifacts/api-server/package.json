@@ -8,7 +8,8 @@
     "dev:fast": "NODE_ENV=development pnpm run start",
     "build": "node ./build.mjs",
     "start": "node --enable-source-maps ./dist/index.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:telegram-parser": "tsx src/lib/telegramMessageParser.test.ts"
   },
   "dependencies": {
     "@workspace/api-zod": "workspace:*",
