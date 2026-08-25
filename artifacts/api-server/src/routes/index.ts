@@ -3,13 +3,19 @@ import healthRouter from "./health";
 import emailsRouter from "./emails";
 import jobsRouter from "./jobs";
 import proxyRouter from "./proxy";
+import virtualDeviceRouter from "./virtualDevice";
+import vpsScriptsRouter from "./vpsScripts";
+import replitInfoRouter from "./replitInfo";
 
 const router: IRouter = Router();
 
 router.use(healthRouter);
+router.use(replitInfoRouter);
+router.use(vpsScriptsRouter);
 router.use(emailsRouter);
 router.use(jobsRouter);
 router.use(proxyRouter);
+router.use(virtualDeviceRouter);
 
 let telegramRouterPromise: Promise<IRouter> | null = null;
 

@@ -54,4 +54,9 @@ Thumbs.db
 # Telegram user session + exported Excel (runtime data)
 artifacts/api-server/data/
 artifacts/data/
+
+# Virtual device runtime data
+artifacts/api-server/data/virtual-device/
 artifacts/data/
+.android-runtime/
+.cursor/install.sh
