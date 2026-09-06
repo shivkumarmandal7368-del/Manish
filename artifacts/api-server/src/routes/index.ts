@@ -12,6 +12,7 @@ router.use(jobsRouter);
 router.use(proxyRouter);
 
 let telegramRouterPromise: Promise<IRouter> | null = null;
+let gmailPayRouterPromise: Promise<IRouter> | null = null;
 
 function loadTelegramRouter(): Promise<IRouter> {
   if (!telegramRouterPromise) {
@@ -20,7 +21,24 @@ function loadTelegramRouter(): Promise<IRouter> {
   return telegramRouterPromise;
 }
 
+function loadGmailPayRouter(): Promise<IRouter> {
+  if (!gmailPayRouterPromise) {
+    gmailPayRouterPromise = import("./gmailPay.js").then(m => m.default);
+  }
+  return gmailPayRouterPromise;
+}
+
 router.use(async (req: Request, res: Response, next: NextFunction) => {
+  if (req.path.startsWith("/gmail-pay")) {
+    try {
+      const gpRouter = await loadGmailPayRouter();
+      gpRouter(req, res, next);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: `Gmail Pay module load failed: ${message}` });
+    }
+    return;
+  }
   if (!req.path.startsWith("/telegram")) {
     next();
     return;
