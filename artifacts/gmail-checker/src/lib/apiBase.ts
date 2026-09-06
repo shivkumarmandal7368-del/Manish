@@ -38,12 +38,13 @@ export function getApiUrlCandidates(path: string): string[] {
 
   const candidates: string[] = [];
 
-  // Same-origin — Vite dev proxy forwards /api → localhost:8080
+  // Same-origin — API + UI ek port (8080) ya Vite proxy (:5173)
   candidates.push(`${origin}${normalized}`);
 
-  if (isReplitHost && port === "5173") {
-    // Replit deployment router — /api may be on default HTTPS port
-    candidates.push(`${protocol}//${hostname}${normalized}`);
+  if (isReplitHost && (port === "5173" || port === "" || port === "80" || port === "443")) {
+    // Default HTTPS port — deployment router
+    const base = port === "5173" ? origin : `${protocol}//${hostname}`;
+    candidates.push(`${base}${normalized}`);
   }
 
   // Relative fallback (same host as current page)

@@ -38,6 +38,13 @@ trap cleanup EXIT INT TERM
 for _ in $(seq 1 30); do
   if HEALTH=$(curl -sf "http://127.0.0.1:8080/api/healthz" 2>/dev/null); then
     echo "healthz: $HEALTH"
+    if echo "$HEALTH" | grep -qE '"virtualDeviceVersion":([9-9]|[1-9][0-9]+)'; then
+      echo ""
+      echo "✅ API READY — virtualDeviceVersion>=8"
+      echo "   Ab browser mein GMAIL CREATE → NEW TASK dabao"
+      wait "$API_PID"
+      exit 0
+    fi
     if echo "$HEALTH" | grep -qE '"telegramParserVersion":(3|[4-9]|[1-9][0-9]+)'; then
       echo ""
       echo "✅ API READY — parserV=3 authV=5"

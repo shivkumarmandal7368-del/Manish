@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vanguard MX</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; background: #0f1419; color: #e8eaed; margin: 0; padding: 16px; }
+    h1 { font-size: 1.2rem; margin: 0 0 12px; }
+    .card { background: #1a2332; border: 1px solid #2d3a4d; border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+    input, button { font-size: 16px; padding: 10px; border-radius: 8px; border: 1px solid #3d4f66; width: 100%; margin: 6px 0; }
+    button { background: #3b82f6; color: #fff; border: none; font-weight: 600; }
+    button:disabled { opacity: 0.5; }
+    .ok { color: #4ade80; }
+    .warn { color: #fbbf24; }
+    .err { color: #f87171; }
+    #screen { width: 100%; max-height: 50vh; object-fit: contain; background: #000; border-radius: 8px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .row button { flex: 1; min-width: 100px; }
+    code { font-size: 12px; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h1>Vanguard MX — GMAIL CREATE</h1>
+  <div class="card" id="urlBox">
+    <div class="warn">Full UI build nahi mila — ye phone UI chal raha hai</div>
+    <p id="openUrl"></p>
+  </div>
+  <div class="card">
+    <label>VPS IP</label>
+    <input id="host" value="151.247.197.242" />
+    <button id="connectBtn">Connect</button>
+    <p id="status" class="warn">Connect dabao</p>
+  </div>
+  <div class="card">
+    <img id="screen" alt="screen" />
+    <div class="row">
+      <button type="button" data-label="create account">Create account</button>
+      <button type="button" data-label="skip">SKIP</button>
+      <button type="button" data-label="next">NEXT</button>
+    </div>
+    <p id="tapMsg"></p>
+  </div>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    fetch('/api/replit-info').then(r => r.json()).then(d => {
+      if (d.openUrl) $('openUrl').innerHTML = 'Sahi URL: <code>' + d.openUrl + '</code>';
+    }).catch(() => {});
+
+    async function api(path, opts) {
+      const r = await fetch('/api/virtual-device' + path, opts);
+      const t = await r.text();
+      try { return JSON.parse(t); } catch { throw new Error(t.slice(0, 120)); }
+    }
+
+    $('connectBtn').onclick = async () => {
+      $('connectBtn').disabled = true;
+      $('status').textContent = 'Connecting...';
+      try {
+        await fetch('/api/virtual-device/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ adbHost: $('host').value.trim() }),
+        });
+        const s = await api('/status');
+        const mode = s.controlMode || '?';
+        const fast = s.emulatorAgentOk ? 'FAST ✓' : 'SLOW';
+        $('status').innerHTML = '<span class="ok">' + fast + ' — ' + mode + '</span>';
+        stream();
+      } catch (e) {
+        $('status').innerHTML = '<span class="err">' + e.message + '</span>';
+      }
+      $('connectBtn').disabled = false;
+    };
+
+    function stream() {
+      const img = $('screen');
+      const tick = () => { img.src = '/api/virtual-device/emulator/screenshot?t=' + Date.now(); };
+      tick();
+      setInterval(tick, 2000);
+    }
+
+    document.querySelectorAll('[data-label]').forEach((btn) => {
+      btn.onclick = async () => {
+        $('tapMsg').textContent = 'Tap...';
+        try {
+          await fetch('/api/virtual-device/emulator/tap-label', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ label: btn.dataset.label }),
+          });
+          $('tapMsg').textContent = 'Tap ✓';
+        } catch (e) {
+          $('tapMsg').textContent = e.message;
+        }
+      };
+    });
+  </script>
+</body>
+</html>
