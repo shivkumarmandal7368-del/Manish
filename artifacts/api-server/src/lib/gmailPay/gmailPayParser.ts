@@ -33,7 +33,15 @@ const OTP_CODE_RE = /otp\s*code\s*:\s*(\d{4,8})/i;
 const OTP_TIME_LEFT_RE =
   /time\s+left\s+(?:for\s+)?(?:current\s+)?otp\s*code?/i;
 
-const HOLD_MESSAGE_RE = /credit(?:ed)?\s+to\s+hold/i;
+/** Bot hold reward — screenshot format:
+ *  beluwiqepu12@gmail.com
+ *  0.27$ credited to hold
+ *  Funds will be transferred to the main balance after 3-day hold.
+ */
+const HOLD_CREDITED_RE = /credit(?:ed)?\s+to\s+hold/i;
+const HOLD_AMOUNT_RE = /\d+(?:\.\d+)?\s*\$\s*credit(?:ed)?\s+to\s+hold/i;
+const HOLD_3DAY_RE = /(?:after\s+)?3[\s-]*day\s+hold/i;
+const HOLD_FUNDS_RE = /funds will be transferred to the main balance/i;
 
 export function extractGmailPayEmail(text: string): string | null {
   const line = text.match(EMAIL_LINE);
@@ -80,7 +88,20 @@ export function isGmailPayOtpPhaseMessage(text: string): boolean {
 
 /** Phase 2: reward credited to hold → QR upar se 2FA save */
 export function isGmailPayHoldMessage(text: string): boolean {
-  return HOLD_MESSAGE_RE.test(text);
+  const normalized = text.replace(/\r/g, "").trim();
+  if (!normalized) return false;
+  if (isGmailPayOtpPhaseMessage(normalized)) return false;
+
+  if (HOLD_CREDITED_RE.test(normalized)) return true;
+  if (HOLD_AMOUNT_RE.test(normalized)) return true;
+  if (HOLD_3DAY_RE.test(normalized) && HOLD_FUNDS_RE.test(normalized)) return true;
+
+  return false;
+}
+
+/** Hold message se email — pehli line par sirf gmail bhi ho sakta hai */
+export function extractHoldMessageEmail(text: string): string | null {
+  return extractGmailPayEmail(text);
 }
 
 /** @deprecated alias */

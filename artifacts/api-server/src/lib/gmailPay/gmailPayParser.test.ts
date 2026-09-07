@@ -32,7 +32,18 @@ Password: r45glJfphY8Q`;
   assert.equal(extractGmailPayEmail(otp), "beluwiqepu12@gmail.com");
 }
 
-// Hold message = 2FA phase trigger
+// Hold message — real bot format (screenshot)
+{
+  const hold = `beluwiqepu12@gmail.com
+0.27$ credited to hold
+Funds will be transferred to the main balance after 3-day hold.
+🔥 Be sure to LOG OUT of account on your device`;
+  assert.ok(isGmailPayHoldMessage(hold));
+  assert.equal(extractGmailPayEmail(hold), "beluwiqepu12@gmail.com");
+  assert.ok(!isGmailPayOtpPhaseMessage(hold));
+}
+
+// Hold message = 2FA phase trigger (short format)
 {
   const hold = `0.27$ credited to hold
 Email: tukixojir94@gmail.com`;
