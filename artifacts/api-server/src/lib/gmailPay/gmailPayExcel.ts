@@ -5,13 +5,12 @@ import { gmailPayAccountDir, gmailPayAccountPaths } from "./gmailPayPaths.js";
 export type GmailPayRow = {
   email: string;
   password: string;
-  twoFa?: string;
-  appPassword: string;
+  twoFa: string;
   messageIds: number[];
   savedAt: string;
 };
 
-const HEADERS = ["Gmail", "Pass", "2FA Secret", "App Password", "Saved At"];
+const HEADERS = ["Gmail", "Pass", "2FA Secret", "Saved At"];
 
 async function ensureAccountDir(accountId: string): Promise<void> {
   await mkdir(gmailPayAccountDir(accountId), { recursive: true });
@@ -25,13 +24,22 @@ async function readExistingRows(accountId: string): Promise<string[][]> {
     if (!sheet) return [];
     const rows = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1, defval: "" });
     if (rows.length <= 1) return [];
-    return rows.slice(1).map(row => [
-      String(row[0] ?? ""),
-      String(row[1] ?? ""),
-      String(row[2] ?? ""),
-      String(row[3] ?? ""),
-      String(row[4] ?? ""),
-    ]);
+    return rows.slice(1).map(row => {
+      if (row.length >= 5) {
+        return [
+          String(row[0] ?? ""),
+          String(row[1] ?? ""),
+          String(row[2] ?? ""),
+          String(row[4] ?? ""),
+        ];
+      }
+      return [
+        String(row[0] ?? ""),
+        String(row[1] ?? ""),
+        String(row[2] ?? ""),
+        String(row[3] ?? ""),
+      ];
+    });
   } catch {
     return [];
   }
@@ -58,8 +66,7 @@ export async function appendGmailPayRows(accountId: string, newRows: GmailPayRow
   const appended = uniqueNew.map(r => [
     r.email,
     r.password,
-    r.twoFa ?? "",
-    r.appPassword,
+    r.twoFa,
     r.savedAt,
   ]);
   const allRows = [...existing, ...appended];

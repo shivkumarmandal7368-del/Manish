@@ -1,35 +1,68 @@
 import assert from "node:assert/strict";
-import { parseFieldsFromText, parseGmailPayCompletions } from "./gmailPayParser.js";
+import {
+  extractGmailPayEmail,
+  extractGmailPayPassword,
+  isGmailPayHoldMessage,
+  isGmailPayTaskStart,
+  pickQrBeforeHold,
+  splitGmailPayBlocks,
+} from "./gmailPayParser.js";
 import type { TelegramMessageItem } from "../telegramMessageParser.js";
 
-// Completion message with all fields in one block
+// Gmail Pay bot task format (screenshot)
 {
-  const items: TelegramMessageItem[] = [
-    { id: 10, text: "Gmail Pay — New Task\nEmail: user@gmail.com\nPassword: SecretPass123", hasMedia: false, isOutgoing: false },
-    { id: 11, text: "Step done. Enter App Password when ready.", hasMedia: false, isOutgoing: false },
-    { id: 12, text: "App Password Verified!\nEmail: user@gmail.com\nPassword: SecretPass123\nApp Password: abcd efgh ijkl mnop\nAccount saved successfully", hasMedia: false, isOutgoing: false },
-  ];
-  const rows = parseGmailPayCompletions(items, new Set(), new Set());
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0]?.email, "user@gmail.com");
-  assert.equal(rows[0]?.appPassword, "abcd efgh ijkl mnop");
+  const task = `Register account and get from 0.19$ to 0.27$
+First name: Jeanmarie
+Email: beluwiqepu12@gmail.com
+Year of birth: 2000
+Password: r45glJfphY8Q`;
+  assert.ok(isGmailPayTaskStart(task));
+  assert.equal(extractGmailPayEmail(task), "beluwiqepu12@gmail.com");
+  assert.equal(extractGmailPayPassword(task), "r45glJfphY8Q");
 }
 
-// Skip already saved email
+// Hold message after QR — save trigger
 {
-  const items: TelegramMessageItem[] = [
-    { id: 20, text: "App Password saved\nEmail: dup@gmail.com\nPassword: x\nApp Password: qwer tyui opas dfgh", hasMedia: false, isOutgoing: false },
-  ];
-  const rows = parseGmailPayCompletions(items, new Set(), new Set(["dup@gmail.com"]));
-  assert.equal(rows.length, 0);
+  const hold = `xohikiku216@gmail.com
+💰 0.27$ credited to hold
+Funds will be transferred to the main balance after 3-day hold.`;
+  assert.ok(isGmailPayHoldMessage(hold));
+  assert.equal(extractGmailPayEmail(hold), "xohikiku216@gmail.com");
 }
 
-// Field helpers
+// Block: task → QR → hold (no app password)
 {
-  const f = parseFieldsFromText("Email: test@gmail.com\nPassword: pass123\nApp Password: wxyz abcd efgh ijkl");
-  assert.equal(f.email, "test@gmail.com");
-  assert.equal(f.password, "pass123");
-  assert.equal(f.appPassword, "wxyz abcd efgh ijkl");
+  const items: TelegramMessageItem[] = [
+    {
+      id: 1,
+      text: "Register account\nEmail: user@gmail.com\nPassword: SecretPass123",
+      hasMedia: false,
+      isOutgoing: false,
+    },
+    { id: 2, text: "", hasMedia: true, isOutgoing: true },
+    {
+      id: 3,
+      text: "user@gmail.com\n0.27$ credited to hold\nFunds hold 3 days",
+      hasMedia: false,
+      isOutgoing: false,
+    },
+    {
+      id: 4,
+      text: "App Password step — ignore",
+      hasMedia: false,
+      isOutgoing: false,
+    },
+  ];
+  const blocks = splitGmailPayBlocks(items);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0]?.holdMessageId, 3);
+  assert.deepEqual(blocks[0]?.qrPhotoIds, [2]);
+  assert.equal(pickQrBeforeHold(blocks[0]!), 2);
+}
+
+// App password alone — not a save trigger
+{
+  assert.ok(!isGmailPayHoldMessage("App Password Verified!\nEmail: x@gmail.com"));
 }
 
 console.log("gmailPayParser.test.ts: all passed");

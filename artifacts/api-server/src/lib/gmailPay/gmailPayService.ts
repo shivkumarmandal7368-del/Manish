@@ -16,7 +16,7 @@ import {
 } from "./gmailPayAccountStore.js";
 import { buildGmailPayClient } from "./gmailPayAuthService.js";
 import { appendGmailPayRows, clearGmailPayExcel, readGmailPayPreview, readGmailPayExcelBuffer } from "./gmailPayExcel.js";
-import { parseGmailPayCompletions } from "./gmailPayParser.js";
+import { parseGmailPayTasks } from "./gmailPayParser.js";
 import { GMAIL_PAY_PARSER_VERSION } from "./gmailPayParserVersion.js";
 import { loadGmailPayConfig, loadLiveSaveEnabled, saveGmailPayConfig, type GmailPayConfig } from "./gmailPayStore.js";
 
@@ -159,7 +159,18 @@ export async function pollGmailPayAccount(accountId: string): Promise<GmailPayAc
     const processedIds = await loadAccountProcessedIds(accountId);
     const savedEmails = await loadAccountSavedEmails(accountId);
 
-    const parsedRows = parseGmailPayCompletions(items, processedIds, savedEmails);
+    const downloadImage = async (messageId: number): Promise<Buffer | null> => {
+      try {
+        const msg = messages.find(m => m.id === messageId);
+        if (!msg) return null;
+        const buf = await client.downloadMedia(msg, { workers: 1 });
+        return buf ? Buffer.from(buf) : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const parsedRows = await parseGmailPayTasks(items, processedIds, savedEmails, downloadImage);
     const now = new Date().toISOString();
     const appended = await appendGmailPayRows(
       accountId,
@@ -167,7 +178,6 @@ export async function pollGmailPayAccount(accountId: string): Promise<GmailPayAc
         email: r.email,
         password: r.password,
         twoFa: r.twoFa,
-        appPassword: r.appPassword,
         messageIds: r.messageIds,
         savedAt: now,
       })),

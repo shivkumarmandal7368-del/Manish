@@ -507,8 +507,7 @@ export function GmailPaySave() {
 
         <Card className="border-border bg-card/50 overflow-hidden">
           <div className="border-b border-border p-3 text-xs font-mono text-muted-foreground">
-            Active account Excel — {rowCount} rows
-            {activeAccount ? ` (${activeAccount.label})` : ""}
+            Excel preview — {rowCount} rows (Gmail / Pass / 2FA)
           </div>
           <div className="overflow-auto max-h-[280px]">
             {(status?.recentRows?.length ?? 0) > 0 ? (
@@ -517,7 +516,7 @@ export function GmailPaySave() {
                   <TableRow>
                     <TableHead className="font-mono text-xs">Gmail</TableHead>
                     <TableHead className="font-mono text-xs">Pass</TableHead>
-                    <TableHead className="font-mono text-xs">App Password</TableHead>
+                    <TableHead className="font-mono text-xs">2FA Secret</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -525,7 +524,7 @@ export function GmailPaySave() {
                     <TableRow key={i} className="font-mono text-sm">
                       <TableCell>{row[0]}</TableCell>
                       <TableCell className="text-muted-foreground">{row[1] ? "••••••" : "—"}</TableCell>
-                      <TableCell className="text-muted-foreground">{row[3] ? "••••••" : "—"}</TableCell>
+                      <TableCell className="text-muted-foreground">{row[2] ? "••••••" : "—"}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

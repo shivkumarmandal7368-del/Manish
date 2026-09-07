@@ -3,161 +3,203 @@ import type { TelegramMessageItem } from "../telegramMessageParser.js";
 export type GmailPayParsedRow = {
   email: string;
   password: string;
-  twoFa?: string;
-  appPassword: string;
+  twoFa: string;
   completionMessageId: number;
   messageIds: number[];
 };
 
+export type GmailPayTaskBlock = {
+  taskMessageId: number;
+  messageIds: number[];
+  qrPhotoIds: number[];
+  textParts: string[];
+  sequence: TelegramMessageItem[];
+  holdMessageId?: number;
+};
+
 const GMAIL_RE = /([a-zA-Z0-9._%+\-]+@(?:gmail\.com|googlemail\.com))/i;
 
-const COMPLETE_RE =
-  /app\s*password\s*(?:verified|saved|created|added|generated|success)|account\s*(?:saved|submitted|created|completed)|task\s*(?:completed|done|saved|finished|success)|gmail\s*pay\s*(?:saved|complete|success)|successfully\s*(?:saved|created|submitted)/i;
+const EMAIL_LINE =
+  /(?:^|\n)\s*(?:📧\s*)?email\s*:\s*(\S+@(?:gmail\.com|googlemail\.com))/im;
 
-const TASK_START_RE =
-  /(?:gmail\s*pay|new\s*task|start\s*task|task\s*(?:\(\s*gmail\s*\))?\s*:)/i;
+const PASSWORD_LINE =
+  /(?:^|\n)\s*password\s*:\s*(\S+)/im;
 
-const APP_PASSWORD_VALUE_RE =
-  /\b([a-z]{4}(?:\s+[a-z]{4}){3})\b/i;
+/** Bot: "0.27$ credited to hold" — QR ke baad save trigger */
+const HOLD_RE =
+  /credited\s+to\s+hold|[\d.]+\s*\$\s*credited\s+to\s+hold|\$\s*[\d.]+\s*credited\s+to\s+hold/i;
 
-const APP_PASSWORD_LINE_RE =
-  /app\s*password\s*[:\-]\s*([a-z0-9\s]{16,})/i;
+const REGISTER_TASK_RE = /register\s+account\s+and\s+get/i;
 
-const PASSWORD_LINE_RE =
-  /(?:task\s*)?password\s*[:\-]\s*(\S+)/i;
-
-const TWO_FA_LINE_RE =
-  /(?:2fa|two\s*fa|totp|authenticator)\s*(?:secret\s*)?[:\-]\s*([A-Z2-7=\s]{8,})/i;
-
-const OTPAUTH_RE = /otpauth:\/\/totp\/[^?\s]+\?[^"\s]*secret=([A-Z2-7]+)/i;
-
-function extractEmail(text: string): string | null {
-  const line = text.match(/(?:^|\n)\s*(?:📧\s*)?(?:e-?mail|gmail)\s*[:\-]\s*(\S+@(?:gmail\.com|googlemail\.com))/im);
+export function extractGmailPayEmail(text: string): string | null {
+  const line = text.match(EMAIL_LINE);
   if (line?.[1]) return line[1].toLowerCase();
+  const bare = text
+    .split("\n")
+    .map(l => l.trim())
+    .find(l => /^[a-z0-9._+\-]+@(?:gmail\.com|googlemail\.com)$/i.test(l));
+  if (bare) return bare.toLowerCase();
   const any = text.match(GMAIL_RE);
   return any?.[1]?.toLowerCase() ?? null;
 }
 
-function extractPassword(text: string): string | null {
-  const m = text.match(PASSWORD_LINE_RE);
+export function extractGmailPayPassword(text: string): string | null {
+  const m = text.match(PASSWORD_LINE);
   if (m?.[1]) return m[1].trim().replace(/[`'"]/g, "");
   return null;
 }
 
-function normalizeAppPassword(raw: string): string | null {
-  const compact = raw.replace(/\s+/g, "").toLowerCase();
-  if (/^[a-z]{16}$/.test(compact)) {
-    return `${compact.slice(0, 4)} ${compact.slice(4, 8)} ${compact.slice(8, 12)} ${compact.slice(12, 16)}`;
-  }
-  return null;
-}
-
-function extractAppPassword(text: string): string | null {
-  const line = text.match(APP_PASSWORD_LINE_RE);
-  if (line?.[1]) {
-    const norm = normalizeAppPassword(line[1]);
-    if (norm) return norm;
-  }
-  const groups = text.match(APP_PASSWORD_VALUE_RE);
-  if (groups?.[1]) {
-    const norm = normalizeAppPassword(groups[1]);
-    if (norm) return norm;
-  }
-  return null;
-}
-
-function extractTwoFa(text: string): string | null {
-  const otp = text.match(OTPAUTH_RE);
-  if (otp?.[1]) return otp[1].replace(/\s+/g, "").toUpperCase();
-  const line = text.match(TWO_FA_LINE_RE);
-  if (line?.[1]) return line[1].replace(/\s+/g, "").toUpperCase();
-  return null;
-}
-
-function isCompletionMessage(text: string): boolean {
-  const t = text.toLowerCase();
-  if (!COMPLETE_RE.test(t)) return false;
-  return Boolean(extractEmail(text) || extractAppPassword(text) || /app\s*password/i.test(t));
-}
-
-function isTaskStart(text: string): boolean {
-  if (!/@gmail\.com/i.test(text) && !TASK_START_RE.test(text)) return false;
-  if (TASK_START_RE.test(text)) return true;
-  if (/gmail\s*pay/i.test(text) && extractEmail(text)) return true;
-  if (extractEmail(text) && extractPassword(text)) return true;
+export function isGmailPayTaskStart(text: string): boolean {
+  const email = extractGmailPayEmail(text);
+  const password = extractGmailPayPassword(text);
+  if (email && password) return true;
+  if (REGISTER_TASK_RE.test(text) && email) return true;
   return false;
 }
 
-function parseBlock(sequence: TelegramMessageItem[], completionIdx: number): GmailPayParsedRow | null {
-  const completion = sequence[completionIdx];
-  if (!completion?.text) return null;
-
-  const parts: string[] = [];
-  const messageIds: number[] = [];
-
-  for (let i = completionIdx; i >= 0 && parts.length < 30; i--) {
-    const item = sequence[i];
-    if (!item) continue;
-    if (item.text) parts.unshift(item.text);
-    messageIds.unshift(item.id);
-    if (i < completionIdx && isTaskStart(item.text ?? "")) break;
-  }
-
-  const combined = parts.join("\n");
-  const email = extractEmail(combined);
-  const password = extractPassword(combined);
-  const appPassword = extractAppPassword(combined);
-  const twoFa = extractTwoFa(combined) ?? undefined;
-
-  if (!email || !password || !appPassword) return null;
-
-  return {
-    email,
-    password,
-    twoFa,
-    appPassword,
-    completionMessageId: completion.id,
-    messageIds: [...new Set(messageIds)],
-  };
-}
-
-/** Gmail Pay bot — task delete hone se pehle completion messages se save. */
-export function parseGmailPayCompletions(
-  items: TelegramMessageItem[],
-  processedIds: Set<number>,
-  savedEmails: Set<string>,
-): GmailPayParsedRow[] {
-  const sorted = [...items].sort((a, b) => a.id - b.id);
-  const rows: GmailPayParsedRow[] = [];
-  const seenEmails = new Set(savedEmails);
-
-  for (let i = 0; i < sorted.length; i++) {
-    const item = sorted[i];
-    if (!item?.text || item.isOutgoing) continue;
-    if (processedIds.has(item.id)) continue;
-    if (!isCompletionMessage(item.text)) continue;
-
-    const row = parseBlock(sorted, i);
-    if (!row) continue;
-    if (seenEmails.has(row.email.toLowerCase())) {
-      continue;
-    }
-    seenEmails.add(row.email.toLowerCase());
-    rows.push(row);
-  }
-
-  return rows;
+export function isGmailPayHoldMessage(text: string): boolean {
+  if (!HOLD_RE.test(text)) return false;
+  return Boolean(extractGmailPayEmail(text));
 }
 
 export function parseFieldsFromText(text: string): {
   email?: string;
   password?: string;
-  appPassword?: string;
-  twoFa?: string;
 } {
-  const email = extractEmail(text) ?? undefined;
-  const password = extractPassword(text) ?? undefined;
-  const appPassword = extractAppPassword(text) ?? undefined;
-  const twoFa = extractTwoFa(text) ?? undefined;
-  return { email, password, appPassword, twoFa };
+  const email = extractGmailPayEmail(text) ?? undefined;
+  const password = extractGmailPayPassword(text) ?? undefined;
+  return { email, password };
+}
+
+/** Gmail Pay bot blocks — task → user QR → "credited to hold" */
+export function splitGmailPayBlocks(items: TelegramMessageItem[]): GmailPayTaskBlock[] {
+  const sorted = [...items].sort((a, b) => a.id - b.id);
+  const blocks: GmailPayTaskBlock[] = [];
+  let current: GmailPayTaskBlock | null = null;
+
+  for (const item of sorted) {
+    const text = item.text ?? "";
+
+    if (text && isGmailPayTaskStart(text)) {
+      const newFields = parseFieldsFromText(text);
+      if (current) {
+        const curFields = parseFieldsFromText(current.textParts.join("\n"));
+        const sameEmail =
+          newFields.email
+          && curFields.email
+          && newFields.email.toLowerCase() === curFields.email.toLowerCase();
+        if (sameEmail) {
+          current.messageIds.push(item.id);
+          current.sequence.push(item);
+          current.textParts.push(text);
+          continue;
+        }
+        blocks.push(current);
+      }
+      current = {
+        taskMessageId: item.id,
+        messageIds: [item.id],
+        qrPhotoIds: [],
+        textParts: [text],
+        sequence: [item],
+      };
+      continue;
+    }
+
+    if (!current) continue;
+
+    current.messageIds.push(item.id);
+    current.sequence.push(item);
+    if (text) current.textParts.push(text);
+
+    if (item.isOutgoing && item.hasMedia && item.id > current.taskMessageId) {
+      current.qrPhotoIds.push(item.id);
+    }
+
+    if (text && isGmailPayHoldMessage(text)) {
+      current.holdMessageId = item.id;
+    }
+  }
+
+  if (current) blocks.push(current);
+  return blocks;
+}
+
+/** Hold se pehle ka last QR = sahi 2FA */
+export function pickQrBeforeHold(block: GmailPayTaskBlock): number | null {
+  if (block.qrPhotoIds.length === 0) return null;
+  if (!block.holdMessageId) return null;
+
+  const holdIdx = block.sequence.findIndex(m => m.id === block.holdMessageId);
+  if (holdIdx < 0) return block.qrPhotoIds.at(-1) ?? null;
+
+  const beforeHold = block.qrPhotoIds.filter(qrId => {
+    const qrIdx = block.sequence.findIndex(m => m.id === qrId);
+    return qrIdx >= 0 && qrIdx < holdIdx;
+  });
+
+  return beforeHold.at(-1) ?? block.qrPhotoIds.at(-1) ?? null;
+}
+
+export type GmailPayImageDownloader = (messageId: number) => Promise<Buffer | null>;
+
+/**
+ * Gmail Pay save — sirf 3 cheez: Gmail, Pass, QR se 2FA.
+ * QR ke baad "credited to hold" aate hi save (app password se pehle).
+ */
+export async function parseGmailPayTasks(
+  items: TelegramMessageItem[],
+  processedIds: Set<number>,
+  savedEmails: Set<string>,
+  downloadImage: GmailPayImageDownloader,
+): Promise<GmailPayParsedRow[]> {
+  const blocks = splitGmailPayBlocks(items);
+  const rows: GmailPayParsedRow[] = [];
+  const seenEmails = new Set(savedEmails);
+  const { extractTwoFaFromQrImage } = await import("../telegramQr.js");
+
+  for (const block of blocks) {
+    if (processedIds.has(block.taskMessageId)) continue;
+    if (!block.holdMessageId) continue;
+
+    const combined = block.textParts.join("\n");
+    const email = extractGmailPayEmail(combined);
+    const password = extractGmailPayPassword(combined);
+    if (!email || !password) continue;
+
+    const holdMsg = block.sequence.find(m => m.id === block.holdMessageId);
+    const holdEmail = holdMsg?.text ? extractGmailPayEmail(holdMsg.text) : null;
+    if (holdEmail && holdEmail !== email) continue;
+
+    const qrId = pickQrBeforeHold(block);
+    if (!qrId) continue;
+
+    const buffer = await downloadImage(qrId);
+    if (!buffer) continue;
+
+    const twoFa = await extractTwoFaFromQrImage(buffer);
+    if (!twoFa) continue;
+
+    if (seenEmails.has(email)) continue;
+    seenEmails.add(email);
+
+    rows.push({
+      email,
+      password,
+      twoFa,
+      completionMessageId: block.holdMessageId,
+      messageIds: [...new Set(block.messageIds)],
+    });
+  }
+
+  return rows;
+}
+
+/** @deprecated — sync parser; use parseGmailPayTasks */
+export function parseGmailPayCompletions(
+  _items: TelegramMessageItem[],
+  _processedIds: Set<number>,
+  _savedEmails: Set<string>,
+): GmailPayParsedRow[] {
+  return [];
 }
