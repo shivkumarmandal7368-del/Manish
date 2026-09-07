@@ -28,8 +28,9 @@ type GmailPayStatus = {
   activeAccountId: string | null;
   activeLoggedIn: boolean;
   liveSaveEnabled: boolean;
-  pollRunning?: boolean;
-  pollIntervalSec?: number;
+  instantListenerEnabled?: boolean;
+  instantListenerCount?: number;
+  backupPollIntervalSec?: number;
   loggedInCount: number;
   totalExcelRows: number;
   telegramReady: boolean;
@@ -338,7 +339,8 @@ export function GmailPaySave() {
   const loggedInCount = status?.loggedInCount ?? 0;
   const totalRows = status?.totalExcelRows ?? 0;
   const accounts = status?.accounts ?? [];
-  const pollIntervalSec = status?.pollIntervalSec ?? 5;
+  const pollIntervalSec = status?.backupPollIntervalSec ?? 30;
+  const listenerCount = status?.instantListenerCount ?? 0;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -346,10 +348,11 @@ export function GmailPaySave() {
         <div className="lg:col-span-3 rounded-lg border border-green-500/50 bg-green-500/10 p-3">
           <p className="text-sm font-mono text-green-300 font-semibold flex items-center gap-2">
             <span className="inline-block w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-            LIVE SAVE ON — {loggedInCount} Telegram · {totalRows} rows · har {pollIntervalSec}s auto save
+            LIVE SAVE ON — {loggedInCount} Telegram · {totalRows} rows · OTP instant save
           </p>
           <p className="text-[10px] font-mono text-green-200/70 mt-1">
-            Server par chal raha hai — site band karo tab bhi save. OTP message ke {pollIntervalSec} sec ke andar pakad lega.
+            OTP + time left message aate hi turant save. Backup scan har {pollIntervalSec}s.
+            {listenerCount > 0 ? ` · ${listenerCount} listener active` : ""}
           </p>
         </div>
       )}
@@ -497,10 +500,10 @@ export function GmailPaySave() {
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
           <Save className="w-3 h-3 inline mr-1" />
-          <strong>START ek baar</strong> dabao — server har {pollIntervalSec} sec scan karta hai, OTP message par save.
-          Browser/site band rakho tab bhi chalega jab tak Replit API chalu hai.
+          <strong>START ek baar</strong> dabao — OTP message par instant save + har {pollIntervalSec}s backup scan.
+          Site band karo tab bhi server par chalega (Replit API chalu ho).
           <br />
-          <span className="text-muted-foreground/80">API offline? Replit Run dabao — shell se start kiya ho to shell band mat karo.</span>
+          <span className="text-muted-foreground/80">API offline? Replit Run dabao — shell band mat karo.</span>
         </p>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}

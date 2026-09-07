@@ -12,6 +12,11 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
+// GramJS update dispatch can emit unhandled rejections — log only, keep API alive.
+process.on("unhandledRejection", (reason) => {
+  logger.error({ err: reason }, "Unhandled rejection — API stays up");
+});
+
 app.listen(port, (err) => {
   if (err) {
     logger.error({ err }, "Error listening on port");

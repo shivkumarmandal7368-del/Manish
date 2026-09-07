@@ -111,8 +111,9 @@ export async function getGmailPayStatus() {
     activeAccountId,
     activeLoggedIn,
     liveSaveEnabled,
-    pollRunning: liveSaveRuntime.pollRunning,
-    pollIntervalSec: liveSaveRuntime.pollIntervalSec,
+    instantListenerEnabled: liveSaveRuntime.instantListenerEnabled,
+    instantListenerCount: liveSaveRuntime.instantListenerCount,
+    backupPollIntervalSec: liveSaveRuntime.backupPollIntervalSec,
     loggedInCount,
     totalExcelRows,
     telegramReady: loggedInCount > 0,
@@ -160,8 +161,19 @@ async function pollGmailPayAccountInner(
     throw new Error(`Account ${accountId.slice(-4)} logged out hai`);
   }
 
-  const ownsClient = !opts?.client;
-  const client = opts?.client ?? await buildGmailPayClient(accountId);
+  let client = opts?.client;
+  let shouldDisconnect = false;
+
+  if (!client) {
+    if (await loadLiveSaveEnabled()) {
+      const { getGmailPayPooledClient } = await import("./gmailPayInstantListener.js");
+      client = getGmailPayPooledClient(accountId) ?? undefined;
+    }
+    if (!client) {
+      client = await buildGmailPayClient(accountId);
+      shouldDisconnect = true;
+    }
+  }
 
   try {
     const entity = await client.getEntity(gpConfig.chatTarget);
@@ -225,7 +237,7 @@ async function pollGmailPayAccountInner(
       excelRowCount: preview.total,
     };
   } finally {
-    if (ownsClient) await safeDisconnect(client);
+    if (shouldDisconnect) await safeDisconnect(client);
   }
 }
 
