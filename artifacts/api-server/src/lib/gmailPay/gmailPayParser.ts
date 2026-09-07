@@ -14,7 +14,8 @@ export type GmailPayTaskBlock = {
   qrPhotoIds: number[];
   textParts: string[];
   sequence: TelegramMessageItem[];
-  holdMessageId?: number;
+  /** QR ke baad bot ka OTP message — save yahi pe */
+  saveMessageId?: number;
 };
 
 const GMAIL_RE = /([a-zA-Z0-9._%+\-]+@(?:gmail\.com|googlemail\.com))/i;
@@ -25,11 +26,13 @@ const EMAIL_LINE =
 const PASSWORD_LINE =
   /(?:^|\n)\s*password\s*:\s*(\S+)/im;
 
-/** Bot: "0.27$ credited to hold" — QR ke baad save trigger */
-const HOLD_RE =
-  /credited\s+to\s+hold|[\d.]+\s*\$\s*credited\s+to\s+hold|\$\s*[\d.]+\s*credited\s+to\s+hold/i;
-
 const REGISTER_TASK_RE = /register\s+account\s+and\s+get/i;
+const ENABLE_2FA_TASK_RE = /enable\s+2fa\s+for\s+this\s+account/i;
+
+/** QR ke turant baad: "OTP code: 643015" + "Time left for current OTP code" */
+const OTP_CODE_RE = /otp\s*code\s*:\s*(\d{4,8})/i;
+const OTP_TIME_LEFT_RE =
+  /time\s+left\s+(?:for\s+)?(?:current\s+)?otp\s*code?/i;
 
 export function extractGmailPayEmail(text: string): string | null {
   const line = text.match(EMAIL_LINE);
@@ -53,12 +56,14 @@ export function isGmailPayTaskStart(text: string): boolean {
   const email = extractGmailPayEmail(text);
   const password = extractGmailPayPassword(text);
   if (email && password) return true;
-  if (REGISTER_TASK_RE.test(text) && email) return true;
+  if ((REGISTER_TASK_RE.test(text) || ENABLE_2FA_TASK_RE.test(text)) && email) return true;
   return false;
 }
 
-export function isGmailPayHoldMessage(text: string): boolean {
-  if (!HOLD_RE.test(text)) return false;
+/** QR dene ke baad OTP + time left = turant save (app password se pehle) */
+export function isGmailPaySaveTriggerMessage(text: string): boolean {
+  if (!OTP_CODE_RE.test(text)) return false;
+  if (!OTP_TIME_LEFT_RE.test(text)) return false;
   return Boolean(extractGmailPayEmail(text));
 }
 
@@ -71,7 +76,7 @@ export function parseFieldsFromText(text: string): {
   return { email, password };
 }
 
-/** Gmail Pay bot blocks — task → user QR → "credited to hold" */
+/** Gmail Pay blocks — task → user QR → OTP/time-left message */
 export function splitGmailPayBlocks(items: TelegramMessageItem[]): GmailPayTaskBlock[] {
   const sorted = [...items].sort((a, b) => a.id - b.id);
   const blocks: GmailPayTaskBlock[] = [];
@@ -116,8 +121,8 @@ export function splitGmailPayBlocks(items: TelegramMessageItem[]): GmailPayTaskB
       current.qrPhotoIds.push(item.id);
     }
 
-    if (text && isGmailPayHoldMessage(text)) {
-      current.holdMessageId = item.id;
+    if (text && isGmailPaySaveTriggerMessage(text)) {
+      current.saveMessageId = item.id;
     }
   }
 
@@ -125,27 +130,27 @@ export function splitGmailPayBlocks(items: TelegramMessageItem[]): GmailPayTaskB
   return blocks;
 }
 
-/** Hold se pehle ka last QR = sahi 2FA */
-export function pickQrBeforeHold(block: GmailPayTaskBlock): number | null {
+/** Save trigger se pehle ka last QR = sahi 2FA secret */
+export function pickQrBeforeSave(block: GmailPayTaskBlock): number | null {
   if (block.qrPhotoIds.length === 0) return null;
-  if (!block.holdMessageId) return null;
+  if (!block.saveMessageId) return null;
 
-  const holdIdx = block.sequence.findIndex(m => m.id === block.holdMessageId);
-  if (holdIdx < 0) return block.qrPhotoIds.at(-1) ?? null;
+  const saveIdx = block.sequence.findIndex(m => m.id === block.saveMessageId);
+  if (saveIdx < 0) return block.qrPhotoIds.at(-1) ?? null;
 
-  const beforeHold = block.qrPhotoIds.filter(qrId => {
+  const beforeSave = block.qrPhotoIds.filter(qrId => {
     const qrIdx = block.sequence.findIndex(m => m.id === qrId);
-    return qrIdx >= 0 && qrIdx < holdIdx;
+    return qrIdx >= 0 && qrIdx < saveIdx;
   });
 
-  return beforeHold.at(-1) ?? block.qrPhotoIds.at(-1) ?? null;
+  return beforeSave.at(-1) ?? block.qrPhotoIds.at(-1) ?? null;
 }
 
 export type GmailPayImageDownloader = (messageId: number) => Promise<Buffer | null>;
 
 /**
- * Gmail Pay save — sirf 3 cheez: Gmail, Pass, QR se 2FA.
- * QR ke baad "credited to hold" aate hi save (app password se pehle).
+ * Gmail Pay — sirf 3 cheez save: Gmail, Pass, QR se 2FA secret.
+ * QR ke baad OTP/time-left message aate hi save (app password se pehle, task delete se pehle).
  */
 export async function parseGmailPayTasks(
   items: TelegramMessageItem[],
@@ -160,18 +165,18 @@ export async function parseGmailPayTasks(
 
   for (const block of blocks) {
     if (processedIds.has(block.taskMessageId)) continue;
-    if (!block.holdMessageId) continue;
+    if (!block.saveMessageId) continue;
 
     const combined = block.textParts.join("\n");
     const email = extractGmailPayEmail(combined);
     const password = extractGmailPayPassword(combined);
     if (!email || !password) continue;
 
-    const holdMsg = block.sequence.find(m => m.id === block.holdMessageId);
-    const holdEmail = holdMsg?.text ? extractGmailPayEmail(holdMsg.text) : null;
-    if (holdEmail && holdEmail !== email) continue;
+    const saveMsg = block.sequence.find(m => m.id === block.saveMessageId);
+    const saveEmail = saveMsg?.text ? extractGmailPayEmail(saveMsg.text) : null;
+    if (saveEmail && saveEmail !== email) continue;
 
-    const qrId = pickQrBeforeHold(block);
+    const qrId = pickQrBeforeSave(block);
     if (!qrId) continue;
 
     const buffer = await downloadImage(qrId);
@@ -187,7 +192,7 @@ export async function parseGmailPayTasks(
       email,
       password,
       twoFa,
-      completionMessageId: block.holdMessageId,
+      completionMessageId: block.saveMessageId,
       messageIds: [...new Set(block.messageIds)],
     });
   }
@@ -195,7 +200,7 @@ export async function parseGmailPayTasks(
   return rows;
 }
 
-/** @deprecated — sync parser; use parseGmailPayTasks */
+/** @deprecated */
 export function parseGmailPayCompletions(
   _items: TelegramMessageItem[],
   _processedIds: Set<number>,
@@ -203,3 +208,7 @@ export function parseGmailPayCompletions(
 ): GmailPayParsedRow[] {
   return [];
 }
+
+// Back-compat aliases for tests
+export const isGmailPayHoldMessage = isGmailPaySaveTriggerMessage;
+export const pickQrBeforeHold = pickQrBeforeSave;
