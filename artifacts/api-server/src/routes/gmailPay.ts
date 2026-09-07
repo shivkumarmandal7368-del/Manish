@@ -124,7 +124,7 @@ router.post("/gmail-pay/live-save/start", async (_req, res) => {
     res.json({
       ok: true,
       ...result,
-      message: "LIVE SAVE ON — OTP instant save + 30s backup scan",
+      message: "LIVE SAVE ON — OTP: Gmail+Pass · Hold: QR se 2FA",
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

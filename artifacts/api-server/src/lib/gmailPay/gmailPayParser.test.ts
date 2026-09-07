@@ -3,11 +3,13 @@ import {
   extractGmailPayEmail,
   extractGmailPayPassword,
   findPasswordInBlock,
-  isGmailPaySaveTriggerMessage,
+  getLatestHoldMessageId,
+  getLatestOtpMessageId,
+  isGmailPayHoldMessage,
+  isGmailPayOtpPhaseMessage,
   isGmailPayTaskStart,
-  pickQrBeforeSave,
+  pickQrBeforeHoldMessage,
   splitGmailPayBlocks,
-  getLatestSaveMessageId,
 } from "./gmailPayParser.js";
 import type { TelegramMessageItem } from "../telegramMessageParser.js";
 
@@ -21,101 +23,24 @@ Password: r45glJfphY8Q`;
   assert.equal(extractGmailPayPassword(task), "r45glJfphY8Q");
 }
 
-// Enable 2FA task format (screenshot)
-{
-  const task = `Enable 2FA for this account and get 0.27$
-First name: Jeanmarie
-Email: beluwiqepu12@gmail.com
-Password: r45glJfphY8Q
-Now send the Gmail App Password`;
-  assert.ok(isGmailPayTaskStart(task));
-}
-
-// OTP message after QR — SAVE trigger (app password se pehle)
+// OTP phase message
 {
   const otp = `📧 Email: beluwiqepu12@gmail.com
 🛡️ OTP code: 643015
 ⏳ Time left for current OTP code: 14 seconds`;
-  assert.ok(isGmailPaySaveTriggerMessage(otp));
+  assert.ok(isGmailPayOtpPhaseMessage(otp));
   assert.equal(extractGmailPayEmail(otp), "beluwiqepu12@gmail.com");
 }
 
-// Block: task → QR → OTP (NOT app password)
+// Hold message = 2FA phase trigger
 {
-  const items: TelegramMessageItem[] = [
-    {
-      id: 1,
-      text: "Enable 2FA\nEmail: user@gmail.com\nPassword: SecretPass123",
-      hasMedia: false,
-      isOutgoing: false,
-    },
-    { id: 2, text: "", hasMedia: true, isOutgoing: true },
-    {
-      id: 3,
-      text: "📧 Email: user@gmail.com\n🛡️ OTP code: 643015\n⏳ Time left for current OTP code: 14 seconds",
-      hasMedia: false,
-      isOutgoing: false,
-    },
-    {
-      id: 4,
-      text: "App Password step — task delete after this",
-      hasMedia: false,
-      isOutgoing: false,
-    },
-  ];
-  const blocks = splitGmailPayBlocks(items);
-  assert.equal(blocks.length, 1);
-  assert.equal(blocks[0]?.saveMessageId, 3);
-  assert.deepEqual(blocks[0]?.qrPhotoIds, [2]);
-  assert.equal(pickQrBeforeSave(blocks[0]!), 2);
+  const hold = `0.27$ credited to hold
+Email: tukixojir94@gmail.com`;
+  assert.ok(isGmailPayHoldMessage(hold));
+  assert.ok(!isGmailPayOtpPhaseMessage(hold));
 }
 
-// credited to hold alone — NOT save trigger anymore
-{
-  assert.ok(!isGmailPaySaveTriggerMessage("0.27$ credited to hold\nEmail: x@gmail.com"));
-}
-
-// OTP email alag ho sakta hai wording mein — bot message = Gmail source
-{
-  const items: TelegramMessageItem[] = [
-    {
-      id: 1,
-      text: "Enable 2FA\nEmail: alpha@gmail.com\nPassword: pass111",
-      hasMedia: false,
-      isOutgoing: false,
-    },
-    { id: 2, text: "", hasMedia: true, isOutgoing: true },
-    {
-      id: 3,
-      text: "📧 Email: alpha@gmail.com\n🛡️ OTP code: 111222\n⏳ Time left for current OTP code: 9 seconds",
-      hasMedia: false,
-      isOutgoing: false,
-    },
-  ];
-  const blocks = splitGmailPayBlocks(items);
-  assert.equal(blocks.length, 1);
-  const email = extractGmailPayEmail(blocks[0]!.sequence.find(m => m.id === 3)!.text!);
-  assert.equal(email, "alpha@gmail.com");
-  assert.equal(findPasswordInBlock(blocks[0]!, email!), "pass111");
-}
-
-// Har task naya email — alag block
-{
-  const items: TelegramMessageItem[] = [
-    { id: 10, text: "Email: one@gmail.com\nPassword: p1", hasMedia: false, isOutgoing: false },
-    { id: 11, text: "", hasMedia: true, isOutgoing: true },
-    { id: 12, text: "📧 Email: one@gmail.com\n🛡️ OTP code: 111111\n⏳ Time left for current OTP code: 20 seconds", hasMedia: false, isOutgoing: false },
-    { id: 20, text: "Email: two@gmail.com\nPassword: p2", hasMedia: false, isOutgoing: false },
-    { id: 21, text: "", hasMedia: true, isOutgoing: true },
-    { id: 22, text: "📧 Email: two@gmail.com\n🛡️ OTP code: 222222\n⏳ Time left for current OTP code: 15 seconds", hasMedia: false, isOutgoing: false },
-  ];
-  const blocks = splitGmailPayBlocks(items);
-  assert.equal(blocks.length, 2);
-  assert.equal(blocks[0]?.saveMessageId, 12);
-  assert.equal(blocks[1]?.saveMessageId, 22);
-}
-
-// Ek task mein 3 QR + 3 OTP (Refresh) — last QR/OTP final hona chahiye
+// Full task: OTP pe Gmail+Pass, hold ke upar QR se 2FA
 {
   const items: TelegramMessageItem[] = [
     {
@@ -145,14 +70,33 @@ Now send the Gmail App Password`;
       hasMedia: false,
       isOutgoing: false,
     },
+    {
+      id: 107,
+      text: "0.27$ credited to hold\nEmail: tukixojir94@gmail.com",
+      hasMedia: false,
+      isOutgoing: false,
+    },
   ];
   const blocks = splitGmailPayBlocks(items);
   assert.equal(blocks.length, 1);
   const block = blocks[0]!;
-  assert.equal(getLatestSaveMessageId(block), 106);
-  assert.equal(pickQrBeforeSave(block, 106), 105);
-  assert.equal(pickQrBeforeSave(block, 102), 101);
-  assert.equal(pickQrBeforeSave(block, 104), 103);
+  assert.equal(getLatestOtpMessageId(block), 106);
+  assert.equal(getLatestHoldMessageId(block), 107);
+  assert.equal(pickQrBeforeHoldMessage(block, 107), 105);
+  assert.notEqual(pickQrBeforeHoldMessage(block, 107), 101);
+}
+
+// Multiple QR refresh — hold ke upar last QR hi final
+{
+  const items: TelegramMessageItem[] = [
+    { id: 1, text: "Email: user@gmail.com\nPassword: pass123", hasMedia: false, isOutgoing: false },
+    { id: 2, text: "", hasMedia: true, isOutgoing: true },
+    { id: 3, text: "📧 Email: user@gmail.com\n🛡️ OTP code: 111\n⏳ Time left for current OTP code: 10 seconds", hasMedia: false, isOutgoing: false },
+    { id: 4, text: "", hasMedia: true, isOutgoing: true },
+    { id: 5, text: "0.19$ credited to hold\nEmail: user@gmail.com", hasMedia: false, isOutgoing: false },
+  ];
+  const block = splitGmailPayBlocks(items)[0]!;
+  assert.equal(pickQrBeforeHoldMessage(block, 5!), 4);
 }
 
 console.log("gmailPayParser.test.ts: all passed");

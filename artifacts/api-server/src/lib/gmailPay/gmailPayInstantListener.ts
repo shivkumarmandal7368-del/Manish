@@ -7,7 +7,10 @@ import { messageText } from "../telegramMessageParser.js";
 import { buildGmailPayClient } from "./gmailPayAuthService.js";
 import { GMAIL_PAY_BOT_USERNAME } from "./gmailPayConstants.js";
 import { isAccountLoggedIn, listGmailPayAccounts } from "./gmailPayAccountStore.js";
-import { isGmailPaySaveTriggerMessage } from "./gmailPayParser.js";
+import {
+  isGmailPayHoldMessage,
+  isGmailPayOtpPhaseMessage,
+} from "./gmailPayParser.js";
 import { pollGmailPayAccount } from "./gmailPayService.js";
 import { loadLiveSaveEnabled } from "./gmailPayStore.js";
 
@@ -36,13 +39,15 @@ function attachSafeErrorHandler(client: TelegramClient, accountId: string): void
   };
 }
 
-async function handleOtpMessage(
+async function handleInstantMessage(
   accountId: string,
   entry: ListenerEntry,
   messageId: number,
   text: string,
 ): Promise<void> {
-  if (!isGmailPaySaveTriggerMessage(text)) return;
+  const isOtp = isGmailPayOtpPhaseMessage(text);
+  const isHold = isGmailPayHoldMessage(text);
+  if (!isOtp && !isHold) return;
   if (entry.recentTriggerIds.has(messageId)) return;
   entry.recentTriggerIds.add(messageId);
   if (entry.recentTriggerIds.size > 200) {
@@ -54,7 +59,10 @@ async function handleOtpMessage(
 
   entry.saving = true;
   try {
-    logger.info({ accountId, messageId }, "Gmail Pay OTP message — instant save");
+    logger.info(
+      { accountId, messageId, phase: isHold ? "hold-2fa" : "otp-credentials" },
+      "Gmail Pay message — instant save",
+    );
     const result = await pollGmailPayAccount(accountId, { client: entry.client });
     if (result.appended > 0) {
       logger.info(
@@ -91,7 +99,7 @@ async function startListenerForAccount(accountId: string): Promise<void> {
         const text = messageText(event.message);
         const messageId = event.message.id ?? 0;
         if (!messageId || !text) return;
-        void handleOtpMessage(accountId, entry, messageId, text);
+        void handleInstantMessage(accountId, entry, messageId, text);
       } catch (err) {
         logger.warn({ err, accountId }, "Gmail Pay listener handler error");
       }

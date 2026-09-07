@@ -351,7 +351,7 @@ export function GmailPaySave() {
             LIVE SAVE ON — {loggedInCount} Telegram · {totalRows} rows · OTP instant save
           </p>
           <p className="text-[10px] font-mono text-green-200/70 mt-1">
-            OTP + time left message aate hi turant save. Backup scan har {pollIntervalSec}s.
+            OTP + time left → Gmail + Pass save · Credit to hold → QR upar se 2FA
             {listenerCount > 0 ? ` · ${listenerCount} listener active` : ""}
           </p>
         </div>
@@ -500,7 +500,7 @@ export function GmailPaySave() {
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
           <Save className="w-3 h-3 inline mr-1" />
-          <strong>START ek baar</strong> dabao — OTP message par instant save + har {pollIntervalSec}s backup scan.
+          <strong>START ek baar</strong> — OTP par Gmail+Pass save, app password ke baad &quot;credited to hold&quot; par uske upar wale QR se 2FA.
           Site band karo tab bhi server par chalega (Replit API chalu ho).
           <br />
           <span className="text-muted-foreground/80">API offline? Replit Run dabao — shell band mat karo.</span>

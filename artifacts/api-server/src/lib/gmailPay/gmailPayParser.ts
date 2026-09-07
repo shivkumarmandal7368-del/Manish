@@ -14,8 +14,8 @@ export type GmailPayTaskBlock = {
   qrPhotoIds: number[];
   textParts: string[];
   sequence: TelegramMessageItem[];
-  /** QR ke baad bot ka OTP message — save yahi pe */
   saveMessageId?: number;
+  holdMessageId?: number;
 };
 
 const GMAIL_RE = /([a-zA-Z0-9._%+\-]+@(?:gmail\.com|googlemail\.com))/i;
@@ -29,10 +29,11 @@ const PASSWORD_LINE =
 const REGISTER_TASK_RE = /register\s+account\s+and\s+get/i;
 const ENABLE_2FA_TASK_RE = /enable\s+2fa\s+for\s+this\s+account/i;
 
-/** QR ke turant baad: "OTP code: 643015" + "Time left for current OTP code" */
 const OTP_CODE_RE = /otp\s*code\s*:\s*(\d{4,8})/i;
 const OTP_TIME_LEFT_RE =
   /time\s+left\s+(?:for\s+)?(?:current\s+)?otp\s*code?/i;
+
+const HOLD_MESSAGE_RE = /credit(?:ed)?\s+to\s+hold/i;
 
 export function extractGmailPayEmail(text: string): string | null {
   const line = text.match(EMAIL_LINE);
@@ -52,7 +53,6 @@ export function extractGmailPayPassword(text: string): string | null {
   return null;
 }
 
-/** Task block mein is email ka password dhoondo — OTP wale email se match */
 export function findPasswordInBlock(block: GmailPayTaskBlock, targetEmail: string): string | null {
   for (const part of block.textParts) {
     const partEmail = extractGmailPayEmail(part);
@@ -71,12 +71,20 @@ export function isGmailPayTaskStart(text: string): boolean {
   return false;
 }
 
-/** QR dene ke baad OTP + time left = turant save (app password se pehle) */
-export function isGmailPaySaveTriggerMessage(text: string): boolean {
+/** Phase 1: OTP + time left → Gmail + Pass save (2FA baad mein) */
+export function isGmailPayOtpPhaseMessage(text: string): boolean {
   if (!OTP_CODE_RE.test(text)) return false;
   if (!OTP_TIME_LEFT_RE.test(text)) return false;
   return Boolean(extractGmailPayEmail(text));
 }
+
+/** Phase 2: reward credited to hold → QR upar se 2FA save */
+export function isGmailPayHoldMessage(text: string): boolean {
+  return HOLD_MESSAGE_RE.test(text);
+}
+
+/** @deprecated alias */
+export const isGmailPaySaveTriggerMessage = isGmailPayOtpPhaseMessage;
 
 export function parseFieldsFromText(text: string): {
   email?: string;
@@ -87,7 +95,25 @@ export function parseFieldsFromText(text: string): {
   return { email, password };
 }
 
-/** Gmail Pay blocks — task → user QR → OTP/time-left message */
+export function resolveBlockEmail(block: GmailPayTaskBlock, hintText?: string): string | null {
+  if (hintText) {
+    const fromHint = extractGmailPayEmail(hintText);
+    if (fromHint) return fromHint;
+  }
+  for (let i = block.sequence.length - 1; i >= 0; i--) {
+    const text = block.sequence[i]?.text ?? "";
+    if (text && isGmailPayOtpPhaseMessage(text)) {
+      const e = extractGmailPayEmail(text);
+      if (e) return e;
+    }
+  }
+  for (const part of block.textParts) {
+    const e = extractGmailPayEmail(part);
+    if (e) return e;
+  }
+  return null;
+}
+
 export function splitGmailPayBlocks(items: TelegramMessageItem[]): GmailPayTaskBlock[] {
   const sorted = [...items].sort((a, b) => a.id - b.id);
   const blocks: GmailPayTaskBlock[] = [];
@@ -132,8 +158,11 @@ export function splitGmailPayBlocks(items: TelegramMessageItem[]): GmailPayTaskB
       current.qrPhotoIds.push(item.id);
     }
 
-    if (text && isGmailPaySaveTriggerMessage(text)) {
+    if (text && isGmailPayOtpPhaseMessage(text)) {
       current.saveMessageId = item.id;
+    }
+    if (text && isGmailPayHoldMessage(text)) {
+      current.holdMessageId = item.id;
     }
   }
 
@@ -141,40 +170,59 @@ export function splitGmailPayBlocks(items: TelegramMessageItem[]): GmailPayTaskB
   return blocks;
 }
 
-/** Block mein sab OTP save triggers — last wala final (Refresh OTP / naya QR) */
-export function getLatestSaveMessageId(block: GmailPayTaskBlock): number | null {
+export function getLatestOtpMessageId(block: GmailPayTaskBlock): number | null {
   let latest: number | null = null;
   for (const item of block.sequence) {
     const text = item.text ?? "";
-    if (text && isGmailPaySaveTriggerMessage(text)) {
+    if (text && isGmailPayOtpPhaseMessage(text)) {
       latest = item.id;
     }
   }
   return latest;
 }
 
-/** Save trigger se pehle ka last QR = sahi 2FA secret (us OTP cycle ka) */
-export function pickQrBeforeSave(block: GmailPayTaskBlock, saveMessageId?: number): number | null {
-  const targetSaveId = saveMessageId ?? block.saveMessageId ?? getLatestSaveMessageId(block);
-  if (block.qrPhotoIds.length === 0 || !targetSaveId) return null;
+/** @deprecated */
+export const getLatestSaveMessageId = getLatestOtpMessageId;
 
-  const saveIdx = block.sequence.findIndex(m => m.id === targetSaveId);
-  if (saveIdx < 0) return block.qrPhotoIds.at(-1) ?? null;
-
-  const beforeSave = block.qrPhotoIds.filter(qrId => {
-    const qrIdx = block.sequence.findIndex(m => m.id === qrId);
-    return qrIdx >= 0 && qrIdx < saveIdx;
-  });
-
-  return beforeSave.at(-1) ?? null;
+export function getLatestHoldMessageId(block: GmailPayTaskBlock): number | null {
+  let latest: number | null = null;
+  for (const item of block.sequence) {
+    const text = item.text ?? "";
+    if (text && isGmailPayHoldMessage(text)) {
+      latest = item.id;
+    }
+  }
+  return block.holdMessageId ?? latest;
 }
+
+/** Credit-to-hold ke turant upar wala user QR = final sahi 2FA */
+export function pickQrBeforeHoldMessage(block: GmailPayTaskBlock, holdMessageId: number): number | null {
+  const holdIdx = block.sequence.findIndex(m => m.id === holdMessageId);
+  if (holdIdx <= 0) return null;
+
+  for (let i = holdIdx - 1; i >= 0; i--) {
+    const item = block.sequence[i];
+    if (item?.isOutgoing && item.hasMedia) return item.id;
+  }
+  return null;
+}
+
+/** @deprecated */
+export function pickQrBeforeSave(block: GmailPayTaskBlock, saveMessageId?: number): number | null {
+  const holdId = saveMessageId ?? getLatestHoldMessageId(block);
+  if (holdId) return pickQrBeforeHoldMessage(block, holdId);
+  return block.qrPhotoIds.at(-1) ?? null;
+}
+
+/** @deprecated alias */
+export const pickQrBeforeHold = pickQrBeforeHoldMessage;
 
 export type GmailPayImageDownloader = (messageId: number) => Promise<Buffer | null>;
 
 /**
- * Gmail Pay — sirf 3 cheez save: Gmail, Pass, QR se 2FA secret.
- * Bot ka OTP message (har task alag email/code) = Gmail source of truth.
- * Password task block se. QR se 2FA secret.
+ * Gmail Pay two-phase save:
+ * 1) OTP message → Gmail + Pass (app password se pehle backup)
+ * 2) Credit to hold → QR upar se 2FA secret (final sahi QR)
  */
 export async function parseGmailPayTasks(
   items: TelegramMessageItem[],
@@ -187,34 +235,49 @@ export async function parseGmailPayTasks(
   const { extractTwoFaFromQrImage } = await import("../telegramQr.js");
 
   for (const block of blocks) {
-    const saveMessageId = getLatestSaveMessageId(block);
-    if (!saveMessageId) continue;
-    // Har naye OTP (Refresh / naya QR) par dubara save — pehle wala skip mat karo
-    if (processedIds.has(saveMessageId)) continue;
+    const holdMessageId = getLatestHoldMessageId(block);
+    const otpMessageId = getLatestOtpMessageId(block);
 
-    const saveMsg = block.sequence.find(m => m.id === saveMessageId);
-    const email = saveMsg?.text ? extractGmailPayEmail(saveMsg.text) : null;
-    if (!email) continue;
+    // Phase 2 first — agar hold + QR ready ho to ek saath poora row
+    if (holdMessageId && !processedIds.has(holdMessageId)) {
+      const holdMsg = block.sequence.find(m => m.id === holdMessageId);
+      const email = resolveBlockEmail(block, holdMsg?.text);
+      const password = email ? findPasswordInBlock(block, email) : null;
+      const qrId = pickQrBeforeHoldMessage(block, holdMessageId);
 
-    const password = findPasswordInBlock(block, email);
-    if (!password) continue;
+      if (email && password && qrId) {
+        const buffer = await downloadImage(qrId);
+        if (buffer) {
+          const twoFa = await extractTwoFaFromQrImage(buffer);
+          if (twoFa) {
+            rows.push({
+              email,
+              password,
+              twoFa,
+              completionMessageId: holdMessageId,
+              messageIds: [...new Set([...block.messageIds, holdMessageId, qrId])],
+            });
+          }
+        }
+      }
+    }
 
-    const qrId = pickQrBeforeSave(block, saveMessageId);
-    if (!qrId) continue;
+    // Phase 1: OTP → Gmail + Pass (2FA baad mein hold se aayega)
+    if (otpMessageId && !processedIds.has(otpMessageId)) {
+      const otpMsg = block.sequence.find(m => m.id === otpMessageId);
+      const email = resolveBlockEmail(block, otpMsg?.text);
+      const password = email ? findPasswordInBlock(block, email) : null;
 
-    const buffer = await downloadImage(qrId);
-    if (!buffer) continue;
-
-    const twoFa = await extractTwoFaFromQrImage(buffer);
-    if (!twoFa) continue;
-
-    rows.push({
-      email,
-      password,
-      twoFa,
-      completionMessageId: saveMessageId,
-      messageIds: [...new Set([...block.messageIds, saveMessageId, qrId])],
-    });
+      if (email && password) {
+        rows.push({
+          email,
+          password,
+          twoFa: "",
+          completionMessageId: otpMessageId,
+          messageIds: [...new Set([...block.messageIds, otpMessageId])],
+        });
+      }
+    }
   }
 
   return rows;
@@ -228,7 +291,3 @@ export function parseGmailPayCompletions(
 ): GmailPayParsedRow[] {
   return [];
 }
-
-// Back-compat aliases for tests
-export const isGmailPayHoldMessage = isGmailPaySaveTriggerMessage;
-export const pickQrBeforeHold = pickQrBeforeSave;

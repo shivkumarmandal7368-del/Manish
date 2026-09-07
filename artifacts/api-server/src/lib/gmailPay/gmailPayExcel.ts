@@ -67,8 +67,10 @@ export async function upsertGmailPayRows(accountId: string, newRows: GmailPayRow
   let changed = 0;
   for (const row of newRows) {
     const key = row.email.toLowerCase();
-    const next = [row.email, row.password, row.twoFa, row.savedAt];
     const prev = byEmail.get(key);
+    const mergedTwoFa = row.twoFa || (prev?.[2] ?? "");
+    const mergedPass = row.password || (prev?.[1] ?? "");
+    const next = [row.email, mergedPass, mergedTwoFa, row.savedAt];
     if (!prev || prev[1] !== next[1] || prev[2] !== next[2]) {
       changed++;
     }
