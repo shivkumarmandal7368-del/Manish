@@ -1,7 +1,14 @@
-import { loadConfig, loadSession, loadAuthState } from "../telegramStore.js";
+import { loadConfig, loadSession, loadAuthState, saveConfig } from "../telegramStore.js";
+import { saveTelegramConfig } from "../telegramService.js";
 import { getTelegramLibs, type TelegramClient } from "../telegramLoader.js";
 import { safeDisconnect } from "../telegramErrors.js";
 import { toMessageItems } from "../telegramMessageParser.js";
+import {
+  GMAIL_PAY_BOT_USERNAME,
+  GMAIL_PAY_DEFAULT_API_HASH,
+  GMAIL_PAY_DEFAULT_API_ID,
+  GMAIL_PAY_PHONE_PREFIX,
+} from "./gmailPayConstants.js";
 import {
   appendGmailPayProcessedIds,
   appendSavedEmails,
@@ -20,14 +27,46 @@ import { GMAIL_PAY_PARSER_VERSION } from "./gmailPayParserVersion.js";
 
 const POLL_MESSAGE_LIMIT = 500;
 
+/** Bot + API credentials set karo. Farmer bot ka chatTarget overwrite nahi hota. */
+export async function ensureGmailPaySetup(): Promise<{ chatTarget: string }> {
+  await saveGmailPayConfig({ chatTarget: GMAIL_PAY_BOT_USERNAME });
+  const existing = await loadConfig();
+  await saveConfig({
+    apiId: existing?.apiId ?? GMAIL_PAY_DEFAULT_API_ID,
+    apiHash: existing?.apiHash ?? GMAIL_PAY_DEFAULT_API_HASH,
+    chatTarget: existing?.chatTarget ?? GMAIL_PAY_BOT_USERNAME,
+    ...(existing?.phone ? { phone: existing.phone } : {}),
+  });
+  return { chatTarget: GMAIL_PAY_BOT_USERNAME };
+}
+
+export async function prepareGmailPayLogin(phoneDigits: string): Promise<{ phone: string }> {
+  const digits = String(phoneDigits).replace(/\D/g, "");
+  if (!/^\d{10}$/.test(digits)) {
+    throw new Error("10 digit mobile number daalo (sirf number, +91 alag se hai)");
+  }
+  const phone = `${GMAIL_PAY_PHONE_PREFIX}${digits}`;
+  await ensureGmailPaySetup();
+  const existing = await loadConfig();
+  if (!existing) throw new Error("Gmail Pay setup fail — dubara try karo");
+  await saveTelegramConfig({
+    apiId: existing.apiId,
+    apiHash: existing.apiHash,
+    chatTarget: existing.chatTarget,
+    phone,
+  });
+  return { phone };
+}
+
 async function buildSharedClient(): Promise<TelegramClient> {
+  await ensureGmailPaySetup();
   const config = await loadConfig();
-  if (!config) throw new Error("Pehle TELEGRAM → EXCEL mein login karo (API ID/Hash + SEND CODE)");
+  if (!config) throw new Error("Gmail Pay setup fail — page refresh karo");
 
   const authState = await loadAuthState();
   const session = await loadSession();
   if (authState.step !== "ready" || !session) {
-    throw new Error("Telegram login pending — TELEGRAM → EXCEL tab se login complete karo");
+    throw new Error("Telegram login pending — Gmail Pay section se SEND CODE karo");
   }
 
   const { TelegramClient, StringSession } = getTelegramLibs();
@@ -42,6 +81,7 @@ async function buildSharedClient(): Promise<TelegramClient> {
 }
 
 export async function getGmailPayStatus() {
+  await ensureGmailPaySetup();
   const gpConfig = await loadGmailPayConfig();
   const tgConfig = await loadConfig();
   const authState = await loadAuthState();
@@ -56,8 +96,11 @@ export async function getGmailPayStatus() {
   return {
     parserVersion: GMAIL_PAY_PARSER_VERSION,
     configured: Boolean(gpConfig?.chatTarget),
-    chatTarget: gpConfig?.chatTarget ?? null,
+    chatTarget: gpConfig?.chatTarget ?? GMAIL_PAY_BOT_USERNAME,
+    botUsername: GMAIL_PAY_BOT_USERNAME,
     telegramReady: authState.step === "ready" && session.length > 0,
+    authStep: authState.step,
+    phone: tgConfig?.phone ?? null,
     excelRowCount: preview.total,
     processedMessageCount: processedCount,
     recentRows: preview.rows,

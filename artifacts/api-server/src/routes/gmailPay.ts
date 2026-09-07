@@ -1,7 +1,9 @@
 import { Router, type IRouter } from "express";
 import {
+  ensureGmailPaySetup,
   getGmailPayStatus,
   pollGmailPayAndSave,
+  prepareGmailPayLogin,
   resetGmailPaySave,
   saveGmailPayBotConfig,
 } from "../lib/gmailPay/gmailPayService.js";
@@ -15,6 +17,31 @@ router.get("/gmail-pay/status", async (_req, res) => {
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });
+  }
+});
+
+router.post("/gmail-pay/init", async (_req, res) => {
+  try {
+    const result = await ensureGmailPaySetup();
+    res.json({ ok: true, ...result });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ error: message });
+  }
+});
+
+router.post("/gmail-pay/prepare-login", async (req, res) => {
+  const { phoneDigits } = req.body ?? {};
+  if (!phoneDigits) {
+    res.status(400).json({ error: "10 digit phone number required (phoneDigits)" });
+    return;
+  }
+  try {
+    const result = await prepareGmailPayLogin(String(phoneDigits));
+    res.json({ ok: true, ...result });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: message });
   }
 });
 
