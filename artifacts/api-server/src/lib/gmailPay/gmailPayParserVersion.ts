@@ -1,2 +1,2 @@
 /** Bump when Gmail Pay parser changes */
-export const GMAIL_PAY_PARSER_VERSION = 3;
+export const GMAIL_PAY_PARSER_VERSION = 4;

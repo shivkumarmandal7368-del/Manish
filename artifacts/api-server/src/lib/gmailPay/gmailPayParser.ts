@@ -52,6 +52,17 @@ export function extractGmailPayPassword(text: string): string | null {
   return null;
 }
 
+/** Task block mein is email ka password dhoondo — OTP wale email se match */
+export function findPasswordInBlock(block: GmailPayTaskBlock, targetEmail: string): string | null {
+  for (const part of block.textParts) {
+    const partEmail = extractGmailPayEmail(part);
+    const partPass = extractGmailPayPassword(part);
+    if (!partPass) continue;
+    if (!partEmail || partEmail === targetEmail) return partPass;
+  }
+  return extractGmailPayPassword(block.textParts.join("\n"));
+}
+
 export function isGmailPayTaskStart(text: string): boolean {
   const email = extractGmailPayEmail(text);
   const password = extractGmailPayPassword(text);
@@ -150,7 +161,8 @@ export type GmailPayImageDownloader = (messageId: number) => Promise<Buffer | nu
 
 /**
  * Gmail Pay — sirf 3 cheez save: Gmail, Pass, QR se 2FA secret.
- * QR ke baad OTP/time-left message aate hi save (app password se pehle, task delete se pehle).
+ * Bot ka OTP message (har task alag email/code) = Gmail source of truth.
+ * Password task block se. QR se 2FA secret.
  */
 export async function parseGmailPayTasks(
   items: TelegramMessageItem[],
@@ -167,14 +179,12 @@ export async function parseGmailPayTasks(
     if (processedIds.has(block.taskMessageId)) continue;
     if (!block.saveMessageId) continue;
 
-    const combined = block.textParts.join("\n");
-    const email = extractGmailPayEmail(combined);
-    const password = extractGmailPayPassword(combined);
-    if (!email || !password) continue;
-
     const saveMsg = block.sequence.find(m => m.id === block.saveMessageId);
-    const saveEmail = saveMsg?.text ? extractGmailPayEmail(saveMsg.text) : null;
-    if (saveEmail && saveEmail !== email) continue;
+    const email = saveMsg?.text ? extractGmailPayEmail(saveMsg.text) : null;
+    if (!email) continue;
+
+    const password = findPasswordInBlock(block, email);
+    if (!password) continue;
 
     const qrId = pickQrBeforeSave(block);
     if (!qrId) continue;

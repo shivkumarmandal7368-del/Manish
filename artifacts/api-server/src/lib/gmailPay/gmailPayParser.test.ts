@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   extractGmailPayEmail,
   extractGmailPayPassword,
+  findPasswordInBlock,
   isGmailPaySaveTriggerMessage,
   isGmailPayTaskStart,
   pickQrBeforeSave,
@@ -71,6 +72,46 @@ Now send the Gmail App Password`;
 // credited to hold alone — NOT save trigger anymore
 {
   assert.ok(!isGmailPaySaveTriggerMessage("0.27$ credited to hold\nEmail: x@gmail.com"));
+}
+
+// OTP email alag ho sakta hai wording mein — bot message = Gmail source
+{
+  const items: TelegramMessageItem[] = [
+    {
+      id: 1,
+      text: "Enable 2FA\nEmail: alpha@gmail.com\nPassword: pass111",
+      hasMedia: false,
+      isOutgoing: false,
+    },
+    { id: 2, text: "", hasMedia: true, isOutgoing: true },
+    {
+      id: 3,
+      text: "📧 Email: alpha@gmail.com\n🛡️ OTP code: 111222\n⏳ Time left for current OTP code: 9 seconds",
+      hasMedia: false,
+      isOutgoing: false,
+    },
+  ];
+  const blocks = splitGmailPayBlocks(items);
+  assert.equal(blocks.length, 1);
+  const email = extractGmailPayEmail(blocks[0]!.sequence.find(m => m.id === 3)!.text!);
+  assert.equal(email, "alpha@gmail.com");
+  assert.equal(findPasswordInBlock(blocks[0]!, email!), "pass111");
+}
+
+// Har task naya email — alag block
+{
+  const items: TelegramMessageItem[] = [
+    { id: 10, text: "Email: one@gmail.com\nPassword: p1", hasMedia: false, isOutgoing: false },
+    { id: 11, text: "", hasMedia: true, isOutgoing: true },
+    { id: 12, text: "📧 Email: one@gmail.com\n🛡️ OTP code: 111111\n⏳ Time left for current OTP code: 20 seconds", hasMedia: false, isOutgoing: false },
+    { id: 20, text: "Email: two@gmail.com\nPassword: p2", hasMedia: false, isOutgoing: false },
+    { id: 21, text: "", hasMedia: true, isOutgoing: true },
+    { id: 22, text: "📧 Email: two@gmail.com\n🛡️ OTP code: 222222\n⏳ Time left for current OTP code: 15 seconds", hasMedia: false, isOutgoing: false },
+  ];
+  const blocks = splitGmailPayBlocks(items);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0]?.saveMessageId, 12);
+  assert.equal(blocks[1]?.saveMessageId, 22);
 }
 
 console.log("gmailPayParser.test.ts: all passed");
