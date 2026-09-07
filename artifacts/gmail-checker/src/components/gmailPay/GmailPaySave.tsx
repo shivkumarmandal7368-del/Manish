@@ -28,6 +28,9 @@ type GmailPayStatus = {
   botUsername?: string;
   activeAccountId: string | null;
   activeLoggedIn: boolean;
+  liveSaveEnabled: boolean;
+  loggedInCount: number;
+  totalExcelRows: number;
   telegramReady: boolean;
   accounts: GmailPayAccount[];
   excelRowCount: number;
@@ -48,14 +51,12 @@ export function GmailPaySave() {
   const [phoneDigits, setPhoneDigits] = useState("");
   const [code, setCode] = useState("");
   const [telegramPassword, setTelegramPassword] = useState("");
-  const [watching, setWatching] = useState(false);
   const [polling, setPolling] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [uiLogs, setUiLogs] = useState<string[]>([]);
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollingRef = useRef(false);
   const initDoneRef = useRef(false);
 
@@ -226,12 +227,45 @@ export function GmailPaySave() {
       });
       const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setWatching(false);
       setInfo("Logout ho gaya");
       pushLog(setUiLogs, `Logout ${accountId.slice(-4)}`);
       await refreshStatus();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Logout failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const startLiveSave = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const res = await apiFetch("/api/gmail-pay/live-save/start", { method: "POST" });
+      const data = await parseApiJson<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setInfo(data.message ?? "LIVE SAVE ON — sab Telegram monitor ho rahe hain");
+      pushLog(setUiLogs, "LIVE SAVE START — server hamesha save karega jab tak STOP na dabao");
+      await refreshStatus();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Start failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const stopLiveSave = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const res = await apiFetch("/api/gmail-pay/live-save/stop", { method: "POST" });
+      const data = await parseApiJson<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setInfo(data.message ?? "LIVE SAVE OFF");
+      pushLog(setUiLogs, "LIVE SAVE STOP");
+      await refreshStatus();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Stop failed");
     } finally {
       setLoading(false);
     }
@@ -244,19 +278,18 @@ export function GmailPaySave() {
     try {
       const res = await apiFetch("/api/gmail-pay/poll", { method: "POST", timeoutMs: 120_000 });
       const data = await parseApiJson<{
-        appended?: number;
-        scanned?: number;
-        excelRowCount?: number;
-        accountId?: string;
+        totalAppended?: number;
+        accountsPolled?: number;
+        results?: Array<{ accountId: string; appended: number; excelRowCount: number; error?: string }>;
         error?: string;
       }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
 
-      if ((data.appended ?? 0) > 0) {
-        setInfo(`+${data.appended} save (total ${data.excelRowCount ?? 0}) — TG ••••${(data.accountId ?? "").slice(-4)}`);
-        pushLog(setUiLogs, `Saved +${data.appended} (total=${data.excelRowCount ?? 0})`);
+      if ((data.totalAppended ?? 0) > 0) {
+        setInfo(`+${data.totalAppended} save — ${data.accountsPolled ?? 0} Telegram scan`);
+        pushLog(setUiLogs, `Saved +${data.totalAppended} across ${data.accountsPolled ?? 0} accounts`);
       } else {
-        pushLog(setUiLogs, `Poll OK — naya task nahi (scanned=${data.scanned ?? 0})`);
+        pushLog(setUiLogs, `Poll OK — ${data.accountsPolled ?? 0} accounts, koi naya task nahi`);
       }
       setError("");
       await refreshStatus();
@@ -272,18 +305,9 @@ export function GmailPaySave() {
 
   useEffect(() => {
     void initGmailPay().then(() => refreshStatus());
+    const timer = window.setInterval(() => { void refreshStatus(); }, 12_000);
+    return () => window.clearInterval(timer);
   }, [initGmailPay, refreshStatus]);
-
-  useEffect(() => {
-    if (!watching) {
-      if (pollRef.current) clearInterval(pollRef.current);
-      pollRef.current = null;
-      return;
-    }
-    void pollOnce();
-    pollRef.current = setInterval(() => { void pollOnce(); }, POLL_MS);
-    return () => { if (pollRef.current) clearInterval(pollRef.current); };
-  }, [watching, pollOnce]);
 
   const downloadExcel = () => {
     const id = status?.activeAccountId;
@@ -309,20 +333,22 @@ export function GmailPaySave() {
   };
 
   const rowCount = status?.excelRowCount ?? 0;
-  const loggedIn = status?.activeLoggedIn ?? false;
+  const liveSaveOn = status?.liveSaveEnabled ?? false;
+  const loggedInCount = status?.loggedInCount ?? 0;
+  const totalRows = status?.totalExcelRows ?? 0;
   const accounts = status?.accounts ?? [];
   const activeAccount = accounts.find(a => a.isActive);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      {loggedIn && activeAccount && (
+      {liveSaveOn && loggedInCount > 0 && (
         <div className="lg:col-span-3 rounded-lg border border-green-500/50 bg-green-500/10 p-3">
           <p className="text-sm font-mono text-green-300 font-semibold flex items-center gap-2">
             <span className="inline-block w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-            Active: {activeAccount.label} · @{GMAIL_PAY_BOT} · {rowCount} rows saved
+            LIVE SAVE ON — {loggedInCount} Telegram monitor · {totalRows} total rows · har {POLL_MS / 1000}s auto save
           </p>
           <p className="text-[10px] font-mono text-green-200/70 mt-1">
-            TELEGRAM → EXCEL alag hai — ye sirf Gmail Pay. Login logout tak save rahega.
+            Server par chal raha hai — tab band karo tab bhi save. Sirf STOP ya sab logout se band hoga.
           </p>
         </div>
       )}
@@ -337,7 +363,7 @@ export function GmailPaySave() {
           </CardHeader>
           <CardContent className="space-y-3">
             <p className="text-[10px] text-muted-foreground font-mono leading-relaxed">
-              Ek phone par 2-3 Telegram ho to sab add karo. Har account ka alag Excel save hoga.
+              2-3 Telegram add karo. START ek baar — teeno par auto save. Har account ka alag Excel.
             </p>
             {accounts.length === 0 && !showAddAccount && (
               <p className="text-xs font-mono text-amber-400/90">Koi account nahi — neeche Add Telegram dabao</p>
@@ -439,31 +465,39 @@ export function GmailPaySave() {
 
       <div className="lg:col-span-2 space-y-4">
         <div className="flex flex-wrap gap-2 items-center">
-          <Button
-            onClick={() => setWatching(w => !w)}
-            disabled={!loggedIn || apiOnline === false}
-            className="font-mono"
-            variant={watching ? "destructive" : "default"}
-          >
-            {watching
-              ? <><Pause className="w-4 h-4 mr-2" />STOP LIVE SAVE</>
-              : <><Play className="w-4 h-4 mr-2" />START LIVE SAVE</>}
-          </Button>
-          <Button variant="outline" onClick={() => void pollOnce()} disabled={polling || !loggedIn} className="font-mono">
+          {!liveSaveOn ? (
+            <Button
+              onClick={() => void startLiveSave()}
+              disabled={loggedInCount === 0 || apiOnline === false || loading}
+              className="font-mono"
+            >
+              <Play className="w-4 h-4 mr-2" />START LIVE SAVE (sab Telegram)
+            </Button>
+          ) : (
+            <Button
+              onClick={() => void stopLiveSave()}
+              disabled={loading}
+              className="font-mono"
+              variant="destructive"
+            >
+              <Pause className="w-4 h-4 mr-2" />STOP LIVE SAVE
+            </Button>
+          )}
+          <Button variant="outline" onClick={() => void pollOnce()} disabled={polling || loggedInCount === 0} className="font-mono">
             {polling ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />POLLING...</> : <><RefreshCw className="w-4 h-4 mr-2" />POLL NOW</>}
           </Button>
           <Button variant="outline" onClick={downloadExcel} disabled={rowCount === 0} className="font-mono">
             <Download className="w-4 h-4 mr-2" />DOWNLOAD EXCEL ({rowCount})
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => void resetSave()} disabled={!loggedIn} className="font-mono text-xs text-amber-400">
+          <Button variant="ghost" size="sm" onClick={() => void resetSave()} disabled={loggedInCount === 0} className="font-mono text-xs text-amber-400">
             Reset save
           </Button>
         </div>
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
           <Save className="w-3 h-3 inline mr-1" />
-          Login ek baar → <strong>START LIVE SAVE</strong> → jab tak logout na karo, session + save dono rahenge.
-          Aaj pehla Telegram, kal doosra — account switch karo, uska alag Excel milega.
+          <strong>START ek baar</strong> dabao — server hamesha save karega (teeno Telegram ek saath).
+          Tab/phone band karo tab bhi chalega. Sirf <strong>STOP</strong> ya logout se band.
         </p>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}

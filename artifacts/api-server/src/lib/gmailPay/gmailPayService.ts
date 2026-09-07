@@ -18,12 +18,25 @@ import { buildGmailPayClient } from "./gmailPayAuthService.js";
 import { appendGmailPayRows, clearGmailPayExcel, readGmailPayPreview, readGmailPayExcelBuffer } from "./gmailPayExcel.js";
 import { parseGmailPayCompletions } from "./gmailPayParser.js";
 import { GMAIL_PAY_PARSER_VERSION } from "./gmailPayParserVersion.js";
-import { loadGmailPayConfig, saveGmailPayConfig, type GmailPayConfig } from "./gmailPayStore.js";
+import { loadGmailPayConfig, loadLiveSaveEnabled, saveGmailPayConfig, type GmailPayConfig } from "./gmailPayStore.js";
 
 const POLL_MESSAGE_LIMIT = 500;
 
+export type GmailPayAccountPollResult = {
+  accountId: string;
+  appended: number;
+  parsed: number;
+  scanned: number;
+  excelRowCount: number;
+  error?: string;
+};
+
 export async function ensureGmailPaySetup(): Promise<{ chatTarget: string }> {
-  await saveGmailPayConfig({ chatTarget: GMAIL_PAY_BOT_USERNAME });
+  const existing = await loadGmailPayConfig();
+  await saveGmailPayConfig({
+    chatTarget: GMAIL_PAY_BOT_USERNAME,
+    liveSaveEnabled: existing?.liveSaveEnabled ?? false,
+  });
   return { chatTarget: GMAIL_PAY_BOT_USERNAME };
 }
 
@@ -36,11 +49,21 @@ async function requireActiveAccountId(): Promise<string> {
   return activeId;
 }
 
+async function listLoggedInAccountIds(): Promise<string[]> {
+  const accounts = await listGmailPayAccounts();
+  const ids: string[] = [];
+  for (const account of accounts) {
+    if (await isAccountLoggedIn(account.id)) ids.push(account.id);
+  }
+  return ids;
+}
+
 export async function getGmailPayStatus() {
   await ensureGmailPaySetup();
   const gpConfig = await loadGmailPayConfig();
   const accounts = await listGmailPayAccounts();
   const activeAccountId = await getActiveAccountId();
+  const liveSaveEnabled = await loadLiveSaveEnabled();
 
   const accountStatuses = await Promise.all(
     accounts.map(async (account) => {
@@ -59,6 +82,9 @@ export async function getGmailPayStatus() {
       };
     }),
   );
+
+  const loggedInCount = accountStatuses.filter(a => a.loggedIn).length;
+  const totalExcelRows = accountStatuses.reduce((sum, a) => sum + a.excelRowCount, 0);
 
   let preview = { total: 0, rows: [] as string[][] };
   let processedCount = 0;
@@ -79,7 +105,10 @@ export async function getGmailPayStatus() {
     botUsername: GMAIL_PAY_BOT_USERNAME,
     activeAccountId,
     activeLoggedIn,
-    telegramReady: activeLoggedIn,
+    liveSaveEnabled,
+    loggedInCount,
+    totalExcelRows,
+    telegramReady: loggedInCount > 0,
     accounts: accountStatuses,
     excelRowCount: preview.total,
     processedMessageCount: processedCount,
@@ -98,18 +127,13 @@ export async function switchGmailPayAccount(accountId: string): Promise<void> {
   await setActiveAccountId(accountId);
 }
 
-export async function pollGmailPayAndSave(): Promise<{
-  appended: number;
-  parsed: number;
-  scanned: number;
-  excelRowCount: number;
-  parserVersion: number;
-  accountId: string;
-}> {
+export async function pollGmailPayAccount(accountId: string): Promise<GmailPayAccountPollResult> {
   const gpConfig = await loadGmailPayConfig();
   if (!gpConfig?.chatTarget) throw new Error("Gmail Pay bot setup missing");
+  if (!(await isAccountLoggedIn(accountId))) {
+    throw new Error(`Account ${accountId.slice(-4)} logged out hai`);
+  }
 
-  const accountId = await requireActiveAccountId();
   const client = await buildGmailPayClient(accountId);
 
   try {
@@ -157,16 +181,61 @@ export async function pollGmailPayAndSave(): Promise<{
     const preview = await readGmailPayPreview(accountId, 1);
 
     return {
+      accountId,
       appended,
       parsed: parsedRows.length,
       scanned: messages.length,
       excelRowCount: preview.total,
-      parserVersion: GMAIL_PAY_PARSER_VERSION,
-      accountId,
     };
   } finally {
     await safeDisconnect(client);
   }
+}
+
+/** Sab logged-in Telegram accounts ek saath poll karo */
+export async function pollAllGmailPayAccounts(): Promise<{
+  results: GmailPayAccountPollResult[];
+  totalAppended: number;
+  accountsPolled: number;
+  parserVersion: number;
+}> {
+  const ids = await listLoggedInAccountIds();
+  if (ids.length === 0) {
+    throw new Error("Koi logged-in Telegram account nahi — pehle login karo");
+  }
+
+  const results: GmailPayAccountPollResult[] = [];
+  let totalAppended = 0;
+
+  for (const accountId of ids) {
+    try {
+      const result = await pollGmailPayAccount(accountId);
+      results.push(result);
+      totalAppended += result.appended;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      results.push({
+        accountId,
+        appended: 0,
+        parsed: 0,
+        scanned: 0,
+        excelRowCount: 0,
+        error: message,
+      });
+    }
+  }
+
+  return {
+    results,
+    totalAppended,
+    accountsPolled: ids.length,
+    parserVersion: GMAIL_PAY_PARSER_VERSION,
+  };
+}
+
+/** Manual poll — pehle jaisa single-call compat (sab accounts) */
+export async function pollGmailPayAndSave() {
+  return pollAllGmailPayAccounts();
 }
 
 export async function resetGmailPaySave(accountId?: string): Promise<void> {

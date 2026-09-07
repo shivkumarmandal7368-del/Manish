@@ -3,6 +3,7 @@ import { GMAIL_PAY_DATA_DIR, GMAIL_PAY_PATHS } from "./gmailPayPaths.js";
 
 export type GmailPayConfig = {
   chatTarget: string;
+  liveSaveEnabled?: boolean;
 };
 
 async function ensureDir(): Promise<void> {
@@ -26,11 +27,29 @@ async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
 export async function loadGmailPayConfig(): Promise<GmailPayConfig | null> {
   const data = await readJsonFile<Partial<GmailPayConfig> | null>(GMAIL_PAY_PATHS.config, null);
   if (!data?.chatTarget) return null;
-  return { chatTarget: String(data.chatTarget).trim().replace(/^@/, "") };
+  return {
+    chatTarget: String(data.chatTarget).trim().replace(/^@/, ""),
+    liveSaveEnabled: Boolean(data.liveSaveEnabled),
+  };
 }
 
 export async function saveGmailPayConfig(config: GmailPayConfig): Promise<void> {
+  const existing = await readJsonFile<Partial<GmailPayConfig> | null>(GMAIL_PAY_PATHS.config, null);
   await writeJsonFile(GMAIL_PAY_PATHS.config, {
     chatTarget: config.chatTarget.trim().replace(/^@/, ""),
+    liveSaveEnabled: config.liveSaveEnabled ?? existing?.liveSaveEnabled ?? false,
+  });
+}
+
+export async function loadLiveSaveEnabled(): Promise<boolean> {
+  const config = await loadGmailPayConfig();
+  return Boolean(config?.liveSaveEnabled);
+}
+
+export async function setLiveSaveEnabled(enabled: boolean): Promise<void> {
+  const existing = await loadGmailPayConfig();
+  await saveGmailPayConfig({
+    chatTarget: existing?.chatTarget ?? "Gmailpaybot",
+    liveSaveEnabled: enabled,
   });
 }

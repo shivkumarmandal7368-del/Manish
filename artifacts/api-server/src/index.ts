@@ -2,6 +2,7 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { TELEGRAM_AUTH_VERSION } from "./lib/telegramAuthVersion.js";
 import { TELEGRAM_PARSER_VERSION } from "./lib/telegramParserVersion.js";
+import { resumeGmailPayLiveSaveIfEnabled } from "./lib/gmailPay/gmailPayLiveSave.js";
 
 const rawPort = process.env["PORT"] ?? "8080";
 
@@ -21,4 +22,8 @@ app.listen(port, (err) => {
     { port, telegramAuthVersion: TELEGRAM_AUTH_VERSION, telegramParserVersion: TELEGRAM_PARSER_VERSION },
     "Server listening",
   );
+
+  void resumeGmailPayLiveSaveIfEnabled().catch(err => {
+    logger.warn({ err }, "Gmail Pay live save resume skipped");
+  });
 });

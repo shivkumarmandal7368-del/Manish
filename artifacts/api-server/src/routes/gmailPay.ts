@@ -8,6 +8,11 @@ import {
   switchGmailPayAccount,
 } from "../lib/gmailPay/gmailPayService.js";
 import {
+  startGmailPayLiveSave,
+  stopGmailPayLiveSave,
+  maybeStopLiveSaveIfNoAccounts,
+} from "../lib/gmailPay/gmailPayLiveSave.js";
+import {
   logoutGmailPayAccount,
   sendGmailPayCode,
   verifyGmailPayCode,
@@ -90,6 +95,7 @@ router.post("/gmail-pay/auth/logout", async (req, res) => {
   }
   try {
     await logoutGmailPayAccount(targetId);
+    await maybeStopLiveSaveIfNoAccounts();
     res.json({ ok: true, accountId: targetId });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -106,6 +112,26 @@ router.post("/gmail-pay/accounts/switch", async (req, res) => {
   try {
     await switchGmailPayAccount(String(accountId));
     res.json({ ok: true, accountId: String(accountId) });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: message });
+  }
+});
+
+router.post("/gmail-pay/live-save/start", async (_req, res) => {
+  try {
+    const result = await startGmailPayLiveSave();
+    res.json({ ok: true, ...result, message: "LIVE SAVE ON — sab logged-in Telegram monitor ho rahe hain" });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: message });
+  }
+});
+
+router.post("/gmail-pay/live-save/stop", async (_req, res) => {
+  try {
+    const result = await stopGmailPayLiveSave();
+    res.json({ ok: true, ...result, message: "LIVE SAVE OFF" });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(400).json({ error: message });
