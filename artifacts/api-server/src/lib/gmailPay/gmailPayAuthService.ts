@@ -17,7 +17,6 @@ import {
   setPendingLoginAccountId,
   upsertGmailPayAccount,
 } from "./gmailPayAccountStore.js";
-import { loadLiveSaveEnabled } from "./gmailPayStore.js";
 
 let pendingAuthClient: TelegramClient | null = null;
 let pendingAuthAccountId: string | null = null;
@@ -158,10 +157,6 @@ export async function verifyGmailPayCode(code: string, accountId?: string): Prom
     await saveAccountAuthState(targetAccountId, { step: "ready", phone: auth.phone });
     await markAccountLoginComplete(targetAccountId);
     await releaseAuthClient(client, disconnectWhenDone);
-    if (await loadLiveSaveEnabled()) {
-      const { refreshGmailPayInstantListeners } = await import("./gmailPayInstantListener.js");
-      await refreshGmailPayInstantListeners();
-    }
     return { needsPassword: false, accountId: targetAccountId };
   } catch (err: unknown) {
     const errorMessage = formatTelegramError(err);
@@ -213,10 +208,6 @@ export async function verifyGmailPayPassword(password: string, accountId?: strin
     await persistSession(targetAccountId, client);
     await saveAccountAuthState(targetAccountId, { step: "ready", phone: auth.phone });
     await markAccountLoginComplete(targetAccountId);
-    if (await loadLiveSaveEnabled()) {
-      const { refreshGmailPayInstantListeners } = await import("./gmailPayInstantListener.js");
-      await refreshGmailPayInstantListeners();
-    }
     return { accountId: targetAccountId };
   } catch (err: unknown) {
     const message = formatTelegramError(err);
@@ -236,10 +227,6 @@ export async function logoutGmailPayAccount(accountId: string): Promise<void> {
   await saveAccountAuthState(accountId, { step: "needs_phone", phone: auth.phone });
   if (await getPendingLoginAccountId() === accountId) {
     await setPendingLoginAccountId(null);
-  }
-  if (await loadLiveSaveEnabled()) {
-    const { refreshGmailPayInstantListeners } = await import("./gmailPayInstantListener.js");
-    await refreshGmailPayInstantListeners();
   }
 }
 

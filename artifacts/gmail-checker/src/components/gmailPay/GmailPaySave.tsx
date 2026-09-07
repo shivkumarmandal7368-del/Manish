@@ -28,9 +28,8 @@ type GmailPayStatus = {
   activeAccountId: string | null;
   activeLoggedIn: boolean;
   liveSaveEnabled: boolean;
-  instantListenerEnabled?: boolean;
-  instantListenerCount?: number;
-  backupPollIntervalSec?: number;
+  pollRunning?: boolean;
+  pollIntervalSec?: number;
   loggedInCount: number;
   totalExcelRows: number;
   telegramReady: boolean;
@@ -66,7 +65,7 @@ export function GmailPaySave() {
     try {
       const online = await isApiReachable();
       setApiOnline(online);
-      if (!online) throw new Error("API offline — shell se start karo");
+      if (!online) throw new Error("API offline — Replit mein Run dabao (Project workflow). Shell band mat karo.");
 
       const res = await apiFetch("/api/gmail-pay/status", { timeoutMs: 15_000 });
       const data = await parseApiJson<GmailPayStatus & { error?: string }>(res);
@@ -339,7 +338,7 @@ export function GmailPaySave() {
   const loggedInCount = status?.loggedInCount ?? 0;
   const totalRows = status?.totalExcelRows ?? 0;
   const accounts = status?.accounts ?? [];
-  const activeAccount = accounts.find(a => a.isActive);
+  const pollIntervalSec = status?.pollIntervalSec ?? 5;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -347,12 +346,10 @@ export function GmailPaySave() {
         <div className="lg:col-span-3 rounded-lg border border-green-500/50 bg-green-500/10 p-3">
           <p className="text-sm font-mono text-green-300 font-semibold flex items-center gap-2">
             <span className="inline-block w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-            LIVE SAVE ON — {loggedInCount} Telegram · {totalRows} rows · OTP aate hi instant save
+            LIVE SAVE ON — {loggedInCount} Telegram · {totalRows} rows · har {pollIntervalSec}s auto save
           </p>
           <p className="text-[10px] font-mono text-green-200/70 mt-1">
-            QR ke baad OTP + time left message aate hi turant save — POLL NOW ki zaroorat nahi.
-            Site/browser band karo tab bhi server save karta rahega (session logout tak).
-            {status?.instantListenerCount ? ` · ${status.instantListenerCount} listener active` : ""}
+            Server par chal raha hai — site band karo tab bhi save. OTP message ke {pollIntervalSec} sec ke andar pakad lega.
           </p>
         </div>
       )}
@@ -500,10 +497,10 @@ export function GmailPaySave() {
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
           <Save className="w-3 h-3 inline mr-1" />
-          <strong>START ek baar</strong> dabao — OTP message aate hi turant save (app password se pehle).
-          Browser/site 1-2 din ya 5-6 din band rakho — server par chalega jab tak API chalu hai aur logout na ho.
+          <strong>START ek baar</strong> dabao — server har {pollIntervalSec} sec scan karta hai, OTP message par save.
+          Browser/site band rakho tab bhi chalega jab tak Replit API chalu hai.
           <br />
-          <span className="text-muted-foreground/80">POLL NOW = optional manual backup scan.</span>
+          <span className="text-muted-foreground/80">API offline? Replit Run dabao — shell se start kiya ho to shell band mat karo.</span>
         </p>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}

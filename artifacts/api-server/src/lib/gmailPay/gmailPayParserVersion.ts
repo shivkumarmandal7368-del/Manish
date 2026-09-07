@@ -1,2 +1,2 @@
 /** Bump when Gmail Pay save logic changes */
-export const GMAIL_PAY_PARSER_VERSION = 6;
+export const GMAIL_PAY_PARSER_VERSION = 7;
