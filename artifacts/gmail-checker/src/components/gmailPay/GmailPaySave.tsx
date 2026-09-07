@@ -307,7 +307,7 @@ export function GmailPaySave() {
 
   useEffect(() => {
     void initGmailPay().then(() => refreshStatus());
-    const timer = window.setInterval(() => { void refreshStatus(); }, 12_000);
+    const timer = window.setInterval(() => { void refreshStatus(); }, 30_000);
     return () => window.clearInterval(timer);
   }, [initGmailPay, refreshStatus]);
 
@@ -350,7 +350,8 @@ export function GmailPaySave() {
             LIVE SAVE ON — {loggedInCount} Telegram · {totalRows} rows · OTP aate hi instant save
           </p>
           <p className="text-[10px] font-mono text-green-200/70 mt-1">
-            QR ke baad jo OTP + time left message aata hai, usi waqt save — POLL NOW ki zaroorat nahi.
+            QR ke baad OTP + time left message aate hi turant save — POLL NOW ki zaroorat nahi.
+            Site/browser band karo tab bhi server save karta rahega (session logout tak).
             {status?.instantListenerCount ? ` · ${status.instantListenerCount} listener active` : ""}
           </p>
         </div>
@@ -499,10 +500,10 @@ export function GmailPaySave() {
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
           <Save className="w-3 h-3 inline mr-1" />
-          <strong>START ek baar</strong> dabao — OTP message (`Time left for current OTP code`) aate hi turant save.
-          App password se pehle pakad lega. Tab band karo tab bhi chalega.
+          <strong>START ek baar</strong> dabao — OTP message aate hi turant save (app password se pehle).
+          Browser/site 1-2 din ya 5-6 din band rakho — server par chalega jab tak API chalu hai aur logout na ho.
           <br />
-          <span className="text-muted-foreground/80">POLL NOW = manual backup scan (optional).</span>
+          <span className="text-muted-foreground/80">POLL NOW = optional manual backup scan.</span>
         </p>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}
