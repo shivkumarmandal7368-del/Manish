@@ -141,12 +141,24 @@ export function splitGmailPayBlocks(items: TelegramMessageItem[]): GmailPayTaskB
   return blocks;
 }
 
-/** Save trigger se pehle ka last QR = sahi 2FA secret */
-export function pickQrBeforeSave(block: GmailPayTaskBlock): number | null {
-  if (block.qrPhotoIds.length === 0) return null;
-  if (!block.saveMessageId) return null;
+/** Block mein sab OTP save triggers — last wala final (Refresh OTP / naya QR) */
+export function getLatestSaveMessageId(block: GmailPayTaskBlock): number | null {
+  let latest: number | null = null;
+  for (const item of block.sequence) {
+    const text = item.text ?? "";
+    if (text && isGmailPaySaveTriggerMessage(text)) {
+      latest = item.id;
+    }
+  }
+  return latest;
+}
 
-  const saveIdx = block.sequence.findIndex(m => m.id === block.saveMessageId);
+/** Save trigger se pehle ka last QR = sahi 2FA secret (us OTP cycle ka) */
+export function pickQrBeforeSave(block: GmailPayTaskBlock, saveMessageId?: number): number | null {
+  const targetSaveId = saveMessageId ?? block.saveMessageId ?? getLatestSaveMessageId(block);
+  if (block.qrPhotoIds.length === 0 || !targetSaveId) return null;
+
+  const saveIdx = block.sequence.findIndex(m => m.id === targetSaveId);
   if (saveIdx < 0) return block.qrPhotoIds.at(-1) ?? null;
 
   const beforeSave = block.qrPhotoIds.filter(qrId => {
@@ -154,7 +166,7 @@ export function pickQrBeforeSave(block: GmailPayTaskBlock): number | null {
     return qrIdx >= 0 && qrIdx < saveIdx;
   });
 
-  return beforeSave.at(-1) ?? block.qrPhotoIds.at(-1) ?? null;
+  return beforeSave.at(-1) ?? null;
 }
 
 export type GmailPayImageDownloader = (messageId: number) => Promise<Buffer | null>;
@@ -167,26 +179,27 @@ export type GmailPayImageDownloader = (messageId: number) => Promise<Buffer | nu
 export async function parseGmailPayTasks(
   items: TelegramMessageItem[],
   processedIds: Set<number>,
-  savedEmails: Set<string>,
+  _savedEmails: Set<string>,
   downloadImage: GmailPayImageDownloader,
 ): Promise<GmailPayParsedRow[]> {
   const blocks = splitGmailPayBlocks(items);
   const rows: GmailPayParsedRow[] = [];
-  const seenEmails = new Set(savedEmails);
   const { extractTwoFaFromQrImage } = await import("../telegramQr.js");
 
   for (const block of blocks) {
-    if (processedIds.has(block.taskMessageId)) continue;
-    if (!block.saveMessageId) continue;
+    const saveMessageId = getLatestSaveMessageId(block);
+    if (!saveMessageId) continue;
+    // Har naye OTP (Refresh / naya QR) par dubara save — pehle wala skip mat karo
+    if (processedIds.has(saveMessageId)) continue;
 
-    const saveMsg = block.sequence.find(m => m.id === block.saveMessageId);
+    const saveMsg = block.sequence.find(m => m.id === saveMessageId);
     const email = saveMsg?.text ? extractGmailPayEmail(saveMsg.text) : null;
     if (!email) continue;
 
     const password = findPasswordInBlock(block, email);
     if (!password) continue;
 
-    const qrId = pickQrBeforeSave(block);
+    const qrId = pickQrBeforeSave(block, saveMessageId);
     if (!qrId) continue;
 
     const buffer = await downloadImage(qrId);
@@ -195,15 +208,12 @@ export async function parseGmailPayTasks(
     const twoFa = await extractTwoFaFromQrImage(buffer);
     if (!twoFa) continue;
 
-    if (seenEmails.has(email)) continue;
-    seenEmails.add(email);
-
     rows.push({
       email,
       password,
       twoFa,
-      completionMessageId: block.saveMessageId,
-      messageIds: [...new Set(block.messageIds)],
+      completionMessageId: saveMessageId,
+      messageIds: [...new Set([...block.messageIds, saveMessageId, qrId])],
     });
   }
 

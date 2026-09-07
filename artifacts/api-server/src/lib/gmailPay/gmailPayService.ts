@@ -16,7 +16,7 @@ import {
 } from "./gmailPayAccountStore.js";
 import type { TelegramClient } from "../telegramLoader.js";
 import { buildGmailPayClient } from "./gmailPayAuthService.js";
-import { appendGmailPayRows, clearGmailPayExcel, readGmailPayPreview, readGmailPayExcelBuffer } from "./gmailPayExcel.js";
+import { upsertGmailPayRows, clearGmailPayExcel, readGmailPayPreview, readGmailPayExcelBuffer } from "./gmailPayExcel.js";
 import { parseGmailPayTasks } from "./gmailPayParser.js";
 import { GMAIL_PAY_PARSER_VERSION } from "./gmailPayParserVersion.js";
 import { loadGmailPayConfig, loadLiveSaveEnabled, saveGmailPayConfig, type GmailPayConfig } from "./gmailPayStore.js";
@@ -211,7 +211,7 @@ async function pollGmailPayAccountInner(
 
     const parsedRows = await parseGmailPayTasks(items, processedIds, savedEmails, downloadImage);
     const now = new Date().toISOString();
-    const appended = await appendGmailPayRows(
+    const appended = await upsertGmailPayRows(
       accountId,
       parsedRows.map(r => ({
         email: r.email,
@@ -223,7 +223,7 @@ async function pollGmailPayAccountInner(
     );
 
     if (parsedRows.length > 0) {
-      await appendAccountProcessedIds(accountId, parsedRows.flatMap(r => r.messageIds));
+      await appendAccountProcessedIds(accountId, parsedRows.map(r => r.completionMessageId));
       await appendAccountSavedEmails(accountId, parsedRows.map(r => r.email));
     }
 

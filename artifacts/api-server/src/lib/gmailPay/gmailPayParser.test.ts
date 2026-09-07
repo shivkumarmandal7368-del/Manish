@@ -7,6 +7,7 @@ import {
   isGmailPayTaskStart,
   pickQrBeforeSave,
   splitGmailPayBlocks,
+  getLatestSaveMessageId,
 } from "./gmailPayParser.js";
 import type { TelegramMessageItem } from "../telegramMessageParser.js";
 
@@ -112,6 +113,46 @@ Now send the Gmail App Password`;
   assert.equal(blocks.length, 2);
   assert.equal(blocks[0]?.saveMessageId, 12);
   assert.equal(blocks[1]?.saveMessageId, 22);
+}
+
+// Ek task mein 3 QR + 3 OTP (Refresh) — last QR/OTP final hona chahiye
+{
+  const items: TelegramMessageItem[] = [
+    {
+      id: 100,
+      text: "Enable 2FA\nEmail: tukixojir94@gmail.com\nPassword: BUiA97EcrjGLVAN",
+      hasMedia: false,
+      isOutgoing: false,
+    },
+    { id: 101, text: "", hasMedia: true, isOutgoing: true },
+    {
+      id: 102,
+      text: "📧 Email: tukixojir94@gmail.com\n🛡️ OTP code: 333371\n⏳ Time left for current OTP code: 2 seconds",
+      hasMedia: false,
+      isOutgoing: false,
+    },
+    { id: 103, text: "", hasMedia: true, isOutgoing: true },
+    {
+      id: 104,
+      text: "📧 Email: tukixojir94@gmail.com\n🛡️ OTP code: 856389\n⏳ Time left for current OTP code: 20 seconds",
+      hasMedia: false,
+      isOutgoing: false,
+    },
+    { id: 105, text: "", hasMedia: true, isOutgoing: true },
+    {
+      id: 106,
+      text: "📧 Email: tukixojir94@gmail.com\n🛡️ OTP code: 503142\n⏳ Time left for current OTP code: 13 seconds",
+      hasMedia: false,
+      isOutgoing: false,
+    },
+  ];
+  const blocks = splitGmailPayBlocks(items);
+  assert.equal(blocks.length, 1);
+  const block = blocks[0]!;
+  assert.equal(getLatestSaveMessageId(block), 106);
+  assert.equal(pickQrBeforeSave(block, 106), 105);
+  assert.equal(pickQrBeforeSave(block, 102), 101);
+  assert.equal(pickQrBeforeSave(block, 104), 103);
 }
 
 console.log("gmailPayParser.test.ts: all passed");

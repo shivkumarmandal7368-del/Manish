@@ -53,31 +53,43 @@ export async function readGmailPayPreview(accountId: string, limit = 20): Promis
   };
 }
 
-export async function appendGmailPayRows(accountId: string, newRows: GmailPayRow[]): Promise<number> {
+export async function upsertGmailPayRows(accountId: string, newRows: GmailPayRow[]): Promise<number> {
   if (newRows.length === 0) return 0;
   await ensureAccountDir(accountId);
 
   const existing = await readExistingRows(accountId);
-  const existingEmails = new Set(existing.map(r => String(r[0] ?? "").toLowerCase()).filter(Boolean));
+  const byEmail = new Map<string, string[]>();
+  for (const row of existing) {
+    const email = String(row[0] ?? "").toLowerCase();
+    if (email) byEmail.set(email, row);
+  }
 
-  const uniqueNew = newRows.filter(r => !existingEmails.has(r.email.toLowerCase()));
-  if (uniqueNew.length === 0) return 0;
+  let changed = 0;
+  for (const row of newRows) {
+    const key = row.email.toLowerCase();
+    const next = [row.email, row.password, row.twoFa, row.savedAt];
+    const prev = byEmail.get(key);
+    if (!prev || prev[1] !== next[1] || prev[2] !== next[2]) {
+      changed++;
+    }
+    byEmail.set(key, next);
+  }
 
-  const appended = uniqueNew.map(r => [
-    r.email,
-    r.password,
-    r.twoFa,
-    r.savedAt,
-  ]);
-  const allRows = [...existing, ...appended];
+  if (changed === 0) return 0;
 
+  const allRows = [...byEmail.values()];
   const worksheet = XLSX.utils.aoa_to_sheet([HEADERS, ...allRows]);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "GmailPay");
   const out = XLSX.write(workbook, { bookType: "xlsx", type: "buffer" });
   await writeFile(gmailPayAccountPaths(accountId).excel, out);
 
-  return appended.length;
+  return changed;
+}
+
+/** @deprecated use upsertGmailPayRows */
+export async function appendGmailPayRows(accountId: string, newRows: GmailPayRow[]): Promise<number> {
+  return upsertGmailPayRows(accountId, newRows);
 }
 
 export async function readGmailPayExcelBuffer(accountId: string): Promise<Buffer> {
