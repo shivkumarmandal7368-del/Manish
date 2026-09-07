@@ -121,7 +121,11 @@ router.post("/gmail-pay/accounts/switch", async (req, res) => {
 router.post("/gmail-pay/live-save/start", async (_req, res) => {
   try {
     const result = await startGmailPayLiveSave();
-    res.json({ ok: true, ...result, message: "LIVE SAVE ON — sab logged-in Telegram monitor ho rahe hain" });
+    res.json({
+      ok: true,
+      ...result,
+      message: "LIVE SAVE ON — OTP message aate hi turant save (instant listener)",
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(400).json({ error: message });

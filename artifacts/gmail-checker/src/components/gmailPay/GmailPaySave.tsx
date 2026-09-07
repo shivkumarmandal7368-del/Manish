@@ -10,7 +10,6 @@ import { cn } from "@/lib/utils";
 
 const GMAIL_PAY_BOT = "Gmailpaybot";
 const PHONE_PREFIX = "+91";
-const POLL_MS = 12_000;
 
 type GmailPayAccount = {
   id: string;
@@ -29,6 +28,9 @@ type GmailPayStatus = {
   activeAccountId: string | null;
   activeLoggedIn: boolean;
   liveSaveEnabled: boolean;
+  instantListenerEnabled?: boolean;
+  instantListenerCount?: number;
+  backupPollIntervalSec?: number;
   loggedInCount: number;
   totalExcelRows: number;
   telegramReady: boolean;
@@ -345,10 +347,11 @@ export function GmailPaySave() {
         <div className="lg:col-span-3 rounded-lg border border-green-500/50 bg-green-500/10 p-3">
           <p className="text-sm font-mono text-green-300 font-semibold flex items-center gap-2">
             <span className="inline-block w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-            LIVE SAVE ON — {loggedInCount} Telegram monitor · {totalRows} total rows · har {POLL_MS / 1000}s auto save
+            LIVE SAVE ON — {loggedInCount} Telegram · {totalRows} rows · OTP aate hi instant save
           </p>
           <p className="text-[10px] font-mono text-green-200/70 mt-1">
-            Server par chal raha hai — tab band karo tab bhi save. Sirf STOP ya sab logout se band hoga.
+            QR ke baad jo OTP + time left message aata hai, usi waqt save — POLL NOW ki zaroorat nahi.
+            {status?.instantListenerCount ? ` · ${status.instantListenerCount} listener active` : ""}
           </p>
         </div>
       )}
@@ -496,10 +499,10 @@ export function GmailPaySave() {
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
           <Save className="w-3 h-3 inline mr-1" />
-          <strong>START ek baar</strong> dabao — server hamesha save karega (sab logged-in Telegram ek saath).
-          Tab/phone band karo tab bhi chalega. Sirf <strong>STOP</strong> ya sab logout se band.
+          <strong>START ek baar</strong> dabao — OTP message (`Time left for current OTP code`) aate hi turant save.
+          App password se pehle pakad lega. Tab band karo tab bhi chalega.
           <br />
-          <span className="text-muted-foreground/80">POLL NOW = abhi turant scan (LIVE SAVE ON ho ya na ho). Test ya turant save ke liye.</span>
+          <span className="text-muted-foreground/80">POLL NOW = manual backup scan (optional).</span>
         </p>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}

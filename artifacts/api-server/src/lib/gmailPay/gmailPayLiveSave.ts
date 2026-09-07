@@ -1,7 +1,15 @@
 import { pollAllGmailPayAccounts } from "./gmailPayService.js";
+import {
+  getGmailPayInstantListenerCount,
+  isGmailPayInstantListenerEnabled,
+  refreshGmailPayInstantListeners,
+  startGmailPayInstantListeners,
+  stopGmailPayInstantListeners,
+} from "./gmailPayInstantListener.js";
 import { loadLiveSaveEnabled, setLiveSaveEnabled } from "./gmailPayStore.js";
 
-const POLL_MS = 12_000;
+/** Backup scan — instant listener miss ho to pakad le */
+const BACKUP_POLL_MS = 60_000;
 
 let timer: ReturnType<typeof setInterval> | null = null;
 let ticking = false;
@@ -26,7 +34,7 @@ function ensureLoopRunning(): void {
   if (timer) return;
   timer = setInterval(() => {
     void tick();
-  }, POLL_MS);
+  }, BACKUP_POLL_MS);
 }
 
 function stopGmailPayLiveSaveLoop(): void {
@@ -54,6 +62,7 @@ export async function startGmailPayLiveSave(): Promise<{ liveSaveEnabled: true }
     throw new Error("Pehle kam se kam ek Telegram login karo");
   }
   await setLiveSaveEnabled(true);
+  await startGmailPayInstantListeners();
   ensureLoopRunning();
   void tick();
   return { liveSaveEnabled: true };
@@ -62,12 +71,14 @@ export async function startGmailPayLiveSave(): Promise<{ liveSaveEnabled: true }
 export async function stopGmailPayLiveSave(): Promise<{ liveSaveEnabled: false }> {
   await setLiveSaveEnabled(false);
   stopGmailPayLiveSaveLoop();
+  await stopGmailPayInstantListeners();
   return { liveSaveEnabled: false };
 }
 
 /** Server restart ke baad — agar pehle ON tha to dubara chalu karo */
 export async function resumeGmailPayLiveSaveIfEnabled(): Promise<void> {
   if (await loadLiveSaveEnabled()) {
+    await startGmailPayInstantListeners();
     ensureLoopRunning();
     void tick();
   }
@@ -85,5 +96,21 @@ export async function maybeStopLiveSaveIfNoAccounts(): Promise<void> {
   }
   if (!anyLoggedIn && (await loadLiveSaveEnabled())) {
     await stopGmailPayLiveSave();
+  } else if (anyLoggedIn && (await loadLiveSaveEnabled())) {
+    await refreshGmailPayInstantListeners();
   }
+}
+
+export function getGmailPayLiveSaveRuntimeStatus(): {
+  instantListenerEnabled: boolean;
+  instantListenerCount: number;
+  backupPollRunning: boolean;
+  backupPollIntervalSec: number;
+} {
+  return {
+    instantListenerEnabled: isGmailPayInstantListenerEnabled(),
+    instantListenerCount: getGmailPayInstantListenerCount(),
+    backupPollRunning: isGmailPayLiveSaveLoopRunning(),
+    backupPollIntervalSec: BACKUP_POLL_MS / 1000,
+  };
 }

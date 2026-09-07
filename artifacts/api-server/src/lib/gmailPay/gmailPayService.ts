@@ -14,6 +14,7 @@ import {
   setActiveAccountId,
   accountExcelExists,
 } from "./gmailPayAccountStore.js";
+import type { TelegramClient } from "../telegramLoader.js";
 import { buildGmailPayClient } from "./gmailPayAuthService.js";
 import { appendGmailPayRows, clearGmailPayExcel, readGmailPayPreview, readGmailPayExcelBuffer } from "./gmailPayExcel.js";
 import { parseGmailPayTasks } from "./gmailPayParser.js";
@@ -21,6 +22,8 @@ import { GMAIL_PAY_PARSER_VERSION } from "./gmailPayParserVersion.js";
 import { loadGmailPayConfig, loadLiveSaveEnabled, saveGmailPayConfig, type GmailPayConfig } from "./gmailPayStore.js";
 
 const POLL_MESSAGE_LIMIT = 500;
+
+const pollLocks = new Map<string, Promise<GmailPayAccountPollResult>>();
 
 export type GmailPayAccountPollResult = {
   accountId: string;
@@ -64,6 +67,8 @@ export async function getGmailPayStatus() {
   const accounts = await listGmailPayAccounts();
   const activeAccountId = await getActiveAccountId();
   const liveSaveEnabled = await loadLiveSaveEnabled();
+  const { getGmailPayLiveSaveRuntimeStatus } = await import("./gmailPayLiveSave.js");
+  const liveSaveRuntime = getGmailPayLiveSaveRuntimeStatus();
 
   const accountStatuses = await Promise.all(
     accounts.map(async (account) => {
@@ -106,6 +111,9 @@ export async function getGmailPayStatus() {
     activeAccountId,
     activeLoggedIn,
     liveSaveEnabled,
+    instantListenerEnabled: liveSaveRuntime.instantListenerEnabled,
+    instantListenerCount: liveSaveRuntime.instantListenerCount,
+    backupPollIntervalSec: liveSaveRuntime.backupPollIntervalSec,
     loggedInCount,
     totalExcelRows,
     telegramReady: loggedInCount > 0,
@@ -127,14 +135,34 @@ export async function switchGmailPayAccount(accountId: string): Promise<void> {
   await setActiveAccountId(accountId);
 }
 
-export async function pollGmailPayAccount(accountId: string): Promise<GmailPayAccountPollResult> {
+export async function pollGmailPayAccount(
+  accountId: string,
+  opts?: { client?: TelegramClient },
+): Promise<GmailPayAccountPollResult> {
+  const existing = pollLocks.get(accountId);
+  if (existing) return existing;
+
+  const task = pollGmailPayAccountInner(accountId, opts);
+  pollLocks.set(accountId, task);
+  try {
+    return await task;
+  } finally {
+    if (pollLocks.get(accountId) === task) pollLocks.delete(accountId);
+  }
+}
+
+async function pollGmailPayAccountInner(
+  accountId: string,
+  opts?: { client?: TelegramClient },
+): Promise<GmailPayAccountPollResult> {
   const gpConfig = await loadGmailPayConfig();
   if (!gpConfig?.chatTarget) throw new Error("Gmail Pay bot setup missing");
   if (!(await isAccountLoggedIn(accountId))) {
     throw new Error(`Account ${accountId.slice(-4)} logged out hai`);
   }
 
-  const client = await buildGmailPayClient(accountId);
+  const ownsClient = !opts?.client;
+  const client = opts?.client ?? await buildGmailPayClient(accountId);
 
   try {
     const entity = await client.getEntity(gpConfig.chatTarget);
@@ -198,7 +226,7 @@ export async function pollGmailPayAccount(accountId: string): Promise<GmailPayAc
       excelRowCount: preview.total,
     };
   } finally {
-    await safeDisconnect(client);
+    if (ownsClient) await safeDisconnect(client);
   }
 }
 
