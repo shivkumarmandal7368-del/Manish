@@ -1,6 +1,6 @@
 import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
 import * as XLSX from "xlsx";
-import { GMAIL_PAY_DATA_DIR, GMAIL_PAY_PATHS } from "./gmailPayPaths.js";
+import { gmailPayAccountDir, gmailPayAccountPaths } from "./gmailPayPaths.js";
 
 export type GmailPayRow = {
   email: string;
@@ -13,13 +13,13 @@ export type GmailPayRow = {
 
 const HEADERS = ["Gmail", "Pass", "2FA Secret", "App Password", "Saved At"];
 
-async function ensureDir(): Promise<void> {
-  await mkdir(GMAIL_PAY_DATA_DIR, { recursive: true });
+async function ensureAccountDir(accountId: string): Promise<void> {
+  await mkdir(gmailPayAccountDir(accountId), { recursive: true });
 }
 
-async function readExistingRows(): Promise<string[][]> {
+async function readExistingRows(accountId: string): Promise<string[][]> {
   try {
-    const buf = await readFile(GMAIL_PAY_PATHS.excel);
+    const buf = await readFile(gmailPayAccountPaths(accountId).excel);
     const workbook = XLSX.read(buf, { type: "buffer" });
     const sheet = workbook.Sheets[workbook.SheetNames[0] ?? ""];
     if (!sheet) return [];
@@ -37,19 +37,19 @@ async function readExistingRows(): Promise<string[][]> {
   }
 }
 
-export async function readGmailPayPreview(limit = 20): Promise<{ total: number; rows: string[][] }> {
-  const existing = await readExistingRows();
+export async function readGmailPayPreview(accountId: string, limit = 20): Promise<{ total: number; rows: string[][] }> {
+  const existing = await readExistingRows(accountId);
   return {
     total: existing.length,
     rows: existing.slice(-limit),
   };
 }
 
-export async function appendGmailPayRows(newRows: GmailPayRow[]): Promise<number> {
+export async function appendGmailPayRows(accountId: string, newRows: GmailPayRow[]): Promise<number> {
   if (newRows.length === 0) return 0;
-  await ensureDir();
+  await ensureAccountDir(accountId);
 
-  const existing = await readExistingRows();
+  const existing = await readExistingRows(accountId);
   const existingEmails = new Set(existing.map(r => String(r[0] ?? "").toLowerCase()).filter(Boolean));
 
   const uniqueNew = newRows.filter(r => !existingEmails.has(r.email.toLowerCase()));
@@ -68,18 +68,18 @@ export async function appendGmailPayRows(newRows: GmailPayRow[]): Promise<number
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "GmailPay");
   const out = XLSX.write(workbook, { bookType: "xlsx", type: "buffer" });
-  await writeFile(GMAIL_PAY_PATHS.excel, out);
+  await writeFile(gmailPayAccountPaths(accountId).excel, out);
 
   return appended.length;
 }
 
-export async function readGmailPayExcelBuffer(): Promise<Buffer> {
-  return readFile(GMAIL_PAY_PATHS.excel);
+export async function readGmailPayExcelBuffer(accountId: string): Promise<Buffer> {
+  return readFile(gmailPayAccountPaths(accountId).excel);
 }
 
-export async function clearGmailPayExcel(): Promise<void> {
+export async function clearGmailPayExcel(accountId: string): Promise<void> {
   try {
-    await unlink(GMAIL_PAY_PATHS.excel);
+    await unlink(gmailPayAccountPaths(accountId).excel);
   } catch {
     // ignore
   }

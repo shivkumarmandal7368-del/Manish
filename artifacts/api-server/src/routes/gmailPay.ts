@@ -2,12 +2,18 @@ import { Router, type IRouter } from "express";
 import {
   ensureGmailPaySetup,
   getGmailPayStatus,
+  getGmailPayExcelForAccount,
   pollGmailPayAndSave,
-  prepareGmailPayLogin,
   resetGmailPaySave,
-  saveGmailPayBotConfig,
+  switchGmailPayAccount,
 } from "../lib/gmailPay/gmailPayService.js";
-import { readGmailPayExcelBuffer } from "../lib/gmailPay/gmailPayExcel.js";
+import {
+  logoutGmailPayAccount,
+  sendGmailPayCode,
+  verifyGmailPayCode,
+  verifyGmailPayPassword,
+} from "../lib/gmailPay/gmailPayAuthService.js";
+import { getActiveAccountId } from "../lib/gmailPay/gmailPayAccountStore.js";
 
 const router: IRouter = Router();
 
@@ -30,14 +36,44 @@ router.post("/gmail-pay/init", async (_req, res) => {
   }
 });
 
-router.post("/gmail-pay/prepare-login", async (req, res) => {
+router.post("/gmail-pay/auth/send-code", async (req, res) => {
   const { phoneDigits } = req.body ?? {};
   if (!phoneDigits) {
     res.status(400).json({ error: "10 digit phone number required (phoneDigits)" });
     return;
   }
   try {
-    const result = await prepareGmailPayLogin(String(phoneDigits));
+    const result = await sendGmailPayCode(String(phoneDigits));
+    res.json(result);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: message });
+  }
+});
+
+router.post("/gmail-pay/auth/verify-code", async (req, res) => {
+  const { code, accountId } = req.body ?? {};
+  if (!code) {
+    res.status(400).json({ error: "code required" });
+    return;
+  }
+  try {
+    const result = await verifyGmailPayCode(String(code).trim(), accountId ? String(accountId) : undefined);
+    res.json(result);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: message });
+  }
+});
+
+router.post("/gmail-pay/auth/verify-password", async (req, res) => {
+  const { password, accountId } = req.body ?? {};
+  if (!password) {
+    res.status(400).json({ error: "password required" });
+    return;
+  }
+  try {
+    const result = await verifyGmailPayPassword(String(password), accountId ? String(accountId) : undefined);
     res.json({ ok: true, ...result });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -45,18 +81,34 @@ router.post("/gmail-pay/prepare-login", async (req, res) => {
   }
 });
 
-router.post("/gmail-pay/config", async (req, res) => {
-  const { chatTarget } = req.body ?? {};
-  if (!chatTarget) {
-    res.status(400).json({ error: "Gmail Pay bot username required (chatTarget)" });
+router.post("/gmail-pay/auth/logout", async (req, res) => {
+  const { accountId } = req.body ?? {};
+  const targetId = accountId ? String(accountId) : await getActiveAccountId();
+  if (!targetId) {
+    res.status(400).json({ error: "accountId required" });
     return;
   }
   try {
-    await saveGmailPayBotConfig(String(chatTarget).trim());
-    res.json({ ok: true });
+    await logoutGmailPayAccount(targetId);
+    res.json({ ok: true, accountId: targetId });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ error: message });
+    res.status(400).json({ error: message });
+  }
+});
+
+router.post("/gmail-pay/accounts/switch", async (req, res) => {
+  const { accountId } = req.body ?? {};
+  if (!accountId) {
+    res.status(400).json({ error: "accountId required" });
+    return;
+  }
+  try {
+    await switchGmailPayAccount(String(accountId));
+    res.json({ ok: true, accountId: String(accountId) });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ error: message });
   }
 });
 
@@ -70,21 +122,29 @@ router.post("/gmail-pay/poll", async (_req, res) => {
   }
 });
 
-router.get("/gmail-pay/excel", async (_req, res) => {
+router.get("/gmail-pay/excel", async (req, res) => {
   try {
-    const buffer = await readGmailPayExcelBuffer();
+    const accountId = typeof req.query.accountId === "string"
+      ? req.query.accountId
+      : await getActiveAccountId();
+    if (!accountId) {
+      res.status(400).json({ error: "Koi active Telegram account nahi" });
+      return;
+    }
+    const buffer = await getGmailPayExcelForAccount(accountId);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", 'attachment; filename="gmail_pay_export.xlsx"');
+    res.setHeader("Content-Disposition", `attachment; filename="gmail_pay_${accountId}.xlsx"`);
     res.send(buffer);
   } catch {
     res.status(404).json({ error: "Excel file abhi nahi bani — LIVE SAVE chalao" });
   }
 });
 
-router.post("/gmail-pay/reset", async (_req, res) => {
+router.post("/gmail-pay/reset", async (req, res) => {
+  const { accountId } = req.body ?? {};
   try {
-    await resetGmailPaySave();
-    res.json({ ok: true, message: "Gmail Pay save reset — Excel khali" });
+    await resetGmailPaySave(accountId ? String(accountId) : undefined);
+    res.json({ ok: true, message: "Is Telegram account ka Gmail Pay save reset" });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });

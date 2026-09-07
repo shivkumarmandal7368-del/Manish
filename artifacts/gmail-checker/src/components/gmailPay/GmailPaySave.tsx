@@ -5,20 +5,31 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Download, Loader2, Pause, Play, RefreshCw, Save, ShieldCheck, Wallet } from "lucide-react";
+import { Download, Loader2, LogOut, Pause, Play, Plus, RefreshCw, Save, ShieldCheck, User, Wallet } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 const GMAIL_PAY_BOT = "Gmailpaybot";
 const PHONE_PREFIX = "+91";
 const POLL_MS = 12_000;
+
+type GmailPayAccount = {
+  id: string;
+  phone: string;
+  label: string;
+  loggedIn: boolean;
+  excelRowCount: number;
+  isActive: boolean;
+};
 
 type GmailPayStatus = {
   parserVersion?: number;
   configured: boolean;
   chatTarget: string | null;
   botUsername?: string;
+  activeAccountId: string | null;
+  activeLoggedIn: boolean;
   telegramReady: boolean;
-  authStep?: string;
-  phone: string | null;
+  accounts: GmailPayAccount[];
   excelRowCount: number;
   processedMessageCount: number;
   recentRows: string[][];
@@ -31,6 +42,9 @@ function pushLog(setter: React.Dispatch<React.SetStateAction<string[]>>, line: s
 
 export function GmailPaySave() {
   const [status, setStatus] = useState<GmailPayStatus | null>(null);
+  const [showAddAccount, setShowAddAccount] = useState(false);
+  const [pendingAccountId, setPendingAccountId] = useState<string | null>(null);
+  const [needsPassword, setNeedsPassword] = useState(false);
   const [phoneDigits, setPhoneDigits] = useState("");
   const [code, setCode] = useState("");
   const [telegramPassword, setTelegramPassword] = useState("");
@@ -82,28 +96,25 @@ export function GmailPaySave() {
     }
     setLoading(true);
     setError("");
+    setNeedsPassword(false);
     pushLog(setUiLogs, `SEND CODE → ${PHONE_PREFIX}${phoneDigits}`);
     try {
-      const prep = await apiFetch("/api/gmail-pay/prepare-login", {
+      const res = await apiFetch("/api/gmail-pay/auth/send-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phoneDigits }),
-      });
-      const prepData = await parseApiJson<{ ok?: boolean; error?: string }>(prep);
-      if (!prep.ok) throw new Error(prepData.error ?? `HTTP ${prep.status}`);
-
-      const res = await apiFetch("/api/telegram/auth/send-code", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: `${PHONE_PREFIX}${phoneDigits}` }),
         timeoutMs: 90_000,
       });
-      const data = await parseApiJson<{ ok?: boolean; error?: string; deliveryHint?: string }>(res);
+      const data = await parseApiJson<{
+        accountId?: string;
+        deliveryHint?: string;
+        error?: string;
+      }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setPendingAccountId(data.accountId ?? null);
       setInfo(data.deliveryHint ?? "Telegram ne code bheja — app/SMS check karo.");
       setCode("");
       pushLog(setUiLogs, "Code sent — VERIFY dabao");
-      await refreshStatus();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Code send failed";
       setError(msg);
@@ -120,21 +131,25 @@ export function GmailPaySave() {
     }
     setLoading(true);
     setError("");
-    pushLog(setUiLogs, "VERIFY CODE...");
     try {
-      const res = await apiFetch("/api/telegram/auth/verify-code", {
+      const res = await apiFetch("/api/gmail-pay/auth/verify-code", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: code.trim() }),
+        body: JSON.stringify({ code: code.trim(), accountId: pendingAccountId }),
       });
-      const data = await parseApiJson<{ needsPassword?: boolean; error?: string }>(res);
+      const data = await parseApiJson<{ needsPassword?: boolean; accountId?: string; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       if (data.needsPassword) {
+        setNeedsPassword(true);
         setInfo("Telegram 2FA password chahiye — neeche daalo.");
-        pushLog(setUiLogs, "Code OK — 2FA password chahiye");
+        pushLog(setUiLogs, "Code OK — 2FA chahiye");
       } else {
-        setInfo("Login ho gaya! Ab LIVE SAVE start karo.");
-        pushLog(setUiLogs, "Login successful!");
+        setShowAddAccount(false);
+        setPendingAccountId(null);
+        setPhoneDigits("");
+        setCode("");
+        setInfo("Login ho gaya! Session save — logout tak rahega. LIVE SAVE start karo.");
+        pushLog(setUiLogs, `Login OK — account ${data.accountId ?? ""}`);
       }
       await refreshStatus();
     } catch (e) {
@@ -154,20 +169,69 @@ export function GmailPaySave() {
     setLoading(true);
     setError("");
     try {
-      const res = await apiFetch("/api/telegram/auth/verify-password", {
+      const res = await apiFetch("/api/gmail-pay/auth/verify-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: telegramPassword }),
+        body: JSON.stringify({ password: telegramPassword, accountId: pendingAccountId }),
       });
       const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setInfo("Login complete! Ab LIVE SAVE start karo.");
+      setShowAddAccount(false);
+      setPendingAccountId(null);
+      setPhoneDigits("");
+      setCode("");
+      setTelegramPassword("");
+      setNeedsPassword(false);
+      setInfo("Login complete! Session save — logout tak rahega.");
       pushLog(setUiLogs, "2FA OK — logged in");
       await refreshStatus();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "2FA verify failed";
       setError(msg);
       pushLog(setUiLogs, `ERROR: ${msg}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const switchAccount = async (accountId: string) => {
+    setLoading(true);
+    setError("");
+    try {
+      const res = await apiFetch("/api/gmail-pay/accounts/switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountId }),
+      });
+      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setInfo("Active Telegram account switch ho gaya");
+      pushLog(setUiLogs, `Switched → ${accountId.slice(-4)}`);
+      await refreshStatus();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Switch failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const logoutAccount = async (accountId: string) => {
+    if (!window.confirm("Is Telegram account se logout? Dubara login karna padega.")) return;
+    setLoading(true);
+    try {
+      const res = await apiFetch("/api/gmail-pay/auth/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountId }),
+      });
+      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setWatching(false);
+      setInfo("Logout ho gaya");
+      pushLog(setUiLogs, `Logout ${accountId.slice(-4)}`);
+      await refreshStatus();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Logout failed");
     } finally {
       setLoading(false);
     }
@@ -181,18 +245,18 @@ export function GmailPaySave() {
       const res = await apiFetch("/api/gmail-pay/poll", { method: "POST", timeoutMs: 120_000 });
       const data = await parseApiJson<{
         appended?: number;
-        parsed?: number;
         scanned?: number;
         excelRowCount?: number;
+        accountId?: string;
         error?: string;
       }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
 
       if ((data.appended ?? 0) > 0) {
-        setInfo(`+${data.appended} nayi row save (${data.excelRowCount ?? 0} total Excel mein)`);
+        setInfo(`+${data.appended} save (total ${data.excelRowCount ?? 0}) — TG ••••${(data.accountId ?? "").slice(-4)}`);
         pushLog(setUiLogs, `Saved +${data.appended} (total=${data.excelRowCount ?? 0})`);
       } else {
-        pushLog(setUiLogs, `Poll OK — koi naya complete task nahi (scanned=${data.scanned ?? 0})`);
+        pushLog(setUiLogs, `Poll OK — naya task nahi (scanned=${data.scanned ?? 0})`);
       }
       setError("");
       await refreshStatus();
@@ -217,22 +281,24 @@ export function GmailPaySave() {
       return;
     }
     void pollOnce();
-    pollRef.current = setInterval(() => {
-      void pollOnce();
-    }, POLL_MS);
-    return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-    };
+    pollRef.current = setInterval(() => { void pollOnce(); }, POLL_MS);
+    return () => { if (pollRef.current) clearInterval(pollRef.current); };
   }, [watching, pollOnce]);
 
   const downloadExcel = () => {
-    window.open(apiUrl("/api/gmail-pay/excel"), "_blank");
+    const id = status?.activeAccountId;
+    const qs = id ? `?accountId=${encodeURIComponent(id)}` : "";
+    window.open(apiUrl(`/api/gmail-pay/excel${qs}`), "_blank");
   };
 
   const resetSave = async () => {
-    if (!window.confirm("Gmail Pay Excel + scan reset — sab delete. Continue?")) return;
+    if (!window.confirm("Active Telegram ka Excel + scan reset — continue?")) return;
     try {
-      const res = await apiFetch("/api/gmail-pay/reset", { method: "POST" });
+      const res = await apiFetch("/api/gmail-pay/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountId: status?.activeAccountId }),
+      });
       const data = await parseApiJson<{ ok?: boolean; message?: string; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setInfo(data.message ?? "Reset OK");
@@ -243,19 +309,20 @@ export function GmailPaySave() {
   };
 
   const rowCount = status?.excelRowCount ?? 0;
-  const loggedIn = status?.telegramReady;
-  const needsPassword = status?.authStep === "needs_password";
+  const loggedIn = status?.activeLoggedIn ?? false;
+  const accounts = status?.accounts ?? [];
+  const activeAccount = accounts.find(a => a.isActive);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      {loggedIn && (
+      {loggedIn && activeAccount && (
         <div className="lg:col-span-3 rounded-lg border border-green-500/50 bg-green-500/10 p-3">
           <p className="text-sm font-mono text-green-300 font-semibold flex items-center gap-2">
             <span className="inline-block w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-            Gmail Pay ready — @{GMAIL_PAY_BOT} · LIVE SAVE se auto save
+            Active: {activeAccount.label} · @{GMAIL_PAY_BOT} · {rowCount} rows saved
           </p>
           <p className="text-[10px] font-mono text-green-200/70 mt-1">
-            TELEGRAM → EXCEL alag hai — wahan kuch change nahi. Har {POLL_MS / 1000}s poll.
+            TELEGRAM → EXCEL alag hai — ye sirf Gmail Pay. Login logout tak save rahega.
           </p>
         </div>
       )}
@@ -265,78 +332,109 @@ export function GmailPaySave() {
           <CardHeader className="pb-3">
             <CardTitle className="text-xs font-mono uppercase tracking-wider text-muted-foreground flex items-center gap-2">
               <Wallet className="w-4 h-4 text-primary" />
-              Gmail Pay Bot
+              Telegram Accounts
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <div className="flex items-center gap-2 text-xs font-mono flex-wrap">
-              <span>Bot:</span>
-              <Badge variant="outline" className="font-mono">@{GMAIL_PAY_BOT}</Badge>
-              <span>Telegram:</span>
-              {loggedIn
-                ? <Badge className="bg-green-500/20 text-green-400 border-green-500/30">LOGGED IN</Badge>
-                : <Badge className="bg-amber-500/20 text-amber-400 border-amber-500/30">LOGIN NEEDED</Badge>}
-              <span>Saved:</span>
-              <Badge variant="outline">{rowCount} rows</Badge>
+            <p className="text-[10px] text-muted-foreground font-mono leading-relaxed">
+              Ek phone par 2-3 Telegram ho to sab add karo. Har account ka alag Excel save hoga.
+            </p>
+            {accounts.length === 0 && !showAddAccount && (
+              <p className="text-xs font-mono text-amber-400/90">Koi account nahi — neeche Add Telegram dabao</p>
+            )}
+            <div className="space-y-2">
+              {accounts.map(account => (
+                <div
+                  key={account.id}
+                  className={cn(
+                    "flex items-center justify-between gap-2 p-2 rounded border text-xs font-mono",
+                    account.isActive ? "border-primary/50 bg-primary/10" : "border-border bg-card/30",
+                  )}
+                >
+                  <button
+                    type="button"
+                    className="flex items-center gap-2 text-left flex-1 min-w-0"
+                    disabled={!account.loggedIn || loading}
+                    onClick={() => void switchAccount(account.id)}
+                  >
+                    <User className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{account.label}</span>
+                    {account.isActive && <Badge className="text-[9px] px-1 py-0">ACTIVE</Badge>}
+                    {account.loggedIn
+                      ? <Badge className="bg-green-500/20 text-green-400 border-green-500/30 text-[9px] px-1 py-0">IN</Badge>
+                      : <Badge className="bg-amber-500/20 text-amber-400 border-amber-500/30 text-[9px] px-1 py-0">OUT</Badge>}
+                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className="text-muted-foreground">{account.excelRowCount}</span>
+                    {account.loggedIn && (
+                      <button type="button" title="Logout" onClick={() => void logoutAccount(account.id)} className="p-1 text-muted-foreground hover:text-red-400">
+                        <LogOut className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
+            {!showAddAccount ? (
+              <Button variant="outline" className="w-full font-mono text-xs" onClick={() => setShowAddAccount(true)}>
+                <Plus className="w-3 h-3 mr-1" />ADD TELEGRAM
+              </Button>
+            ) : (
+              <Card className="border-border/60 bg-card/30">
+                <CardHeader className="pb-2 pt-3 px-3">
+                  <CardTitle className="text-[10px] font-mono uppercase text-muted-foreground flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3" /> Naya Telegram Login
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2 px-3 pb-3">
+                  <div className="flex gap-2">
+                    <div className="flex items-center px-2 rounded border border-border bg-muted/30 font-mono text-xs text-muted-foreground shrink-0">
+                      {PHONE_PREFIX}
+                    </div>
+                    <Input
+                      placeholder="9876543210"
+                      value={phoneDigits}
+                      onChange={e => setPhoneDigits(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                      className="font-mono text-xs h-8"
+                      inputMode="numeric"
+                      maxLength={10}
+                    />
+                  </div>
+                  <Button variant="outline" size="sm" className="w-full font-mono text-xs" onClick={() => void sendCode()} disabled={loading}>
+                    SEND CODE
+                  </Button>
+                  <Input
+                    placeholder="5 digit code"
+                    value={code}
+                    onChange={e => setCode(e.target.value.replace(/\D/g, ""))}
+                    className="font-mono text-xs h-8"
+                    maxLength={6}
+                  />
+                  <Button size="sm" className="w-full font-mono text-xs" onClick={() => void verifyCode()} disabled={loading}>
+                    VERIFY CODE
+                  </Button>
+                  {needsPassword && (
+                    <>
+                      <Input
+                        type="password"
+                        placeholder="Telegram 2FA"
+                        value={telegramPassword}
+                        onChange={e => setTelegramPassword(e.target.value)}
+                        className="font-mono text-xs h-8"
+                      />
+                      <Button size="sm" className="w-full font-mono text-xs" onClick={() => void verifyPassword()} disabled={loading}>
+                        VERIFY 2FA
+                      </Button>
+                    </>
+                  )}
+                  <Button variant="ghost" size="sm" className="w-full font-mono text-[10px]" onClick={() => { setShowAddAccount(false); setPendingAccountId(null); }}>
+                    Cancel
+                  </Button>
+                </CardContent>
+              </Card>
+            )}
           </CardContent>
         </Card>
-
-        {!loggedIn && (
-          <Card className="border-border bg-card/50">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-xs font-mono uppercase tracking-wider text-muted-foreground flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-primary" />
-                Telegram Login
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <p className="text-[10px] text-muted-foreground font-mono leading-relaxed">
-                Sirf 10 digit number daalo — <strong>{PHONE_PREFIX}</strong> pehle se set hai.
-              </p>
-              <div className="flex gap-2">
-                <div className="flex items-center px-3 rounded-md border border-border bg-muted/30 font-mono text-sm text-muted-foreground shrink-0">
-                  {PHONE_PREFIX}
-                </div>
-                <Input
-                  placeholder="9876543210"
-                  value={phoneDigits}
-                  onChange={e => setPhoneDigits(e.target.value.replace(/\D/g, "").slice(0, 10))}
-                  className="font-mono text-sm"
-                  inputMode="numeric"
-                  maxLength={10}
-                />
-              </div>
-              <Button variant="outline" className="w-full font-mono" onClick={() => void sendCode()} disabled={loading || apiOnline === false}>
-                {loading ? "WAIT..." : "SEND CODE"}
-              </Button>
-              <Input
-                placeholder="Telegram code (5 digits)"
-                value={code}
-                onChange={e => setCode(e.target.value.replace(/\D/g, ""))}
-                className="font-mono text-sm"
-                maxLength={6}
-              />
-              <Button className="w-full font-mono" onClick={() => void verifyCode()} disabled={loading}>
-                VERIFY CODE
-              </Button>
-              {needsPassword && (
-                <>
-                  <Input
-                    type="password"
-                    placeholder="Telegram 2FA password"
-                    value={telegramPassword}
-                    onChange={e => setTelegramPassword(e.target.value)}
-                    className="font-mono text-sm"
-                  />
-                  <Button className="w-full font-mono" onClick={() => void verifyPassword()} disabled={loading}>
-                    VERIFY 2FA
-                  </Button>
-                </>
-              )}
-            </CardContent>
-          </Card>
-        )}
       </div>
 
       <div className="lg:col-span-2 space-y-4">
@@ -357,15 +455,15 @@ export function GmailPaySave() {
           <Button variant="outline" onClick={downloadExcel} disabled={rowCount === 0} className="font-mono">
             <Download className="w-4 h-4 mr-2" />DOWNLOAD EXCEL ({rowCount})
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => void resetSave()} className="font-mono text-xs text-amber-400">
+          <Button variant="ghost" size="sm" onClick={() => void resetSave()} disabled={!loggedIn} className="font-mono text-xs text-amber-400">
             Reset save
           </Button>
         </div>
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
           <Save className="w-3 h-3 inline mr-1" />
-          App Password ke baad task delete ho jata hai — <strong>LIVE SAVE ON</strong> rakho jab kaam kar rahe ho.
-          Login ek baar, phir kabhi bhi wapas aake LIVE SAVE chalao — purane + naye dono save honge.
+          Login ek baar → <strong>START LIVE SAVE</strong> → jab tak logout na karo, session + save dono rahenge.
+          Aaj pehla Telegram, kal doosra — account switch karo, uska alag Excel milega.
         </p>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}
@@ -373,7 +471,8 @@ export function GmailPaySave() {
 
         <Card className="border-border bg-card/50 overflow-hidden">
           <div className="border-b border-border p-3 text-xs font-mono text-muted-foreground">
-            Excel preview — {rowCount} total rows (Gmail / Pass / 2FA / App Password)
+            Active account Excel — {rowCount} rows
+            {activeAccount ? ` (${activeAccount.label})` : ""}
           </div>
           <div className="overflow-auto max-h-[280px]">
             {(status?.recentRows?.length ?? 0) > 0 ? (
@@ -397,7 +496,7 @@ export function GmailPaySave() {
               </Table>
             ) : (
               <p className="p-8 text-center text-sm text-muted-foreground font-mono">
-                Login karo → LIVE SAVE start karo → Gmail Pay bot pe kaam karo
+                Telegram login karo → account select karo → LIVE SAVE start karo
               </p>
             )}
           </div>
