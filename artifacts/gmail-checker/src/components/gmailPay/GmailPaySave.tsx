@@ -363,7 +363,7 @@ export function GmailPaySave() {
           </CardHeader>
           <CardContent className="space-y-3">
             <p className="text-[10px] text-muted-foreground font-mono leading-relaxed">
-              2-3 Telegram add karo. START ek baar — teeno par auto save. Har account ka alag Excel.
+              Jitne chaaho Telegram add karo (4, 5, 6…). START ek baar — sab logged-in par auto save. Har account ka alag Excel.
             </p>
             {accounts.length === 0 && !showAddAccount && (
               <p className="text-xs font-mono text-amber-400/90">Koi account nahi — neeche Add Telegram dabao</p>
@@ -496,8 +496,10 @@ export function GmailPaySave() {
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
           <Save className="w-3 h-3 inline mr-1" />
-          <strong>START ek baar</strong> dabao — server hamesha save karega (teeno Telegram ek saath).
-          Tab/phone band karo tab bhi chalega. Sirf <strong>STOP</strong> ya logout se band.
+          <strong>START ek baar</strong> dabao — server hamesha save karega (sab logged-in Telegram ek saath).
+          Tab/phone band karo tab bhi chalega. Sirf <strong>STOP</strong> ya sab logout se band.
+          <br />
+          <span className="text-muted-foreground/80">POLL NOW = abhi turant scan (LIVE SAVE ON ho ya na ho). Test ya turant save ke liye.</span>
         </p>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}
