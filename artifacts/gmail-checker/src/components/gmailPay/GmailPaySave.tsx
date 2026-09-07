@@ -29,14 +29,6 @@ function pushLog(setter: React.Dispatch<React.SetStateAction<string[]>>, line: s
   setter(prev => [...prev.slice(-99), `[${ts}] ${line}`]);
 }
 
-function phoneDigitsFromStatus(phone: string | null | undefined): string {
-  if (!phone) return "";
-  const digits = phone.replace(/\D/g, "");
-  if (digits.startsWith("91") && digits.length === 12) return digits.slice(2);
-  if (digits.length === 10) return digits;
-  return digits.slice(-10);
-}
-
 export function GmailPaySave() {
   const [status, setStatus] = useState<GmailPayStatus | null>(null);
   const [phoneDigits, setPhoneDigits] = useState("");
@@ -63,15 +55,12 @@ export function GmailPaySave() {
       const data = await parseApiJson<GmailPayStatus & { error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setStatus(data);
-      if (!phoneDigits && data.phone) {
-        setPhoneDigits(phoneDigitsFromStatus(data.phone));
-      }
       setError("");
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Status failed";
       setError(msg);
     }
-  }, [phoneDigits]);
+  }, []);
 
   const initGmailPay = useCallback(async () => {
     if (initDoneRef.current) return;
