@@ -12,6 +12,14 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
+// GramJS update loop can throw on bad event filters — don't kill the whole API.
+process.on("unhandledRejection", (reason) => {
+  logger.error({ err: reason }, "Unhandled rejection — API stays up");
+});
+process.on("uncaughtException", (err) => {
+  logger.error({ err }, "Uncaught exception — API stays up");
+});
+
 app.listen(port, (err) => {
   if (err) {
     logger.error({ err }, "Error listening on port");

@@ -3,6 +3,7 @@ import type { TelegramClient } from "../telegramLoader.js";
 import { logger } from "../logger.js";
 import { safeDisconnect } from "../telegramErrors.js";
 import { messageText } from "../telegramMessageParser.js";
+import { getTelegramUtils } from "../telegramLoader.js";
 import { buildGmailPayClient } from "./gmailPayAuthService.js";
 import { GMAIL_PAY_BOT_USERNAME } from "./gmailPayConstants.js";
 import { isAccountLoggedIn, listGmailPayAccounts } from "./gmailPayAccountStore.js";
@@ -20,6 +21,7 @@ type ListenerEntry = {
   client: TelegramClient;
   handler: (event: NewMessageEvent) => void | Promise<void>;
   eventBuilder: NewMessageBuilder;
+  botPeerId: string;
   saving: boolean;
   recentTriggerIds: Set<number>;
 };
@@ -66,13 +68,17 @@ async function startListenerForAccount(accountId: string): Promise<void> {
 
   const client = await buildGmailPayClient(accountId);
   const entity = await client.getEntity(GMAIL_PAY_BOT_USERNAME);
-  const eventBuilder = new NewMessage({ chats: [entity], incoming: true });
+  const botPeerId = getTelegramUtils().getPeerId(entity).toString();
+  // Do NOT pass Entity to NewMessage.chats — GramJS .toString() breaks resolve and crashes API.
+  const eventBuilder = new NewMessage({ incoming: true });
 
   const entry: ListenerEntry = {
     client,
+    botPeerId,
     handler: async (event: NewMessageEvent) => {
       try {
         if (event.message.out) return;
+        if (event.chatId?.toString() !== entry.botPeerId) return;
         const text = messageText(event.message);
         const messageId = event.message.id ?? 0;
         if (!messageId || !text) return;
@@ -85,6 +91,13 @@ async function startListenerForAccount(accountId: string): Promise<void> {
     saving: false,
     recentTriggerIds: new Set(),
   };
+
+  try {
+    await eventBuilder.resolve(client);
+  } catch (err) {
+    await safeDisconnect(client);
+    throw err;
+  }
 
   client.addEventHandler(entry.handler, eventBuilder);
   listeners.set(accountId, entry);
