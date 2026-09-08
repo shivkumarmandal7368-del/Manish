@@ -1,4 +1,6 @@
 import { Router, type IRouter } from "express";
+import { requireAuth } from "../lib/auth/authMiddleware.js";
+import { publicUser } from "../lib/auth/userStore.js";
 import {
   ensureGmailPaySetup,
   getGmailPayStatus,
@@ -22,9 +24,15 @@ import { getActiveAccountId } from "../lib/gmailPay/gmailPayAccountStore.js";
 
 const router: IRouter = Router();
 
-router.get("/gmail-pay/status", async (_req, res) => {
+router.use(requireAuth);
+
+router.get("/gmail-pay/status", async (req, res) => {
   try {
-    res.json(await getGmailPayStatus());
+    const status = await getGmailPayStatus();
+    res.json({
+      ...status,
+      user: req.appUser ? publicUser(req.appUser) : undefined,
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });

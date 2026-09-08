@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import {
-  GMAIL_PAY_DATA_DIR,
-  GMAIL_PAY_PATHS,
+  getGmailPayAccountsRegistryPath,
+  getGmailPayDataDir,
   gmailPayAccountDir,
   gmailPayAccountPaths,
   maskPhone,
@@ -34,7 +34,7 @@ type AccountsRegistry = {
 };
 
 async function ensureDataDir(): Promise<void> {
-  await mkdir(GMAIL_PAY_DATA_DIR, { recursive: true });
+  await mkdir(getGmailPayDataDir(), { recursive: true });
 }
 
 async function ensureAccountDir(accountId: string): Promise<void> {
@@ -56,7 +56,7 @@ async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
 }
 
 async function loadRegistry(): Promise<AccountsRegistry> {
-  return readJsonFile<AccountsRegistry>(GMAIL_PAY_PATHS.accountsRegistry, {
+  return readJsonFile<AccountsRegistry>(getGmailPayAccountsRegistryPath(), {
     activeAccountId: null,
     pendingLoginAccountId: null,
     accounts: [],
@@ -64,7 +64,7 @@ async function loadRegistry(): Promise<AccountsRegistry> {
 }
 
 async function saveRegistry(registry: AccountsRegistry): Promise<void> {
-  await writeJsonFile(GMAIL_PAY_PATHS.accountsRegistry, registry);
+  await writeJsonFile(getGmailPayAccountsRegistryPath(), registry);
 }
 
 export async function listGmailPayAccounts(): Promise<GmailPayAccountRecord[]> {

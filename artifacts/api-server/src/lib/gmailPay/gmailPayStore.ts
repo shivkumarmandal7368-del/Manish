@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { GMAIL_PAY_DATA_DIR, GMAIL_PAY_PATHS } from "./gmailPayPaths.js";
+import { getGmailPayConfigPath, getGmailPayDataDir } from "./gmailPayPaths.js";
 
 export type GmailPayConfig = {
   chatTarget: string;
@@ -7,7 +7,7 @@ export type GmailPayConfig = {
 };
 
 async function ensureDir(): Promise<void> {
-  await mkdir(GMAIL_PAY_DATA_DIR, { recursive: true });
+  await mkdir(getGmailPayDataDir(), { recursive: true });
 }
 
 async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
@@ -25,7 +25,7 @@ async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
 }
 
 export async function loadGmailPayConfig(): Promise<GmailPayConfig | null> {
-  const data = await readJsonFile<Partial<GmailPayConfig> | null>(GMAIL_PAY_PATHS.config, null);
+  const data = await readJsonFile<Partial<GmailPayConfig> | null>(getGmailPayConfigPath(), null);
   if (!data?.chatTarget) return null;
   return {
     chatTarget: String(data.chatTarget).trim().replace(/^@/, ""),
@@ -34,8 +34,8 @@ export async function loadGmailPayConfig(): Promise<GmailPayConfig | null> {
 }
 
 export async function saveGmailPayConfig(config: GmailPayConfig): Promise<void> {
-  const existing = await readJsonFile<Partial<GmailPayConfig> | null>(GMAIL_PAY_PATHS.config, null);
-  await writeJsonFile(GMAIL_PAY_PATHS.config, {
+  const existing = await readJsonFile<Partial<GmailPayConfig> | null>(getGmailPayConfigPath(), null);
+  await writeJsonFile(getGmailPayConfigPath(), {
     chatTarget: config.chatTarget.trim().replace(/^@/, ""),
     liveSaveEnabled: config.liveSaveEnabled ?? existing?.liveSaveEnabled ?? false,
   });

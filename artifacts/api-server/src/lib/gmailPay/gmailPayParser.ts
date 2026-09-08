@@ -262,7 +262,7 @@ export async function parseGmailPayTasks(
     // Phase 2 first — agar hold + QR ready ho to ek saath poora row
     if (holdMessageId && !processedIds.has(holdMessageId)) {
       const holdMsg = block.sequence.find(m => m.id === holdMessageId);
-      const email = resolveBlockEmail(block, holdMsg?.text);
+      const email = resolveBlockEmail(block, holdMsg?.text ?? undefined);
       const password = email ? findPasswordInBlock(block, email) : null;
       const qrId = pickQrBeforeHoldMessage(block, holdMessageId);
 

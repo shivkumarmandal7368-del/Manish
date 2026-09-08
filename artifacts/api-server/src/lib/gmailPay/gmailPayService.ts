@@ -1,3 +1,4 @@
+import { getTenantContext } from "../auth/tenantContext.js";
 import { safeDisconnect } from "../telegramErrors.js";
 import { toMessageItems } from "../telegramMessageParser.js";
 import { GMAIL_PAY_BOT_USERNAME } from "./gmailPayConstants.js";
@@ -24,6 +25,11 @@ import { loadGmailPayConfig, loadLiveSaveEnabled, saveGmailPayConfig, type Gmail
 const POLL_MESSAGE_LIMIT = 500;
 
 const pollLocks = new Map<string, Promise<GmailPayAccountPollResult>>();
+
+function pollLockKey(accountId: string): string {
+  const ctx = getTenantContext();
+  return ctx?.userId ? `${ctx.userId}:${accountId}` : accountId;
+}
 
 export type GmailPayAccountPollResult = {
   accountId: string;
@@ -139,15 +145,16 @@ export async function pollGmailPayAccount(
   accountId: string,
   opts?: { client?: TelegramClient },
 ): Promise<GmailPayAccountPollResult> {
-  const existing = pollLocks.get(accountId);
+  const lockKey = pollLockKey(accountId);
+  const existing = pollLocks.get(lockKey);
   if (existing) return existing;
 
   const task = pollGmailPayAccountInner(accountId, opts);
-  pollLocks.set(accountId, task);
+  pollLocks.set(lockKey, task);
   try {
     return await task;
   } finally {
-    if (pollLocks.get(accountId) === task) pollLocks.delete(accountId);
+    if (pollLocks.get(lockKey) === task) pollLocks.delete(lockKey);
   }
 }
 

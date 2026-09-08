@@ -1,10 +1,12 @@
+import { listUsers } from "../auth/userStore.js";
+import { getTenantContext, requireTenantUserId, runWithTenantAsync } from "../auth/tenantContext.js";
 import { pollAllGmailPayAccounts } from "./gmailPayService.js";
 import {
-  getGmailPayInstantListenerCount,
-  isGmailPayInstantListenerEnabled,
+  getGmailPayInstantListenerCountForTenant,
+  isAnyGmailPayInstantListenerRunning,
   refreshGmailPayInstantListeners,
   startGmailPayInstantListeners,
-  stopGmailPayInstantListeners,
+  stopGmailPayInstantListenersForCurrentTenant,
 } from "./gmailPayInstantListener.js";
 import { loadLiveSaveEnabled, setLiveSaveEnabled } from "./gmailPayStore.js";
 
@@ -14,17 +16,37 @@ const BACKUP_POLL_MS = 30_000;
 let timer: ReturnType<typeof setInterval> | null = null;
 let ticking = false;
 
-async function tick(): Promise<void> {
+async function listUsersWithLiveSaveEnabled(): Promise<string[]> {
+  const users = await listUsers();
+  const enabled: string[] = [];
+  for (const user of users) {
+    const isEnabled = await runWithTenantAsync(
+      { userId: user.id, role: user.role },
+      async () => loadLiveSaveEnabled(),
+    );
+    if (isEnabled) enabled.push(user.id);
+  }
+  return enabled;
+}
+
+async function tickAllTenants(): Promise<void> {
   if (ticking) return;
   ticking = true;
   try {
-    if (!(await loadLiveSaveEnabled())) {
+    const userIds = await listUsersWithLiveSaveEnabled();
+    if (userIds.length === 0) {
       stopGmailPayLiveSaveLoop();
       return;
     }
-    await pollAllGmailPayAccounts();
-  } catch {
-    // poll errors are per-account; keep loop running
+    for (const userId of userIds) {
+      await runWithTenantAsync({ userId, role: "user" }, async () => {
+        try {
+          await pollAllGmailPayAccounts();
+        } catch {
+          // per-user poll errors should not stop other users
+        }
+      });
+    }
   } finally {
     ticking = false;
   }
@@ -33,7 +55,7 @@ async function tick(): Promise<void> {
 function ensureLoopRunning(): void {
   if (timer) return;
   timer = setInterval(() => {
-    void tick();
+    void tickAllTenants();
   }, BACKUP_POLL_MS);
 }
 
@@ -64,24 +86,30 @@ export async function startGmailPayLiveSave(): Promise<{ liveSaveEnabled: true }
   await setLiveSaveEnabled(true);
   await startGmailPayInstantListeners();
   ensureLoopRunning();
-  void tick();
+  void tickAllTenants();
   return { liveSaveEnabled: true };
 }
 
 export async function stopGmailPayLiveSave(): Promise<{ liveSaveEnabled: false }> {
   await setLiveSaveEnabled(false);
-  stopGmailPayLiveSaveLoop();
-  await stopGmailPayInstantListeners();
+  await stopGmailPayInstantListenersForCurrentTenant();
+  const anyEnabled = (await listUsersWithLiveSaveEnabled()).length > 0;
+  if (!anyEnabled) stopGmailPayLiveSaveLoop();
   return { liveSaveEnabled: false };
 }
 
-/** Server restart ke baad — agar pehle ON tha to dubara chalu karo */
+/** Server restart ke baad — har user jiska LIVE SAVE ON tha */
 export async function resumeGmailPayLiveSaveIfEnabled(): Promise<void> {
-  if (await loadLiveSaveEnabled()) {
-    await startGmailPayInstantListeners();
-    ensureLoopRunning();
-    void tick();
+  const userIds = await listUsersWithLiveSaveEnabled();
+  if (userIds.length === 0) return;
+
+  for (const userId of userIds) {
+    await runWithTenantAsync({ userId, role: "user" }, async () => {
+      await startGmailPayInstantListeners();
+    });
   }
+  ensureLoopRunning();
+  void tickAllTenants();
 }
 
 export async function maybeStopLiveSaveIfNoAccounts(): Promise<void> {
@@ -107,9 +135,13 @@ export function getGmailPayLiveSaveRuntimeStatus(): {
   backupPollRunning: boolean;
   backupPollIntervalSec: number;
 } {
+  const ctx = getTenantContext();
+  const tenantCount = ctx?.userId
+    ? getGmailPayInstantListenerCountForTenant(ctx.userId)
+    : 0;
   return {
-    instantListenerEnabled: isGmailPayInstantListenerEnabled(),
-    instantListenerCount: getGmailPayInstantListenerCount(),
+    instantListenerEnabled: tenantCount > 0,
+    instantListenerCount: tenantCount,
     backupPollRunning: isGmailPayLiveSaveLoopRunning(),
     backupPollIntervalSec: BACKUP_POLL_MS / 1000,
   };

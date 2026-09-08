@@ -3,10 +3,14 @@ import healthRouter from "./health";
 import emailsRouter from "./emails";
 import jobsRouter from "./jobs";
 import proxyRouter from "./proxy";
+import authRouter from "./auth";
+import adminRouter from "./admin";
 
 const router: IRouter = Router();
 
 router.use(healthRouter);
+router.use(authRouter);
+router.use(adminRouter);
 router.use(emailsRouter);
 router.use(jobsRouter);
 router.use(proxyRouter);
