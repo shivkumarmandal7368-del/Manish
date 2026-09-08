@@ -1,0 +1,66 @@
+import React, { useState } from "react";
+import { Link, useLocation } from "wouter";
+import { useAuth } from "@/lib/authContext";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+
+export default function LoginPage() {
+  const { login } = useAuth();
+  const [, setLocation] = useLocation();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const onSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError("");
+    try {
+      await login(username.trim(), password);
+      setLocation("/");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Login failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-background p-4">
+      <Card className="w-full max-w-md">
+        <CardHeader>
+          <CardTitle>Gmail Pay Save — Login</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={onSubmit} className="space-y-4">
+            <div className="space-y-2">
+              <label className="text-sm text-muted-foreground">Username</label>
+              <Input value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" />
+            </div>
+            <div className="space-y-2">
+              <label className="text-sm text-muted-foreground">Password</label>
+              <Input
+                type="password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            </div>
+            {error ? <p className="text-sm text-red-500">{error}</p> : null}
+            <Button type="submit" className="w-full" disabled={loading}>
+              {loading ? "Login..." : "Login"}
+            </Button>
+          </form>
+          <p className="text-sm text-muted-foreground mt-4 text-center">
+            Naya account?{" "}
+            <Link href="/signup" className="text-primary underline">
+              Signup karo
+            </Link>
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
