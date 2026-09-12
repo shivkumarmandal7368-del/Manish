@@ -90,6 +90,10 @@ export function useAuth() {
   return ctx;
 }
 
+function appBasePath(): string {
+  return import.meta.env.BASE_URL.replace(/\/$/, "") || "";
+}
+
 export function RequireAuth({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   if (loading) {
@@ -100,7 +104,7 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
     );
   }
   if (!user) {
-    window.location.href = `${import.meta.env.BASE_URL.replace(/\/$/, "")}/login`;
+    window.location.href = `${appBasePath()}/login?next=${encodeURIComponent(window.location.pathname)}`;
     return null;
   }
   return <>{children}</>;
@@ -116,11 +120,11 @@ export function RequireAdmin({ children }: { children: React.ReactNode }) {
     );
   }
   if (!user) {
-    window.location.href = `${import.meta.env.BASE_URL.replace(/\/$/, "")}/login`;
+    window.location.href = `${appBasePath()}/login?next=${encodeURIComponent("/admin")}`;
     return null;
   }
   if (user.role !== "admin") {
-    window.location.href = `${import.meta.env.BASE_URL.replace(/\/$/, "")}/`;
+    window.location.href = `${appBasePath()}/`;
     return null;
   }
   return <>{children}</>;

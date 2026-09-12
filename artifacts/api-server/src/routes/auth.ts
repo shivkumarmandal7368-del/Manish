@@ -14,13 +14,21 @@ import { resolveRequestUser } from "../lib/auth/authMiddleware.js";
 
 const router: IRouter = Router();
 
+/** HTTP VPS par secure:true cookie save nahi hoti — refresh par logout ho jata tha */
 const COOKIE_OPTS = {
   httpOnly: true,
   sameSite: "lax" as const,
-  secure: process.env.NODE_ENV === "production",
+  secure: process.env.COOKIE_SECURE === "true",
   maxAge: 1000 * 60 * 60 * 24 * 30,
   path: "/",
 };
+
+function clearSessionCookie(res: import("express").Response): void {
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    path: "/",
+    secure: process.env.COOKIE_SECURE === "true",
+  });
+}
 
 router.post("/auth/signup", async (req, res) => {
   const { name, username, password } = req.body ?? {};
@@ -72,7 +80,7 @@ router.post("/auth/logout", async (req, res) => {
   if (typeof token === "string" && token) {
     await deleteSession(token);
   }
-  res.clearCookie(SESSION_COOKIE_NAME, { path: "/" });
+  clearSessionCookie(res);
   res.json({ ok: true });
 });
 

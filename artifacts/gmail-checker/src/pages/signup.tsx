@@ -38,7 +38,7 @@ export default function SignupPage() {
           <form onSubmit={onSubmit} className="space-y-4">
             <div className="space-y-2">
               <label className="text-sm text-muted-foreground">Apna Naam</label>
-              <Input value={name} onChange={e => setName(e.target.value)} placeholder="Rahul Kumar" />
+              <Input value={name} onChange={e => setName(e.target.value)} placeholder="Apna poora naam likho" />
             </div>
             <div className="space-y-2">
               <label className="text-sm text-muted-foreground">Username</label>

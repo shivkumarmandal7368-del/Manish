@@ -1,17 +1,33 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@/lib/authContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
+function readNextPath(): string {
+  const next = new URLSearchParams(window.location.search).get("next");
+  if (!next || !next.startsWith("/") || next.startsWith("//")) return "/";
+  return next;
+}
+
 export default function LoginPage() {
-  const { login } = useAuth();
+  const { login, user } = useAuth();
   const [, setLocation] = useLocation();
+  const nextPath = useMemo(() => readNextPath(), []);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!user) return;
+    if (user.role === "admin" && nextPath === "/admin") {
+      setLocation("/admin");
+      return;
+    }
+    setLocation(nextPath === "/login" ? "/" : nextPath);
+  }, [user, nextPath, setLocation]);
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -19,7 +35,7 @@ export default function LoginPage() {
     setError("");
     try {
       await login(username.trim(), password);
-      setLocation("/");
+      setLocation(nextPath);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
     } finally {
@@ -57,6 +73,12 @@ export default function LoginPage() {
             Naya account?{" "}
             <Link href="/signup" className="text-primary underline">
               Signup karo
+            </Link>
+          </p>
+          <p className="text-sm text-muted-foreground mt-2 text-center">
+            Admin?{" "}
+            <Link href="/login?next=/admin" className="text-primary underline">
+              Admin login
             </Link>
           </p>
         </CardContent>
