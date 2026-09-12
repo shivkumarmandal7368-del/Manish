@@ -94,7 +94,7 @@ export async function apiFetch(
 
   for (const url of candidates) {
     try {
-      const res = await fetch(url, { ...fetchInit, signal });
+      const res = await fetch(url, { ...fetchInit, signal, credentials: "include" });
       if (await responseLooksLikeHtml(res)) {
         lastResponse = res;
         continue;

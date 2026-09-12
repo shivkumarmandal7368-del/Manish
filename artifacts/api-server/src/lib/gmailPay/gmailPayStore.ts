@@ -1,12 +1,13 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { GMAIL_PAY_DATA_DIR, GMAIL_PAY_PATHS } from "./gmailPayPaths.js";
+import { getGmailPayConfigPath, getGmailPayDataDir } from "./gmailPayPaths.js";
 
 export type GmailPayConfig = {
   chatTarget: string;
+  liveSaveEnabled?: boolean;
 };
 
 async function ensureDir(): Promise<void> {
-  await mkdir(GMAIL_PAY_DATA_DIR, { recursive: true });
+  await mkdir(getGmailPayDataDir(), { recursive: true });
 }
 
 async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
@@ -24,49 +25,31 @@ async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
 }
 
 export async function loadGmailPayConfig(): Promise<GmailPayConfig | null> {
-  const data = await readJsonFile<Partial<GmailPayConfig> | null>(GMAIL_PAY_PATHS.config, null);
+  const data = await readJsonFile<Partial<GmailPayConfig> | null>(getGmailPayConfigPath(), null);
   if (!data?.chatTarget) return null;
-  return { chatTarget: String(data.chatTarget).trim().replace(/^@/, "") };
+  return {
+    chatTarget: String(data.chatTarget).trim().replace(/^@/, ""),
+    liveSaveEnabled: Boolean(data.liveSaveEnabled),
+  };
 }
 
 export async function saveGmailPayConfig(config: GmailPayConfig): Promise<void> {
-  await writeJsonFile(GMAIL_PAY_PATHS.config, {
+  const existing = await readJsonFile<Partial<GmailPayConfig> | null>(getGmailPayConfigPath(), null);
+  await writeJsonFile(getGmailPayConfigPath(), {
     chatTarget: config.chatTarget.trim().replace(/^@/, ""),
+    liveSaveEnabled: config.liveSaveEnabled ?? existing?.liveSaveEnabled ?? false,
   });
 }
 
-export async function loadGmailPayProcessedIds(): Promise<Set<number>> {
-  const ids = await readJsonFile<number[]>(GMAIL_PAY_PATHS.processedIds, []);
-  return new Set(ids.filter(id => Number.isFinite(id)));
+export async function loadLiveSaveEnabled(): Promise<boolean> {
+  const config = await loadGmailPayConfig();
+  return Boolean(config?.liveSaveEnabled);
 }
 
-export async function appendGmailPayProcessedIds(ids: number[]): Promise<void> {
-  if (ids.length === 0) return;
-  const current = await loadGmailPayProcessedIds();
-  for (const id of ids) current.add(id);
-  await writeJsonFile(GMAIL_PAY_PATHS.processedIds, [...current].sort((a, b) => a - b));
-}
-
-export async function clearGmailPayProcessedIds(): Promise<void> {
-  await writeJsonFile(GMAIL_PAY_PATHS.processedIds, []);
-}
-
-export async function loadSavedEmails(): Promise<Set<string>> {
-  const emails = await readJsonFile<string[]>(GMAIL_PAY_PATHS.savedEmails, []);
-  return new Set(emails.map(e => e.toLowerCase()).filter(Boolean));
-}
-
-export async function appendSavedEmails(emails: string[]): Promise<void> {
-  if (emails.length === 0) return;
-  const current = await loadSavedEmails();
-  for (const e of emails) current.add(e.toLowerCase());
-  await writeJsonFile(GMAIL_PAY_PATHS.savedEmails, [...current].sort());
-}
-
-export async function clearSavedEmails(): Promise<void> {
-  await writeJsonFile(GMAIL_PAY_PATHS.savedEmails, []);
-}
-
-export async function gmailPayExcelExists(): Promise<boolean> {
-  return readFile(GMAIL_PAY_PATHS.excel).then(() => true).catch(() => false);
+export async function setLiveSaveEnabled(enabled: boolean): Promise<void> {
+  const existing = await loadGmailPayConfig();
+  await saveGmailPayConfig({
+    chatTarget: existing?.chatTarget ?? "Gmailpaybot",
+    liveSaveEnabled: enabled,
+  });
 }
