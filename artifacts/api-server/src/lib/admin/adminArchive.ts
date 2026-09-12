@@ -115,7 +115,7 @@ export async function syncAllUsersExcelToAdminArchive(): Promise<void> {
 export async function listAdminArchiveRows(): Promise<AdminArchiveRow[]> {
   await syncAllUsersExcelToAdminArchive();
   const archive = await loadArchive();
-  return archive.rows.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  return archive.rows.sort((a, b) => a.savedAt.localeCompare(b.savedAt));
 }
 
 export async function buildAdminMasterExcelBuffer(): Promise<Buffer> {
@@ -153,7 +153,7 @@ export async function buildTelegramSheetExcelBuffer(
   const sheetRows = [
     ["Gmail", "Pass", "2FA Secret", "Saved At"],
     ...rows
-      .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
+      .sort((a, b) => a.savedAt.localeCompare(b.savedAt))
       .map(r => [r.email, r.password, r.twoFa, r.savedAt]),
   ];
   const worksheet = XLSX.utils.aoa_to_sheet(sheetRows);

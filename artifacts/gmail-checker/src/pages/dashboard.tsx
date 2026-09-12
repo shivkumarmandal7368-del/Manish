@@ -1,5 +1,4 @@
 import React from "react";
-import { Link } from "wouter";
 import { RequireAuth, useAuth } from "@/lib/authContext";
 import { GmailPaySave } from "@/components/gmailPay/GmailPaySave";
 import { Button } from "@/components/ui/button";
@@ -19,13 +18,6 @@ function DashboardInner() {
         </div>
         <div className="flex items-center gap-2">
           <Badge variant="outline">@{user?.username}</Badge>
-          {user?.role === "admin" ? (
-            <Link href="/admin">
-              <Button variant="secondary" size="sm">
-                Admin Panel
-              </Button>
-            </Link>
-          ) : null}
           <Button variant="ghost" size="sm" onClick={() => void logout()}>
             Logout
           </Button>

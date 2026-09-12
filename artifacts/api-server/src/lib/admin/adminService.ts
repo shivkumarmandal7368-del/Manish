@@ -135,7 +135,7 @@ export async function getAdminUserExcelSheets(): Promise<AdminUserExcelSheets[]>
       accountIds.add(account.id);
       const rows = archiveForUser
         .filter(r => r.telegramAccountId === account.id)
-        .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
+        .sort((a, b) => a.savedAt.localeCompare(b.savedAt))
         .map(r => ({
           email: r.email,
           password: r.password,
@@ -159,7 +159,7 @@ export async function getAdminUserExcelSheets(): Promise<AdminUserExcelSheets[]>
         headers: EXCEL_HEADERS,
         rows: archiveForUser
           .filter(r => r.telegramAccountId === row.telegramAccountId)
-          .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
+          .sort((a, b) => a.savedAt.localeCompare(b.savedAt))
           .map(r => ({
             email: r.email,
             password: r.password,

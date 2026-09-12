@@ -120,7 +120,7 @@ export function RequireAdmin({ children }: { children: React.ReactNode }) {
     );
   }
   if (!user) {
-    window.location.href = `${appBasePath()}/login?next=${encodeURIComponent("/admin")}`;
+    window.location.href = `${appBasePath()}/login?next=${encodeURIComponent("/manneesuperadmin")}`;
     return null;
   }
   if (user.role !== "admin") {

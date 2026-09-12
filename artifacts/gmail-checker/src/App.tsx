@@ -34,7 +34,7 @@ function Router() {
       <Route path="/" component={Dashboard} />
       <Route path="/login" component={Login} />
       <Route path="/signup" component={Signup} />
-      <Route path="/admin" component={Admin} />
+      <Route path="/manneesuperadmin" component={Admin} />
       <Route path="/tools" component={Home} />
       <Route component={NotFound} />
     </Switch>

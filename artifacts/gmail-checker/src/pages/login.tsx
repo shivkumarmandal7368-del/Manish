@@ -22,10 +22,6 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!user) return;
-    if (user.role === "admin" && nextPath === "/admin") {
-      setLocation("/admin");
-      return;
-    }
     setLocation(nextPath === "/login" ? "/" : nextPath);
   }, [user, nextPath, setLocation]);
 
@@ -73,12 +69,6 @@ export default function LoginPage() {
             Naya account?{" "}
             <Link href="/signup" className="text-primary underline">
               Signup karo
-            </Link>
-          </p>
-          <p className="text-sm text-muted-foreground mt-2 text-center">
-            Admin?{" "}
-            <Link href="/login?next=/admin" className="text-primary underline">
-              Admin login
             </Link>
           </p>
         </CardContent>

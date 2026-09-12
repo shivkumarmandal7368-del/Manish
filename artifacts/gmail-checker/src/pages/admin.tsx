@@ -24,9 +24,20 @@ type AdminUserExcelSheets = {
   telegramSheets: AdminTelegramExcelSheet[];
 };
 
+function HiddenNotFound() {
+  return (
+    <div className="min-h-screen w-full flex items-center justify-center bg-background text-foreground">
+      <div className="text-center font-mono space-y-4">
+        <h1 className="text-4xl font-bold text-primary">404</h1>
+        <p className="text-sm text-muted-foreground uppercase tracking-widest">Route Not Found</p>
+      </div>
+    </div>
+  );
+}
+
 function AdminLoginGate() {
   const { login, user, loading: authLoading } = useAuth();
-  const [username, setUsername] = useState("admin");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -53,23 +64,7 @@ function AdminLoginGate() {
   }
 
   if (user && user.role !== "admin") {
-    return (
-      <div className="min-h-screen flex items-center justify-center p-4">
-        <Card className="w-full max-w-md">
-          <CardHeader>
-            <CardTitle>Admin Panel — Access Denied</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <p className="text-sm text-muted-foreground">
-              Aap <strong>@{user.username}</strong> se login ho — ye admin account nahi hai.
-            </p>
-            <Link href="/">
-              <Button className="w-full">User Dashboard par jao</Button>
-            </Link>
-          </CardContent>
-        </Card>
-      </div>
-    );
+    return <HiddenNotFound />;
   }
 
   if (user?.role === "admin") {
@@ -78,19 +73,18 @@ function AdminLoginGate() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-background p-4">
-      <Card className="w-full max-w-md border-primary/30">
+      <Card className="w-full max-w-md">
         <CardHeader>
-          <CardTitle className="text-primary">Admin Panel Login</CardTitle>
-          <p className="text-sm text-muted-foreground">Sirf admin ke liye — users wala login nahi</p>
+          <CardTitle>Login</CardTitle>
         </CardHeader>
         <CardContent>
           <form onSubmit={onSubmit} className="space-y-4">
             <div className="space-y-2">
-              <label className="text-sm text-muted-foreground">Admin Username</label>
+              <label className="text-sm text-muted-foreground">Username</label>
               <Input value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" />
             </div>
             <div className="space-y-2">
-              <label className="text-sm text-muted-foreground">Admin Password</label>
+              <label className="text-sm text-muted-foreground">Password</label>
               <Input
                 type="password"
                 value={password}
@@ -100,15 +94,9 @@ function AdminLoginGate() {
             </div>
             {error ? <p className="text-sm text-red-500">{error}</p> : null}
             <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? "Login..." : "Admin Panel kholo"}
+              {loading ? "Login..." : "Login"}
             </Button>
           </form>
-          <p className="text-sm text-muted-foreground mt-4 text-center">
-            Normal user?{" "}
-            <Link href="/login" className="text-primary underline">
-              User login
-            </Link>
-          </p>
         </CardContent>
       </Card>
     </div>
@@ -297,7 +285,7 @@ function AdminPanelInner() {
     <div className="min-h-screen bg-background text-foreground p-4 md:p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-primary">Admin Panel</h1>
+          <h1 className="text-2xl font-bold text-primary">Super Admin</h1>
           <p className="text-sm text-muted-foreground">
             Har user ke saamne naam + username — har Telegram ka alag Excel sheet (Gmail / Pass / 2FA)
           </p>
