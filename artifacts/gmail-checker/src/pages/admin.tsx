@@ -24,19 +24,8 @@ type AdminUserExcelSheets = {
   telegramSheets: AdminTelegramExcelSheet[];
 };
 
-function HiddenNotFound() {
-  return (
-    <div className="min-h-screen w-full flex items-center justify-center bg-background text-foreground">
-      <div className="text-center font-mono space-y-4">
-        <h1 className="text-4xl font-bold text-primary">404</h1>
-        <p className="text-sm text-muted-foreground uppercase tracking-widest">Route Not Found</p>
-      </div>
-    </div>
-  );
-}
-
 function AdminLoginGate() {
-  const { login, user, loading: authLoading } = useAuth();
+  const { login, logout, user, loading: authLoading } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -47,6 +36,9 @@ function AdminLoginGate() {
     setLoading(true);
     setError("");
     try {
+      if (user && user.role !== "admin") {
+        await logout();
+      }
       await login(username.trim(), password);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
@@ -63,10 +55,6 @@ function AdminLoginGate() {
     );
   }
 
-  if (user && user.role !== "admin") {
-    return <HiddenNotFound />;
-  }
-
   if (user?.role === "admin") {
     return null;
   }
@@ -78,6 +66,11 @@ function AdminLoginGate() {
           <CardTitle>Login</CardTitle>
         </CardHeader>
         <CardContent>
+          {user && user.role !== "admin" ? (
+            <p className="text-sm text-amber-500 mb-4">
+              Aap <strong>@{user.username}</strong> se login ho — admin account se login karo.
+            </p>
+          ) : null}
           <form onSubmit={onSubmit} className="space-y-4">
             <div className="space-y-2">
               <label className="text-sm text-muted-foreground">Username</label>
