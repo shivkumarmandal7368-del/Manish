@@ -5,7 +5,6 @@ import { apiFetch, parseApiJson } from "@/lib/apiBase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 
 type AdminTelegramExcelSheet = {
@@ -96,7 +95,7 @@ function AdminLoginGate() {
   );
 }
 
-function ExcelSheetPreview({
+function TelegramExcelDownload({
   sheet,
   sheetIndex,
   userId,
@@ -120,64 +119,21 @@ function ExcelSheetPreview({
   };
 
   return (
-    <div className="min-w-[320px] max-w-[420px] flex-shrink-0 border border-border rounded-lg overflow-hidden bg-card/40">
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border bg-muted/30">
-        <div>
-          <p className="text-xs font-semibold text-primary">Telegram {sheetIndex + 1}</p>
-          <p className="text-[11px] text-muted-foreground font-mono">{sheet.telegramLabel}</p>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-7 text-[10px]"
-          disabled={sheet.rows.length === 0}
-          onClick={() => void downloadSheet().catch(() => {})}
-        >
-          Excel ↓
-        </Button>
+    <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card/40 px-3 py-2">
+      <div>
+        <p className="text-xs font-semibold">Telegram {sheetIndex + 1}</p>
+        <p className="text-[11px] text-muted-foreground font-mono">{sheet.telegramLabel}</p>
+        <p className="text-[10px] text-muted-foreground">{sheet.rows.length} rows</p>
       </div>
-      <div className="overflow-auto max-h-[280px]">
-        <Table>
-          <TableHeader>
-            <TableRow className="bg-[#217346] hover:bg-[#217346]">
-              {sheet.headers.map(h => (
-                <TableHead key={h} className="text-[10px] font-bold text-white h-8 px-2 whitespace-nowrap">
-                  {h}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {sheet.rows.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={4} className="text-center text-xs text-muted-foreground py-6">
-                  Abhi koi row nahi
-                </TableCell>
-              </TableRow>
-            ) : (
-              sheet.rows.map((row, idx) => (
-                <TableRow key={`${row.email}-${idx}`} className="font-mono text-[11px]">
-                  <TableCell className="px-2 py-1.5 max-w-[140px] truncate" title={row.email}>
-                    {row.email}
-                  </TableCell>
-                  <TableCell className="px-2 py-1.5 max-w-[80px] truncate" title={row.password}>
-                    {row.password || "—"}
-                  </TableCell>
-                  <TableCell className="px-2 py-1.5 max-w-[90px] truncate" title={row.twoFa}>
-                    {row.twoFa || "—"}
-                  </TableCell>
-                  <TableCell className="px-2 py-1.5 text-[10px] text-muted-foreground whitespace-nowrap">
-                    {row.savedAt ? new Date(row.savedAt).toLocaleString("en-IN") : "—"}
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-      </div>
-      <div className="px-3 py-1.5 border-t border-border text-[10px] text-muted-foreground font-mono">
-        {sheet.rows.length} rows — wahi Excel jo user save karta hai
-      </div>
+      <Button
+        variant="outline"
+        size="sm"
+        className="h-8 text-xs shrink-0"
+        disabled={sheet.rows.length === 0}
+        onClick={() => void downloadSheet().catch(() => {})}
+      >
+        Excel ↓
+      </Button>
     </div>
   );
 }
@@ -205,23 +161,19 @@ function UserExcelRow({ user }: { user: AdminUserExcelSheets }) {
         </div>
       </div>
 
-      <CardContent className="p-4">
+      <CardContent className="p-4 space-y-2">
         {user.telegramSheets.length === 0 ? (
-          <p className="text-sm text-muted-foreground text-center py-8">
-            Abhi koi Telegram login nahi — jab user Telegram se kaam karega yahan Excel sheets dikhengi
-          </p>
+          <p className="text-sm text-muted-foreground text-center py-4">Abhi koi Telegram nahi</p>
         ) : (
-          <div className="flex gap-4 overflow-x-auto pb-2">
-            {user.telegramSheets.map((sheet, idx) => (
-              <ExcelSheetPreview
-                key={sheet.telegramAccountId}
-                sheet={sheet}
-                sheetIndex={idx}
-                userId={user.userId}
-                username={user.username}
-              />
-            ))}
-          </div>
+          user.telegramSheets.map((sheet, idx) => (
+            <TelegramExcelDownload
+              key={sheet.telegramAccountId}
+              sheet={sheet}
+              sheetIndex={idx}
+              userId={user.userId}
+              username={user.username}
+            />
+          ))
         )}
       </CardContent>
     </Card>
@@ -279,9 +231,7 @@ function AdminPanelInner() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-primary">Super Admin</h1>
-          <p className="text-sm text-muted-foreground">
-            Har user ke saamne naam + username — har Telegram ka alag Excel sheet (Gmail / Pass / 2FA)
-          </p>
+          <p className="text-sm text-muted-foreground">Users + Excel download</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <Badge variant="outline">{user?.name}</Badge>
@@ -313,7 +263,7 @@ function AdminPanelInner() {
       ) : userSheets.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center text-muted-foreground">
-            Abhi koi user nahi — signup ke baad yahan naam, username aur Telegram Excel sheets dikhengi
+            Abhi koi user nahi
           </CardContent>
         </Card>
       ) : (
