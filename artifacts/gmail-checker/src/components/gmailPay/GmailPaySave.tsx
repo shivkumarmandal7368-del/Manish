@@ -3,9 +3,8 @@ import { apiFetch, apiUrl, isApiReachable, parseApiJson } from "@/lib/apiBase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Download, Loader2, LogOut, Pause, Play, Plus, RefreshCw, Save, ShieldCheck, User, Wallet } from "lucide-react";
+import { Download, Loader2, LogOut, Pause, Play, Plus, RefreshCw, ShieldCheck, User, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const GMAIL_PAY_BOT = "Gmailpaybot";
@@ -66,7 +65,7 @@ export function GmailPaySave() {
     try {
       const online = await isApiReachable();
       setApiOnline(online);
-      if (!online) throw new Error("API offline — Replit mein Run dabao (Project workflow). Shell band mat karo.");
+      if (!online) throw new Error("API offline — thodi der baad dubara try karo.");
 
       const res = await apiFetch("/api/gmail-pay/status", { timeoutMs: 15_000 });
       const data = await parseApiJson<GmailPayStatus & { error?: string }>(res);
@@ -339,20 +338,13 @@ export function GmailPaySave() {
   const loggedInCount = status?.loggedInCount ?? 0;
   const totalRows = status?.totalExcelRows ?? 0;
   const accounts = status?.accounts ?? [];
-  const pollIntervalSec = status?.backupPollIntervalSec ?? 30;
-  const listenerCount = status?.instantListenerCount ?? 0;
-
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       {liveSaveOn && loggedInCount > 0 && (
         <div className="lg:col-span-3 rounded-lg border border-green-500/50 bg-green-500/10 p-3">
           <p className="text-sm font-mono text-green-300 font-semibold flex items-center gap-2">
             <span className="inline-block w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-            LIVE SAVE ON — {loggedInCount} Telegram · {totalRows} rows · OTP instant save
-          </p>
-          <p className="text-[10px] font-mono text-green-200/70 mt-1">
-            OTP + time left → Gmail + Pass save · Credit to hold → QR upar se 2FA
-            {listenerCount > 0 ? ` · ${listenerCount} listener active` : ""}
+            LIVE SAVE ON — {loggedInCount} Telegram · {totalRows} rows
           </p>
         </div>
       )}
@@ -366,9 +358,6 @@ export function GmailPaySave() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <p className="text-[10px] text-muted-foreground font-mono leading-relaxed">
-              Jitne chaaho Telegram add karo (4, 5, 6…). START ek baar — sab logged-in par auto save. Har account ka alag Excel.
-            </p>
             {accounts.length === 0 && !showAddAccount && (
               <p className="text-xs font-mono text-amber-400/90">Koi account nahi — neeche Add Telegram dabao</p>
             )}
@@ -498,52 +487,8 @@ export function GmailPaySave() {
           </Button>
         </div>
 
-        <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
-          <Save className="w-3 h-3 inline mr-1" />
-          <strong>START ek baar</strong> — OTP par Gmail+Pass save, app password ke baad &quot;credited to hold&quot; par uske upar wale QR se 2FA.
-          Site band karo tab bhi server par chalega (Replit API chalu ho).
-          <br />
-          <span className="text-muted-foreground/80">API offline? Replit Run dabao — shell band mat karo.</span>
-        </p>
-
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}
         {info && <p className="text-sm font-mono text-green-400/90">{info}</p>}
-
-        <Card className="border-border bg-card/50 overflow-hidden">
-          <div className="border-b border-border p-3 text-xs font-mono text-muted-foreground">
-            Excel preview — {rowCount} rows (Gmail / Pass / 2FA)
-          </div>
-          <div className="overflow-auto max-h-[280px]">
-            {(status?.recentRows?.length ?? 0) > 0 ? (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="font-mono text-xs">Gmail</TableHead>
-                    <TableHead className="font-mono text-xs">Pass</TableHead>
-                    <TableHead className="font-mono text-xs">2FA Secret</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {status!.recentRows.map((row, i) => (
-                    <TableRow key={i} className="font-mono text-sm">
-                      <TableCell>{row[0]}</TableCell>
-                      <TableCell className="text-muted-foreground">{row[1] ? "••••••" : "—"}</TableCell>
-                      <TableCell className="text-muted-foreground">{row[2] ? "••••••" : "—"}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            ) : (
-              <p className="p-8 text-center text-sm text-muted-foreground font-mono">
-                Telegram login karo → account select karo → LIVE SAVE start karo
-              </p>
-            )}
-          </div>
-        </Card>
-
-        <pre className="p-3 text-[10px] font-mono text-muted-foreground overflow-auto max-h-[120px] whitespace-pre-wrap border border-border rounded bg-card/30">
-          {uiLogs.join("\n") || "Logs..."}
-        </pre>
       </div>
     </div>
   );
