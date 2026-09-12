@@ -8,29 +8,20 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 
-type AdminUserSummary = {
-  id: string;
+type AdminTelegramExcelSheet = {
+  telegramAccountId: string;
+  telegramLabel: string;
+  headers: ["Gmail", "Pass", "2FA Secret", "Saved At"];
+  rows: Array<{ email: string; password: string; twoFa: string; savedAt: string }>;
+};
+
+type AdminUserExcelSheets = {
+  userId: string;
   name: string;
   username: string;
   role: "user" | "admin";
-  createdAt: string;
-  telegramAccountCount: number;
-  loggedInTelegramCount: number;
-  savedRowCount: number;
   liveSaveEnabled: boolean;
-  telegramAccounts: Array<{ id: string; label: string; rowCount: number }>;
-};
-
-type AdminSavedRow = {
-  userId: string;
-  userName: string;
-  username: string;
-  telegramAccountId: string;
-  telegramLabel: string;
-  email: string;
-  password: string;
-  twoFa: string;
-  savedAt: string;
+  telegramSheets: AdminTelegramExcelSheet[];
 };
 
 function AdminLoginGate() {
@@ -124,14 +115,145 @@ function AdminLoginGate() {
   );
 }
 
+function ExcelSheetPreview({
+  sheet,
+  sheetIndex,
+  userId,
+  username,
+}: {
+  sheet: AdminTelegramExcelSheet;
+  sheetIndex: number;
+  userId: string;
+  username: string;
+}) {
+  const downloadSheet = async () => {
+    const res = await apiFetch(`/api/admin/gmail-pay/excel/${userId}/${sheet.telegramAccountId}`);
+    if (!res.ok) throw new Error("Excel download failed");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${username}_telegram${sheetIndex + 1}_gmail_pay.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="min-w-[320px] max-w-[420px] flex-shrink-0 border border-border rounded-lg overflow-hidden bg-card/40">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border bg-muted/30">
+        <div>
+          <p className="text-xs font-semibold text-primary">Telegram {sheetIndex + 1}</p>
+          <p className="text-[11px] text-muted-foreground font-mono">{sheet.telegramLabel}</p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 text-[10px]"
+          disabled={sheet.rows.length === 0}
+          onClick={() => void downloadSheet().catch(() => {})}
+        >
+          Excel ↓
+        </Button>
+      </div>
+      <div className="overflow-auto max-h-[280px]">
+        <Table>
+          <TableHeader>
+            <TableRow className="bg-[#217346] hover:bg-[#217346]">
+              {sheet.headers.map(h => (
+                <TableHead key={h} className="text-[10px] font-bold text-white h-8 px-2 whitespace-nowrap">
+                  {h}
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {sheet.rows.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={4} className="text-center text-xs text-muted-foreground py-6">
+                  Abhi koi row nahi
+                </TableCell>
+              </TableRow>
+            ) : (
+              sheet.rows.map((row, idx) => (
+                <TableRow key={`${row.email}-${idx}`} className="font-mono text-[11px]">
+                  <TableCell className="px-2 py-1.5 max-w-[140px] truncate" title={row.email}>
+                    {row.email}
+                  </TableCell>
+                  <TableCell className="px-2 py-1.5 max-w-[80px] truncate" title={row.password}>
+                    {row.password || "—"}
+                  </TableCell>
+                  <TableCell className="px-2 py-1.5 max-w-[90px] truncate" title={row.twoFa}>
+                    {row.twoFa || "—"}
+                  </TableCell>
+                  <TableCell className="px-2 py-1.5 text-[10px] text-muted-foreground whitespace-nowrap">
+                    {row.savedAt ? new Date(row.savedAt).toLocaleString("en-IN") : "—"}
+                  </TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      </div>
+      <div className="px-3 py-1.5 border-t border-border text-[10px] text-muted-foreground font-mono">
+        {sheet.rows.length} rows — wahi Excel jo user save karta hai
+      </div>
+    </div>
+  );
+}
+
+function UserExcelRow({ user }: { user: AdminUserExcelSheets }) {
+  const totalRows = user.telegramSheets.reduce((sum, s) => sum + s.rows.length, 0);
+
+  return (
+    <Card className="overflow-hidden">
+      <div className="flex flex-wrap items-center gap-4 px-4 py-3 border-b border-border bg-muted/20">
+        <div className="min-w-[140px]">
+          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Naam</p>
+          <p className="font-semibold text-base">{user.name}</p>
+        </div>
+        <div className="min-w-[120px]">
+          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Username</p>
+          <p className="font-mono text-sm">@{user.username}</p>
+        </div>
+        <div className="flex flex-wrap gap-2 ml-auto">
+          <Badge variant="outline">{user.telegramSheets.length} Telegram</Badge>
+          <Badge variant="secondary">{totalRows} Excel rows</Badge>
+          <Badge variant={user.liveSaveEnabled ? "default" : "outline"}>
+            LIVE SAVE {user.liveSaveEnabled ? "ON" : "OFF"}
+          </Badge>
+        </div>
+      </div>
+
+      <CardContent className="p-4">
+        {user.telegramSheets.length === 0 ? (
+          <p className="text-sm text-muted-foreground text-center py-8">
+            Abhi koi Telegram login nahi — jab user Telegram se kaam karega yahan Excel sheets dikhengi
+          </p>
+        ) : (
+          <div className="flex gap-4 overflow-x-auto pb-2">
+            {user.telegramSheets.map((sheet, idx) => (
+              <ExcelSheetPreview
+                key={sheet.telegramAccountId}
+                sheet={sheet}
+                sheetIndex={idx}
+                userId={user.userId}
+                username={user.username}
+              />
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 function AdminPanelInner() {
   const { user, logout } = useAuth();
-  const [users, setUsers] = useState<AdminUserSummary[]>([]);
-  const [rows, setRows] = useState<AdminSavedRow[]>([]);
+  const [userSheets, setUserSheets] = useState<AdminUserExcelSheets[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const downloadExcel = async () => {
+  const downloadAllExcel = async () => {
     try {
       const res = await apiFetch("/api/admin/gmail-pay/excel");
       if (!res.ok) throw new Error("Excel download failed");
@@ -151,16 +273,10 @@ function AdminPanelInner() {
     setLoading(true);
     setError("");
     try {
-      const [usersRes, rowsRes] = await Promise.all([
-        apiFetch("/api/admin/users"),
-        apiFetch("/api/admin/gmail-pay/rows"),
-      ]);
-      const usersData = await parseApiJson<{ users: AdminUserSummary[]; error?: string }>(usersRes);
-      const rowsData = await parseApiJson<{ rows: AdminSavedRow[]; error?: string }>(rowsRes);
-      if (!usersRes.ok) throw new Error(usersData.error ?? "Users load failed");
-      if (!rowsRes.ok) throw new Error(rowsData.error ?? "Rows load failed");
-      setUsers(usersData.users);
-      setRows(rowsData.rows);
+      const res = await apiFetch("/api/admin/gmail-pay/sheets");
+      const data = await parseApiJson<{ users: AdminUserExcelSheets[]; error?: string }>(res);
+      if (!res.ok) throw new Error(data.error ?? "Load failed");
+      setUserSheets(data.users);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Load failed");
     } finally {
@@ -172,13 +288,18 @@ function AdminPanelInner() {
     void loadData();
   }, [loadData]);
 
+  const totalRows = userSheets.reduce(
+    (sum, u) => sum + u.telegramSheets.reduce((s, t) => s + t.rows.length, 0),
+    0,
+  );
+
   return (
     <div className="min-h-screen bg-background text-foreground p-4 md:p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-primary">Admin Panel</h1>
           <p className="text-sm text-muted-foreground">
-            User ka naam + username + har Telegram ka Gmail/Pass/2FA — permanent save (delete nahi hota)
+            Har user ke saamne naam + username — har Telegram ka alag Excel sheet (Gmail / Pass / 2FA)
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -186,8 +307,8 @@ function AdminPanelInner() {
           <Button variant="outline" onClick={() => void loadData()} disabled={loading}>
             Refresh
           </Button>
-          <Button variant="secondary" onClick={() => void downloadExcel()}>
-            Excel Download (Sab Users)
+          <Button variant="secondary" onClick={() => void downloadAllExcel()}>
+            Sab Users Excel ↓
           </Button>
           <Link href="/">
             <Button variant="secondary">Dashboard</Button>
@@ -200,88 +321,27 @@ function AdminPanelInner() {
 
       {error ? <p className="text-sm text-red-500">{error}</p> : null}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Users ({users.length})</CardTitle>
-        </CardHeader>
-        <CardContent className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Naam</TableHead>
-                <TableHead>Username</TableHead>
-                <TableHead>Telegram Accounts</TableHead>
-                <TableHead>Saved Rows</TableHead>
-                <TableHead>LIVE SAVE</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {users.map(u => (
-                <TableRow key={u.id}>
-                  <TableCell className="font-medium">{u.name}</TableCell>
-                  <TableCell>@{u.username}</TableCell>
-                  <TableCell>
-                    {u.telegramAccounts.length === 0 ? (
-                      "0"
-                    ) : (
-                      <div className="space-y-1 text-xs">
-                        {u.telegramAccounts.map(a => (
-                          <div key={a.id}>
-                            {a.label} — {a.rowCount} rows
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </TableCell>
-                  <TableCell>{u.savedRowCount}</TableCell>
-                  <TableCell>{u.liveSaveEnabled ? "ON" : "OFF"}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+      <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+        <span>{userSheets.length} users</span>
+        <span>·</span>
+        <span>{totalRows} total Excel rows (permanent save)</span>
+      </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Saved Data ({rows.length})</CardTitle>
-        </CardHeader>
-        <CardContent className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>User Naam</TableHead>
-                <TableHead>Username</TableHead>
-                <TableHead>Telegram</TableHead>
-                <TableHead>Gmail</TableHead>
-                <TableHead>Pass</TableHead>
-                <TableHead>2FA</TableHead>
-                <TableHead>Saved At</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={7} className="text-center text-muted-foreground py-8">
-                    Abhi koi data nahi — jab users LIVE SAVE se kaam karenge yahan dikhega (permanent save)
-                  </TableCell>
-                </TableRow>
-              ) : null}
-              {rows.map((row, idx) => (
-                <TableRow key={`${row.userId}-${row.telegramAccountId}-${row.email}-${idx}`}>
-                  <TableCell className="font-medium">{row.userName}</TableCell>
-                  <TableCell>@{row.username}</TableCell>
-                  <TableCell>{row.telegramLabel}</TableCell>
-                  <TableCell>{row.email}</TableCell>
-                  <TableCell>{row.password}</TableCell>
-                  <TableCell className="max-w-[120px] truncate">{row.twoFa}</TableCell>
-                  <TableCell>{row.savedAt}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+      {loading ? (
+        <p className="text-sm text-muted-foreground">Loading...</p>
+      ) : userSheets.length === 0 ? (
+        <Card>
+          <CardContent className="py-12 text-center text-muted-foreground">
+            Abhi koi user nahi — signup ke baad yahan naam, username aur Telegram Excel sheets dikhengi
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="space-y-6">
+          {userSheets.map(u => (
+            <UserExcelRow key={u.userId} user={u} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

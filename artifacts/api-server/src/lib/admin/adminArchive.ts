@@ -138,3 +138,27 @@ export async function buildAdminMasterExcelBuffer(): Promise<Buffer> {
   XLSX.utils.book_append_sheet(workbook, worksheet, "AllUsers");
   return XLSX.write(workbook, { bookType: "xlsx", type: "buffer" }) as Buffer;
 }
+
+/** Ek user ke ek Telegram account ka Excel — wahi format jo user dashboard par hai */
+export async function buildTelegramSheetExcelBuffer(
+  userId: string,
+  telegramAccountId: string,
+): Promise<Buffer | null> {
+  const rows = (await listAdminArchiveRows()).filter(
+    r => r.userId === userId && r.telegramAccountId === telegramAccountId,
+  );
+  if (rows.length === 0) return null;
+
+  const XLSX = await import("xlsx");
+  const sheetRows = [
+    ["Gmail", "Pass", "2FA Secret", "Saved At"],
+    ...rows
+      .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
+      .map(r => [r.email, r.password, r.twoFa, r.savedAt]),
+  ];
+  const worksheet = XLSX.utils.aoa_to_sheet(sheetRows);
+  const workbook = XLSX.utils.book_new();
+  const safeName = rows[0]?.telegramLabel.replace(/[^\d+]/g, "").slice(-10) || telegramAccountId.slice(-6);
+  XLSX.utils.book_append_sheet(workbook, worksheet, `TG${safeName}`.slice(0, 31));
+  return XLSX.write(workbook, { bookType: "xlsx", type: "buffer" }) as Buffer;
+}

@@ -31,6 +31,22 @@ export type AdminSavedRow = {
   savedAt: string;
 };
 
+export type AdminTelegramExcelSheet = {
+  telegramAccountId: string;
+  telegramLabel: string;
+  headers: ["Gmail", "Pass", "2FA Secret", "Saved At"];
+  rows: Array<{ email: string; password: string; twoFa: string; savedAt: string }>;
+};
+
+export type AdminUserExcelSheets = {
+  userId: string;
+  name: string;
+  username: string;
+  role: "user" | "admin";
+  liveSaveEnabled: boolean;
+  telegramSheets: AdminTelegramExcelSheet[];
+};
+
 export async function getAdminUserSummaries(): Promise<AdminUserSummary[]> {
   const users = await listUsers();
   const summaries: AdminUserSummary[] = [];
@@ -87,6 +103,83 @@ export async function getAllAdminSavedRows(): Promise<AdminSavedRow[]> {
     twoFa: r.twoFa,
     savedAt: r.savedAt,
   }));
+}
+
+const EXCEL_HEADERS: AdminTelegramExcelSheet["headers"] = ["Gmail", "Pass", "2FA Secret", "Saved At"];
+
+/** Har user ke liye Telegram-wise Excel sheets — admin panel display ke liye */
+export async function getAdminUserExcelSheets(): Promise<AdminUserExcelSheets[]> {
+  const users = await listUsers();
+  const archiveRows = await listAdminArchiveRows();
+  const sheetsByUser = new Map<string, AdminUserExcelSheets>();
+
+  for (const user of users) {
+    if (user.role === "admin") continue;
+
+    const summary = await runWithTenantAsync(
+      { userId: user.id, role: user.role },
+      async () => {
+        const accounts = await listGmailPayAccounts();
+        return {
+          liveSaveEnabled: await loadLiveSaveEnabled(),
+          accounts,
+        };
+      },
+    );
+
+    const telegramSheets: AdminTelegramExcelSheet[] = [];
+    const archiveForUser = archiveRows.filter(r => r.userId === user.id);
+    const accountIds = new Set<string>();
+
+    for (const account of summary.accounts) {
+      accountIds.add(account.id);
+      const rows = archiveForUser
+        .filter(r => r.telegramAccountId === account.id)
+        .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
+        .map(r => ({
+          email: r.email,
+          password: r.password,
+          twoFa: r.twoFa,
+          savedAt: r.savedAt,
+        }));
+      telegramSheets.push({
+        telegramAccountId: account.id,
+        telegramLabel: account.label,
+        headers: EXCEL_HEADERS,
+        rows,
+      });
+    }
+
+    for (const row of archiveForUser) {
+      if (accountIds.has(row.telegramAccountId)) continue;
+      accountIds.add(row.telegramAccountId);
+      telegramSheets.push({
+        telegramAccountId: row.telegramAccountId,
+        telegramLabel: row.telegramLabel,
+        headers: EXCEL_HEADERS,
+        rows: archiveForUser
+          .filter(r => r.telegramAccountId === row.telegramAccountId)
+          .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
+          .map(r => ({
+            email: r.email,
+            password: r.password,
+            twoFa: r.twoFa,
+            savedAt: r.savedAt,
+          })),
+      });
+    }
+
+    sheetsByUser.set(user.id, {
+      userId: user.id,
+      name: user.name,
+      username: user.username,
+      role: user.role,
+      liveSaveEnabled: summary.liveSaveEnabled,
+      telegramSheets,
+    });
+  }
+
+  return [...sheetsByUser.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function getAdminUsersPublic() {
