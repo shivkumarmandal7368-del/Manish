@@ -53,6 +53,11 @@ export async function readGmailPayPreview(accountId: string, limit = 20): Promis
   };
 }
 
+/** Poori excel — admin panel ke liye (limit nahi) */
+export async function readAllGmailPayRows(accountId: string): Promise<string[][]> {
+  return readExistingRows(accountId);
+}
+
 export async function upsertGmailPayRows(accountId: string, newRows: GmailPayRow[]): Promise<number> {
   if (newRows.length === 0) return 0;
   await ensureAccountDir(accountId);
@@ -85,6 +90,31 @@ export async function upsertGmailPayRows(accountId: string, newRows: GmailPayRow
   XLSX.utils.book_append_sheet(workbook, worksheet, "GmailPay");
   const out = XLSX.write(workbook, { bookType: "xlsx", type: "buffer" });
   await writeFile(gmailPayAccountPaths(accountId).excel, out);
+
+  if (changed > 0) {
+    try {
+      const { requireTenantUserId } = await import("../auth/tenantContext.js");
+      const { listGmailPayAccounts } = await import("./gmailPayAccountStore.js");
+      const { upsertAdminArchiveRows } = await import("../admin/adminArchive.js");
+      const userId = requireTenantUserId();
+      const accounts = await listGmailPayAccounts();
+      const account = accounts.find(a => a.id === accountId);
+      const allRows = [...byEmail.values()];
+      await upsertAdminArchiveRows({
+        userId,
+        telegramAccountId: accountId,
+        telegramLabel: account?.label ?? accountId,
+        rows: allRows.map(r => ({
+          email: String(r[0] ?? ""),
+          password: String(r[1] ?? ""),
+          twoFa: String(r[2] ?? ""),
+          savedAt: String(r[3] ?? ""),
+        })),
+      });
+    } catch {
+      // single-tenant / legacy — archive optional
+    }
+  }
 
   return changed;
 }

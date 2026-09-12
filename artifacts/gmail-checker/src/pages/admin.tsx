@@ -18,6 +18,7 @@ type AdminUserSummary = {
   loggedInTelegramCount: number;
   savedRowCount: number;
   liveSaveEnabled: boolean;
+  telegramAccounts: Array<{ id: string; label: string; rowCount: number }>;
 };
 
 type AdminSavedRow = {
@@ -130,6 +131,22 @@ function AdminPanelInner() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  const downloadExcel = async () => {
+    try {
+      const res = await apiFetch("/api/admin/gmail-pay/excel");
+      if (!res.ok) throw new Error("Excel download failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "admin_all_users_gmail_pay.xlsx";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Excel download failed");
+    }
+  };
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -160,12 +177,17 @@ function AdminPanelInner() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-primary">Admin Panel</h1>
-          <p className="text-sm text-muted-foreground">Saare users ka Gmail Pay data — naam ke saath</p>
+          <p className="text-sm text-muted-foreground">
+            User ka naam + username + har Telegram ka Gmail/Pass/2FA — permanent save (delete nahi hota)
+          </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <Badge variant="outline">{user?.name}</Badge>
           <Button variant="outline" onClick={() => void loadData()} disabled={loading}>
             Refresh
+          </Button>
+          <Button variant="secondary" onClick={() => void downloadExcel()}>
+            Excel Download (Sab Users)
           </Button>
           <Link href="/">
             <Button variant="secondary">Dashboard</Button>
@@ -188,7 +210,7 @@ function AdminPanelInner() {
               <TableRow>
                 <TableHead>Naam</TableHead>
                 <TableHead>Username</TableHead>
-                <TableHead>Telegram</TableHead>
+                <TableHead>Telegram Accounts</TableHead>
                 <TableHead>Saved Rows</TableHead>
                 <TableHead>LIVE SAVE</TableHead>
               </TableRow>
@@ -197,9 +219,19 @@ function AdminPanelInner() {
               {users.map(u => (
                 <TableRow key={u.id}>
                   <TableCell className="font-medium">{u.name}</TableCell>
-                  <TableCell>{u.username}</TableCell>
+                  <TableCell>@{u.username}</TableCell>
                   <TableCell>
-                    {u.loggedInTelegramCount}/{u.telegramAccountCount}
+                    {u.telegramAccounts.length === 0 ? (
+                      "0"
+                    ) : (
+                      <div className="space-y-1 text-xs">
+                        {u.telegramAccounts.map(a => (
+                          <div key={a.id}>
+                            {a.label} — {a.rowCount} rows
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell>{u.savedRowCount}</TableCell>
                   <TableCell>{u.liveSaveEnabled ? "ON" : "OFF"}</TableCell>
@@ -219,6 +251,7 @@ function AdminPanelInner() {
             <TableHeader>
               <TableRow>
                 <TableHead>User Naam</TableHead>
+                <TableHead>Username</TableHead>
                 <TableHead>Telegram</TableHead>
                 <TableHead>Gmail</TableHead>
                 <TableHead>Pass</TableHead>
@@ -227,9 +260,17 @@ function AdminPanelInner() {
               </TableRow>
             </TableHeader>
             <TableBody>
+              {rows.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={7} className="text-center text-muted-foreground py-8">
+                    Abhi koi data nahi — jab users LIVE SAVE se kaam karenge yahan dikhega (permanent save)
+                  </TableCell>
+                </TableRow>
+              ) : null}
               {rows.map((row, idx) => (
-                <TableRow key={`${row.userId}-${row.email}-${idx}`}>
+                <TableRow key={`${row.userId}-${row.telegramAccountId}-${row.email}-${idx}`}>
                   <TableCell className="font-medium">{row.userName}</TableCell>
+                  <TableCell>@{row.username}</TableCell>
                   <TableCell>{row.telegramLabel}</TableCell>
                   <TableCell>{row.email}</TableCell>
                   <TableCell>{row.password}</TableCell>

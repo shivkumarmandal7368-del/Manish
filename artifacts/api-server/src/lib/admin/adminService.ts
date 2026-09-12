@@ -1,9 +1,10 @@
-import { listUsers, publicUser } from "../auth/userStore.js";
+import { listUsers } from "../auth/userStore.js";
 import { runWithTenantAsync } from "../auth/tenantContext.js";
 import { listGmailPayAccounts } from "../gmailPay/gmailPayAccountStore.js";
-import { readGmailPayPreview } from "../gmailPay/gmailPayExcel.js";
+import { readAllGmailPayRows } from "../gmailPay/gmailPayExcel.js";
 import { loadLiveSaveEnabled } from "../gmailPay/gmailPayStore.js";
 import { isAccountLoggedIn } from "../gmailPay/gmailPayAccountStore.js";
+import { listAdminArchiveRows } from "./adminArchive.js";
 
 export type AdminUserSummary = {
   id: string;
@@ -15,6 +16,7 @@ export type AdminUserSummary = {
   loggedInTelegramCount: number;
   savedRowCount: number;
   liveSaveEnabled: boolean;
+  telegramAccounts: Array<{ id: string; label: string; rowCount: number }>;
 };
 
 export type AdminSavedRow = {
@@ -40,9 +42,16 @@ export async function getAdminUserSummaries(): Promise<AdminUserSummary[]> {
         const accounts = await listGmailPayAccounts();
         let loggedInTelegramCount = 0;
         let savedRowCount = 0;
+        const telegramAccounts: AdminUserSummary["telegramAccounts"] = [];
         for (const account of accounts) {
+          const accountRows = await readAllGmailPayRows(account.id);
           if (await isAccountLoggedIn(account.id)) loggedInTelegramCount++;
-          savedRowCount += (await readGmailPayPreview(account.id, 1)).total;
+          savedRowCount += accountRows.length;
+          telegramAccounts.push({
+            id: account.id,
+            label: account.label,
+            rowCount: accountRows.length,
+          });
         }
         return {
           id: user.id,
@@ -54,6 +63,7 @@ export async function getAdminUserSummaries(): Promise<AdminUserSummary[]> {
           loggedInTelegramCount,
           savedRowCount,
           liveSaveEnabled: await loadLiveSaveEnabled(),
+          telegramAccounts,
         };
       },
     );
@@ -63,35 +73,28 @@ export async function getAdminUserSummaries(): Promise<AdminUserSummary[]> {
   return summaries.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export async function getAllAdminSavedRows(limitPerAccount = 500): Promise<AdminSavedRow[]> {
-  const users = await listUsers();
-  const rows: AdminSavedRow[] = [];
-
-  for (const user of users) {
-    await runWithTenantAsync({ userId: user.id, role: user.role }, async () => {
-      const accounts = await listGmailPayAccounts();
-      for (const account of accounts) {
-        const preview = await readGmailPayPreview(account.id, limitPerAccount);
-        for (const row of preview.rows) {
-          rows.push({
-            userId: user.id,
-            userName: user.name,
-            username: user.username,
-            telegramAccountId: account.id,
-            telegramLabel: account.label,
-            email: String(row[0] ?? ""),
-            password: String(row[1] ?? ""),
-            twoFa: String(row[2] ?? ""),
-            savedAt: String(row[3] ?? ""),
-          });
-        }
-      }
-    });
-  }
-
-  return rows.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+/** Permanent admin archive — user reset se delete nahi hota */
+export async function getAllAdminSavedRows(): Promise<AdminSavedRow[]> {
+  const archiveRows = await listAdminArchiveRows();
+  return archiveRows.map(r => ({
+    userId: r.userId,
+    userName: r.userName,
+    username: r.username,
+    telegramAccountId: r.telegramAccountId,
+    telegramLabel: r.telegramLabel,
+    email: r.email,
+    password: r.password,
+    twoFa: r.twoFa,
+    savedAt: r.savedAt,
+  }));
 }
 
 export async function getAdminUsersPublic() {
-  return listUsers().then(users => users.map(publicUser));
+  return listUsers().then(users => users.map(u => ({
+    id: u.id,
+    name: u.name,
+    username: u.username,
+    role: u.role,
+    createdAt: u.createdAt,
+  })));
 }
