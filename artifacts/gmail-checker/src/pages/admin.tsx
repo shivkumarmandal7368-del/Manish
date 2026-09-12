@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "wouter";
-import { useAuth, RequireAdmin } from "@/lib/authContext";
+import { useAuth } from "@/lib/authContext";
 import { apiFetch, parseApiJson } from "@/lib/apiBase";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
@@ -30,6 +31,97 @@ type AdminSavedRow = {
   twoFa: string;
   savedAt: string;
 };
+
+function AdminLoginGate() {
+  const { login, user, loading: authLoading } = useAuth();
+  const [username, setUsername] = useState("admin");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const onSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError("");
+    try {
+      await login(username.trim(), password);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Login failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-muted-foreground">
+        Loading...
+      </div>
+    );
+  }
+
+  if (user && user.role !== "admin") {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <Card className="w-full max-w-md">
+          <CardHeader>
+            <CardTitle>Admin Panel — Access Denied</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Aap <strong>@{user.username}</strong> se login ho — ye admin account nahi hai.
+            </p>
+            <Link href="/">
+              <Button className="w-full">User Dashboard par jao</Button>
+            </Link>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (user?.role === "admin") {
+    return null;
+  }
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-background p-4">
+      <Card className="w-full max-w-md border-primary/30">
+        <CardHeader>
+          <CardTitle className="text-primary">Admin Panel Login</CardTitle>
+          <p className="text-sm text-muted-foreground">Sirf admin ke liye — users wala login nahi</p>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={onSubmit} className="space-y-4">
+            <div className="space-y-2">
+              <label className="text-sm text-muted-foreground">Admin Username</label>
+              <Input value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" />
+            </div>
+            <div className="space-y-2">
+              <label className="text-sm text-muted-foreground">Admin Password</label>
+              <Input
+                type="password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            </div>
+            {error ? <p className="text-sm text-red-500">{error}</p> : null}
+            <Button type="submit" className="w-full" disabled={loading}>
+              {loading ? "Login..." : "Admin Panel kholo"}
+            </Button>
+          </form>
+          <p className="text-sm text-muted-foreground mt-4 text-center">
+            Normal user?{" "}
+            <Link href="/login" className="text-primary underline">
+              User login
+            </Link>
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
 
 function AdminPanelInner() {
   const { user, logout } = useAuth();
@@ -67,7 +159,7 @@ function AdminPanelInner() {
     <div className="min-h-screen bg-background text-foreground p-4 md:p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Admin Panel</h1>
+          <h1 className="text-2xl font-bold text-primary">Admin Panel</h1>
           <p className="text-sm text-muted-foreground">Saare users ka Gmail Pay data — naam ke saath</p>
         </div>
         <div className="flex items-center gap-2">
@@ -154,9 +246,19 @@ function AdminPanelInner() {
 }
 
 export default function AdminPage() {
-  return (
-    <RequireAdmin>
-      <AdminPanelInner />
-    </RequireAdmin>
-  );
+  const { user, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-muted-foreground">
+        Loading...
+      </div>
+    );
+  }
+
+  if (!user || user.role !== "admin") {
+    return <AdminLoginGate />;
+  }
+
+  return <AdminPanelInner />;
 }
