@@ -1,7 +1,7 @@
 import {
   GMAIL_PAY_DEFAULT_API_HASH,
   GMAIL_PAY_DEFAULT_API_ID,
-} from "./gmailPayConstants.js";
+} from "./gmailPay/gmailPayConstants.js";
 
 /** Telegram → Excel bot (Replit default — user ko har baar set nahi karna) */
 export const TELEGRAM_DEFAULT_CHAT_TARGET = "GmailFProBot";
