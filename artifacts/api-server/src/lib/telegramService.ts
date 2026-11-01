@@ -10,6 +10,7 @@ import {
   clearProcessedIds,
   excelExists,
   clearSession,
+  ensureTelegramSetup,
   type TelegramConfig,
 } from "./telegramStore.js";
 import { appendRowsToExcel, readExcelPreview, readExistingEmails } from "./telegramExcel.js";
@@ -34,9 +35,7 @@ async function disconnectPendingAuth(): Promise<void> {
 }
 
 async function getConfigOrThrow(): Promise<TelegramConfig> {
-  const config = await loadConfig();
-  if (!config) throw new Error("Telegram config missing — API ID, API Hash, aur chat target set karo");
-  return config;
+  return ensureTelegramSetup();
 }
 
 async function buildClient(
@@ -90,7 +89,8 @@ async function releaseAuthClient(client: TelegramClient, disconnect: boolean): P
 }
 
 export async function getTelegramStatus() {
-  const config = await loadConfig();
+  const usingDefaults = !(await loadConfig());
+  const config = await ensureTelegramSetup();
   const authState = await loadAuthState();
   const session = await loadSession();
   const hasExcel = await excelExists();
@@ -108,7 +108,8 @@ export async function getTelegramStatus() {
   const authorized = authState.step === "ready" && session.length > 0;
 
   return {
-    configured: Boolean(config),
+    configured: true,
+    usingDefaults,
     authorized,
     authStep: authState.step,
     chatTarget: config?.chatTarget ?? null,
