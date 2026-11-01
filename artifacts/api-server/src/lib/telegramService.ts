@@ -157,18 +157,19 @@ export async function sendTelegramCode(phone: string): Promise<{
   isCodeViaApp: boolean;
   deliveryHint: string;
 }> {
-  await telegramLog("info", "auth", `Send code request (auth v${TELEGRAM_AUTH_VERSION})`, phone);
-
   const now = Date.now();
   if (now - lastSendCodeAt < SEND_CODE_COOLDOWN_MS) {
     const waitSec = Math.ceil((SEND_CODE_COOLDOWN_MS - (now - lastSendCodeAt)) / 1000);
     throw new Error(`Thoda wait karo — ${waitSec} sec baad SEND CODE dabao`);
   }
 
+  const config = await getConfigOrThrow();
+
+  await telegramLog("info", "auth", `Send code request (auth v${TELEGRAM_AUTH_VERSION})`, phone);
+
   await disconnectPendingAuth();
   await clearSession();
 
-  const config = await getConfigOrThrow();
   const client = await buildClient(config, { emptySession: true });
 
   try {

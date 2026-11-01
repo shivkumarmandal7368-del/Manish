@@ -121,7 +121,15 @@ export function TelegramToExcel() {
       const data = await parseApiJson<TelegramStatus & { error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setStatus(data);
-      setError("");
+      if (!data.configured) {
+        setError(
+          "Telegram config server par save nahi — API ID, Hash, Chat bharkar SAVE CONFIG dabao (VPS naya hai, Replit wala save yahan copy nahi hota).",
+        );
+      } else {
+        setError(prev =>
+          prev.includes("Telegram config server par save nahi") ? "" : prev,
+        );
+      }
       pushLog(setUiLogs, `Status OK — step=${data.authStep}, configured=${data.configured}`);
       await fetchServerLogs();
     } catch (e) {
@@ -140,35 +148,49 @@ export function TelegramToExcel() {
     return () => window.clearInterval(timer);
   }, [refreshStatus, checkTelegramReady, checkApiOnline]);
 
+  const persistTelegramConfig = async (opts?: { silent?: boolean }) => {
+    const reachable = await isApiReachable();
+    if (!reachable) {
+      throw new Error("API server reach nahi ho rahi — server par API chalu hona chahiye.");
+    }
+    const hash = apiHash.trim();
+    if (!apiId.trim()) {
+      throw new Error("API ID daalo — my.telegram.org/apps se");
+    }
+    if (hash.length !== 32) {
+      throw new Error(`API Hash ${hash.length}/32 chars — poora 32-character hash paste karo`);
+    }
+    if (!chatTarget.trim()) {
+      throw new Error("Chat / Bot username daalo (e.g. GmailFProBot)");
+    }
+    const res = await apiFetch("/api/telegram/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        apiId: Number(apiId),
+        apiHash: hash,
+        chatTarget: chatTarget.trim().replace(/^@/, ""),
+        ...(phone.trim() ? { phone: normalizePhone(phone) } : {}),
+      }),
+    });
+    const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+    if (!opts?.silent) {
+      setInfo("Config save ho gayi. Ab SEND CODE dabao.");
+      pushLog(setUiLogs, "Config saved OK");
+    } else {
+      pushLog(setUiLogs, "Config auto-saved (VPS par pehli baar zaroori hai)");
+    }
+    await refreshStatus();
+  };
+
   const saveConfig = async () => {
     setLoading(true);
     setError("");
     setInfo("");
     pushLog(setUiLogs, "SAVE CONFIG...");
     try {
-      const reachable = await isApiReachable();
-      if (!reachable) {
-        throw new Error("API server reach nahi ho rahi — Replit mein Run (▶ Project) dabao.");
-      }
-      const hash = apiHash.trim();
-      if (hash.length !== 32) {
-        throw new Error(`API Hash ${hash.length}/32 chars — poora hash paste karo`);
-      }
-      const res = await apiFetch("/api/telegram/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          apiId: Number(apiId),
-          apiHash: hash,
-          chatTarget: chatTarget.trim().replace(/^@/, ""),
-          ...(phone.trim() ? { phone: normalizePhone(phone) } : {}),
-        }),
-      });
-      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setInfo("Config save ho gayi. Ab SEND CODE dabao.");
-      pushLog(setUiLogs, "Config saved OK");
-      await refreshStatus();
+      await persistTelegramConfig();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Config save failed";
       setError(msg);
@@ -193,6 +215,10 @@ export function TelegramToExcel() {
       const reachable = await isApiReachable();
       if (!reachable) {
         throw new Error("API server reach nahi ho rahi — Replit mein API Server workflow restart karo.");
+      }
+      if (!status?.configured) {
+        pushLog(setUiLogs, "Server par config nahi — pehle SAVE CONFIG (auto-save try...)");
+        await persistTelegramConfig({ silent: true });
       }
       const res = await apiFetch("/api/telegram/auth/send-code", {
         method: "POST",
@@ -454,6 +480,11 @@ export function TelegramToExcel() {
             <Button className="w-full font-mono" onClick={saveConfig} disabled={loading}>
               {loading ? "SAVING..." : "SAVE CONFIG"}
             </Button>
+            {status && !status.configured && (
+              <p className="text-[10px] text-amber-400 font-mono leading-relaxed border border-amber-500/30 rounded p-2 bg-amber-500/10">
+                VPS / naya server: pehle <strong>SAVE CONFIG</strong> — bina iske OTP nahi jayega.
+              </p>
+            )}
           </CardContent>
         </Card>
 
