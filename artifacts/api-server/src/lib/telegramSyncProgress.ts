@@ -3,6 +3,7 @@ export type TelegramSyncPhase =
   | "fetching"
   | "analyzing"
   | "parsing"
+  | "smtp"
   | "done"
   | "error";
 
@@ -16,6 +17,8 @@ export type TelegramSyncProgress = {
   tasksTotal?: number;
   appendedThisRun?: number;
   excelRowCount?: number;
+  smtpLiveTotal?: number;
+  smtpInvalidTotal?: number;
   error?: string;
 };
 

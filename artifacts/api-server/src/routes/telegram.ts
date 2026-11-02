@@ -9,6 +9,7 @@ import {
   getTelegramSyncProgress,
   logoutTelegram,
   resetTelegramScanPointer,
+  clearTelegramSmtpResults,
 } from "../lib/telegramService.js";
 import { readExcelBuffer } from "../lib/telegramExcel.js";
 import {
@@ -197,7 +198,20 @@ router.post("/telegram/logout", async (_req, res) => {
 router.post("/telegram/reset-scan", async (_req, res) => {
   try {
     await resetTelegramScanPointer();
-    res.json({ ok: true, message: "Reset ho gaya — Excel khali + dubara SYNC kar sakte ho" });
+    res.json({
+      ok: true,
+      message: "Telegram download reset — Gmail/Pass/2FA sheet khali. Live/Invalid counts same rahenge.",
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ error: message });
+  }
+});
+
+router.post("/telegram/reset-smtp", async (_req, res) => {
+  try {
+    await clearTelegramSmtpResults();
+    res.json({ ok: true, message: "Live + Invalid zero — dono sheets clear" });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });

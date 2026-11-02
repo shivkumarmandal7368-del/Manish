@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, apiUrl, isApiReachable, normalizePhone, parseApiJson } from "@/lib/apiBase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
-import { Copy, Download, Loader2, LogOut, MessageSquare, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { CheckCircle2, Copy, Download, Loader2, LogOut, MessageSquare, RefreshCw, ShieldCheck, Trash2, XCircle } from "lucide-react";
 
 const PHONE_PREFIX = "+91";
 
@@ -18,6 +18,8 @@ type TelegramStatus = {
   phone: string | null;
   excelRowCount: number;
   processedMessageCount: number;
+  smtpLiveTotal?: number;
+  smtpInvalidTotal?: number;
   recentRows: string[][];
   lastError: string | null;
   hasSession?: boolean;
@@ -57,6 +59,8 @@ export function TelegramToExcel() {
   const [telegramReady, setTelegramReady] = useState<boolean | null>(null);
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [apiParserVersion, setApiParserVersion] = useState<number | null>(null);
+  const [runSyncAfterLogin, setRunSyncAfterLogin] = useState(false);
+  const syncFnRef = useRef<() => Promise<void>>(async () => {});
 
   const checkApiOnline = useCallback(async () => {
     const reachable = await isApiReachable();
@@ -329,8 +333,9 @@ export function TelegramToExcel() {
         setInfo("Telegram 2FA password chahiye — neeche daalo.");
         pushLog(setUiLogs, "Code OK — 2FA password chahiye");
       } else {
-        setInfo("Login successful! Ab SYNC dabao.");
-        pushLog(setUiLogs, "Login successful!");
+        setInfo("Login OK — SYNC + auto SMTP shuru...");
+        pushLog(setUiLogs, "Login successful — auto SYNC...");
+        setRunSyncAfterLogin(true);
       }
       await refreshStatus();
     } catch (e) {
@@ -355,9 +360,10 @@ export function TelegramToExcel() {
       });
       const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setInfo("Login complete! Ab SYNC dabao.");
-      pushLog(setUiLogs, "2FA OK — logged in");
+      setInfo("Login OK — SYNC + auto SMTP shuru...");
+      pushLog(setUiLogs, "2FA OK — auto SYNC...");
       await refreshStatus();
+      setRunSyncAfterLogin(true);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Password verify failed";
       setError(msg);
@@ -398,6 +404,10 @@ export function TelegramToExcel() {
         batches?: number;
         tasksRemaining?: number;
         pendingTasks?: number;
+        smtpLiveThisRun?: number;
+        smtpInvalidThisRun?: number;
+        smtpLiveTotal?: number;
+        smtpInvalidTotal?: number;
         error?: string;
       }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
@@ -411,11 +421,11 @@ export function TelegramToExcel() {
         ? ` — ${remaining} tasks baaki, dubara SYNC dabao`
         : "";
       setInfo(
-        `${data.appended ?? 0} row Excel mein (${data.tasksParsed ?? 0} is run, ${remaining} baaki)${remainHint}${taskHint}`,
+        `Telegram ${data.appended ?? 0} row (+${data.tasksParsed ?? 0} tasks) | SMTP is run: Live +${data.smtpLiveThisRun ?? 0}, Invalid +${data.smtpInvalidThisRun ?? 0} | Total Live ${data.smtpLiveTotal ?? 0}, Invalid ${data.smtpInvalidTotal ?? 0}${remainHint}${taskHint}`,
       );
       pushLog(
         setUiLogs,
-        `Sync done — ${data.appended ?? 0} rows, ${remaining} baaki, 2FA=${data.withTwoFa ?? 0}`,
+        `Sync+SMTP — appended=${data.appended ?? 0}, Live total=${data.smtpLiveTotal ?? 0}, Invalid total=${data.smtpInvalidTotal ?? 0}`,
       );
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Sync failed";
@@ -429,6 +439,31 @@ export function TelegramToExcel() {
     if (syncOk) {
       void refreshStatus();
       void fetchServerLogs();
+    }
+  };
+
+  syncFnRef.current = sync;
+
+  useEffect(() => {
+    if (!runSyncAfterLogin || !status?.authorized || syncing) return;
+    setRunSyncAfterLogin(false);
+    void syncFnRef.current();
+  }, [runSyncAfterLogin, status?.authorized, syncing]);
+
+  const resetSmtpTotals = async () => {
+    if (!window.confirm("Live + Invalid dono zero ho jayenge (Excel ki Live/Invalid sheets clear). Continue?")) return;
+    pushLog(setUiLogs, "RESET Live/Invalid...");
+    try {
+      const res = await apiFetch("/api/telegram/reset-smtp", { method: "POST" });
+      const data = await parseApiJson<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setInfo(data.message ?? "Live + Invalid reset");
+      pushLog(setUiLogs, "SMTP totals reset OK");
+      await refreshStatus();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Reset failed";
+      setError(msg);
+      pushLog(setUiLogs, `ERROR: ${msg}`);
     }
   };
 
@@ -506,6 +541,8 @@ export function TelegramToExcel() {
 
   const authorized = status?.authorized;
   const rowCount = status?.excelRowCount ?? 0;
+  const smtpLive = status?.smtpLiveTotal ?? 0;
+  const smtpInvalid = status?.smtpInvalidTotal ?? 0;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -662,8 +699,8 @@ export function TelegramToExcel() {
           <Button variant="outline" onClick={downloadExcel} disabled={rowCount === 0} className="font-mono">
             <Download className="w-4 h-4 mr-2" />DOWNLOAD EXCEL ({rowCount})
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => void resetScan()} className="font-mono text-xs text-amber-400">
-            Reset scan
+          <Button variant="ghost" size="sm" onClick={() => void resetScan()} className="font-mono text-xs text-amber-400" title="Sirf Telegram sheet — Live/Invalid nahi mitega">
+            Reset Telegram download
           </Button>
           <Button variant="ghost" size="sm" onClick={() => void refreshStatus()} className="font-mono text-xs">
             Refresh
@@ -671,9 +708,45 @@ export function TelegramToExcel() {
         </div>
 
         <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
-          SYNC: <strong>100 tasks per run</strong> (deep scan 15000 msgs) → Task + Pass + QR → Excel.
-          Baaki tasks ke liye dubara SYNC dabao. <strong>Reset scan</strong> = Excel khali.
+          Login complete → auto <strong>SYNC</strong> → auto <strong>SMTP</strong> (Live = mailbox OK, baaki Invalid).
+          Excel: sheets <strong>Telegram</strong> + cumulative <strong>Live</strong> / <strong>Invalid</strong>.
+          <strong> Reset scan</strong> = sirf Telegram download khali; Live/Invalid total same rehte hain.
         </p>
+
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <Card className="border-border bg-card/50">
+            <CardContent className="p-4">
+              <p className="text-[10px] font-mono uppercase text-muted-foreground">Telegram rows</p>
+              <p className="text-2xl font-mono text-foreground">{rowCount}</p>
+            </CardContent>
+          </Card>
+          <Card className="border-green-500/30 bg-green-500/5">
+            <CardContent className="p-4 flex flex-col gap-1">
+              <p className="text-[10px] font-mono uppercase text-green-400/80 flex items-center gap-1">
+                <CheckCircle2 className="w-3 h-3" /> LIVE (Valid)
+              </p>
+              <p className="text-2xl font-mono text-green-400">{smtpLive}</p>
+            </CardContent>
+          </Card>
+          <Card className="border-red-500/30 bg-red-500/5">
+            <CardContent className="p-4 flex flex-col gap-1">
+              <p className="text-[10px] font-mono uppercase text-red-400/80 flex items-center gap-1">
+                <XCircle className="w-3 h-3" /> INVALID
+              </p>
+              <p className="text-2xl font-mono text-red-400">{smtpInvalid}</p>
+            </CardContent>
+          </Card>
+          <Card className="border-border bg-card/50 flex flex-col justify-center p-3">
+            <Button
+              variant="outline"
+              size="sm"
+              className="font-mono text-xs border-amber-500/40 text-amber-400"
+              onClick={() => void resetSmtpTotals()}
+            >
+              Reset Live + Invalid
+            </Button>
+          </Card>
+        </div>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}
         {info && <p className="text-sm font-mono text-green-400/90">{info}</p>}

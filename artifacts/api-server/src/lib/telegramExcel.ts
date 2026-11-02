@@ -1,40 +1,23 @@
-import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
-import * as XLSX from "xlsx";
-import { TELEGRAM_DATA_DIR, TELEGRAM_PATHS } from "./telegramPaths.js";
+import { unlink } from "node:fs/promises";
+import type { TelegramExcelRow } from "./telegramExcelTypes.js";
+import {
+  CRED_HEADERS,
+  readExcelBuffer,
+  readTelegramWorkbook,
+  writeTelegramWorkbook,
+} from "./telegramWorkbook.js";
+import { TELEGRAM_PATHS } from "./telegramPaths.js";
 
-export type TelegramExcelRow = {
-  email: string;
-  password: string;
-  twoFa: string;
-  messageIds: number[];
-};
+export type { TelegramExcelRow } from "./telegramExcelTypes.js";
+export { readExcelBuffer } from "./telegramWorkbook.js";
 
-const HEADERS = ["Gmail", "Pass", "2FA Secret"];
-
-async function ensureDir(): Promise<void> {
-  await mkdir(TELEGRAM_DATA_DIR, { recursive: true });
-}
-
-async function readExistingRows(): Promise<string[][]> {
-  try {
-    const buf = await readFile(TELEGRAM_PATHS.excel);
-    const workbook = XLSX.read(buf, { type: "buffer" });
-    const sheet = workbook.Sheets[workbook.SheetNames[0] ?? ""];
-    if (!sheet) return [];
-    const rows = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1, defval: "" });
-    if (rows.length <= 1) return [];
-    return rows.slice(1).map(row => [
-      String(row[0] ?? ""),
-      String(row[1] ?? ""),
-      String(row[2] ?? ""),
-    ]);
-  } catch {
-    return [];
-  }
+async function readTelegramCredentialRows(): Promise<string[][]> {
+  const wb = await readTelegramWorkbook();
+  return wb.telegram;
 }
 
 export async function readExistingEmails(): Promise<Set<string>> {
-  const existing = await readExistingRows();
+  const existing = await readTelegramCredentialRows();
   return new Set(
     existing.map(r => String(r[0] ?? "").toLowerCase()).filter(Boolean),
   );
@@ -48,7 +31,7 @@ export type TelegramExcelSession = {
 };
 
 export async function openTelegramExcelSession(): Promise<TelegramExcelSession> {
-  const dataRows = await readExistingRows();
+  const dataRows = await readTelegramCredentialRows();
   return {
     dataRows,
     emailSet: new Set(
@@ -72,12 +55,9 @@ export function appendRowToExcelSession(
 
 export async function flushTelegramExcelSession(session: TelegramExcelSession): Promise<void> {
   if (!session.dirty) return;
-  await ensureDir();
-  const worksheet = XLSX.utils.aoa_to_sheet([HEADERS, ...session.dataRows]);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, "Telegram");
-  const out = XLSX.write(workbook, { bookType: "xlsx", type: "buffer" });
-  await writeFile(TELEGRAM_PATHS.excel, out);
+  const wb = await readTelegramWorkbook();
+  wb.telegram = session.dataRows;
+  await writeTelegramWorkbook(wb);
   session.dirty = false;
 }
 
@@ -97,21 +77,24 @@ export async function appendRowsToExcel(newRows: TelegramExcelRow[]): Promise<nu
 }
 
 export async function readExcelPreview(limit = 50): Promise<{ total: number; rows: string[][] }> {
-  const existing = await readExistingRows();
+  const existing = await readTelegramCredentialRows();
   return {
     total: existing.length,
     rows: existing.slice(-limit),
   };
 }
 
-export async function readExcelBuffer(): Promise<Buffer> {
-  return readFile(TELEGRAM_PATHS.excel);
+/** Sirf Telegram credentials sheet — Live/Invalid cumulative rehte hain. */
+export async function clearTelegramCredentialSheet(): Promise<void> {
+  const wb = await readTelegramWorkbook();
+  wb.telegram = [];
+  await writeTelegramWorkbook(wb);
 }
 
 export async function clearExcelFile(): Promise<void> {
   try {
     await unlink(TELEGRAM_PATHS.excel);
   } catch {
-    // file may not exist
+    await clearTelegramCredentialSheet();
   }
 }
