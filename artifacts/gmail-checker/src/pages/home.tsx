@@ -7,7 +7,6 @@ import {
   credentialsToInputText,
   parseCredentialsFromFile,
   parseSmtpPayload,
-  formatSmtpPayloadWithSeries,
   type ParsedCredential,
   type SmtpEntry,
 } from "@/lib/parseCredentialFile"
@@ -192,17 +191,55 @@ function smtpStatsFromResults(results: EmailResult[]): EmailStats {
   };
 }
 
-function enrichSmtpResults(batch: EmailResult[], entries: SmtpEntry[]): SmtpRowResult[] {
-  const entryByEmail = new Map(entries.map(e => [e.email.toLowerCase(), e]));
+function enrichSmtpResults(batch: EmailResult[], chunkEntries: SmtpEntry[]): SmtpRowResult[] {
   return batch.map((row, idx) => {
-    const entry = entryByEmail.get(row.email.toLowerCase());
+    const entry =
+      chunkEntries[idx]?.email.toLowerCase() === row.email.toLowerCase()
+        ? chunkEntries[idx]
+        : chunkEntries.find(e => e.email.toLowerCase() === row.email.toLowerCase());
     return {
       ...row,
-      series: entry?.series ?? idx + 1,
+      series: entry?.series ?? chunkEntries[idx]?.series ?? idx + 1,
       password: entry?.password,
       totpSecret: entry?.totp,
     };
   });
+}
+
+const SMTP_EXPORT_SHEETS: { status: EmailResult["status"]; sheetName: string }[] = [
+  { status: "valid", sheetName: "Valid" },
+  { status: "invalid", sheetName: "Invalid" },
+  { status: "disabled", sheetName: "Disabled" },
+  { status: "catch_all", sheetName: "Catch-all" },
+  { status: "unknown", sheetName: "Unknown" },
+];
+
+function smtpCredentialExportRows(rows: SmtpRowResult[]): (string | number)[][] {
+  return rows.map(r => [r.series, r.email, r.password ?? "", r.totpSecret ?? ""]);
+}
+
+function downloadSmtpWorkbookByStatus(allResults: SmtpRowResult[]) {
+  const workbook = XLSX.utils.book_new();
+  const headers = ["#", "Gmail", "Password", "2FA Secret"];
+  let sheetCount = 0;
+
+  for (const { status, sheetName } of SMTP_EXPORT_SHEETS) {
+    const rows = allResults
+      .filter(r => r.status === status)
+      .sort((a, b) => a.series - b.series);
+    if (rows.length === 0) continue;
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...smtpCredentialExportRows(rows)]);
+    XLSX.utils.book_append_sheet(workbook, worksheet, sheetName.slice(0, 31));
+    sheetCount += 1;
+  }
+
+  if (sheetCount === 0) return;
+
+  const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+  downloadBlob(
+    new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
+    "smtp_by_status.xlsx",
+  );
 }
 
 function SmtpChecker() {
@@ -345,25 +382,12 @@ function SmtpChecker() {
     download(
       rows
         .sort((a, b) => a.series - b.series)
-        .map(r => [r.series, r.email, r.status, r.smtpCode || "", r.reason || ""].join(":"))
+        .map(r => {
+          const cred = [r.email, r.password ?? "", r.totpSecret ?? ""].filter((part, i) => i === 0 || part).join(":");
+          return `${r.series}:${cred}:${r.status}:${r.smtpCode || ""}:${r.reason || ""}`;
+        })
         .join("\n"),
       `smtp_${filter}.txt`,
-    );
-  };
-
-  const downloadSmtpValidExcel = () => {
-    const valid = results
-      .filter(r => r.status === "valid")
-      .sort((a, b) => a.series - b.series);
-    const headers = ["#", "Email", "Password", "2FA"];
-    const data = valid.map(r => [r.series, r.email, r.password ?? "", r.totpSecret ?? ""]);
-    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Valid SMTP");
-    const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
-    downloadBlob(
-      new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
-      "smtp_valid.xlsx",
     );
   };
 
@@ -387,16 +411,17 @@ function SmtpChecker() {
                 setCheckError("");
               }}
               disabled={isChecking}
-              placeholder={"email@gmail.com:password:2FA_SECRET\nya sirf email@gmail.com\npaste karo — har line ka number left mein dikhega"}
+              placeholder={"Gmail:pass:2FA  |  Gmail|pass|2FA  |  Gmail pass 2FAKEY\nsirf email bhi — check email se hoga, export mein pass/2FA khali"}
             />
             <p className="text-[10px] text-muted-foreground/80 font-mono leading-relaxed flex flex-wrap gap-x-3 gap-y-1">
               <span>Lines: <strong className="text-foreground/90">{lineCount}</strong></span>
               <span>Valid entries: <strong className="text-primary">{validLineCount}</strong></span>
+              <span>With pass+2FA: <strong className="text-green-400/90">{parsedPreview.filter(e => e.password && e.totp).length}</strong></span>
               <span>Max/scan: {SMTP_MAX_ENTRIES}</span>
             </p>
             <p className="text-[10px] text-muted-foreground/80 font-mono leading-relaxed">
-              SMTP check <span className="text-primary">sirf Gmail address</span> se hota hai — password kabhi use nahi hota.
-              Excel se upload karo to pass/2FA sirf <span className="text-green-400/80">valid export</span> ke liye save honge.
+              Order hamesha: <span className="text-primary">Gmail → Password → 2FA</span>. SMTP sirf mailbox check karta hai;
+              pass/2FA export sheets mein <span className="text-green-400/80">waise hi copy</span> honge (Valid / Invalid / Disabled alag sheets).
             </p>
             <input
               ref={credentialFileRef}
@@ -487,11 +512,11 @@ function SmtpChecker() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={downloadSmtpValidExcel}
-                disabled={validCount === 0}
+                onClick={() => downloadSmtpWorkbookByStatus(results)}
+                disabled={results.length === 0}
                 className="font-mono text-xs h-8 border-green-500/40 text-green-400 hover:bg-green-500/10"
               >
-                <Download className="w-3 h-3 mr-2" />VALID .XLSX ({validCount})
+                <Download className="w-3 h-3 mr-2" />EXPORT .XLSX (sheets)
               </Button>
             </div>
           </div>
@@ -501,7 +526,9 @@ function SmtpChecker() {
                 <TableHeader className="bg-background/50 sticky top-0 backdrop-blur-sm z-10">
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="font-mono text-xs w-[48px] text-center sticky left-0 bg-card/80 backdrop-blur-sm z-20">#</TableHead>
-                    <TableHead className="font-mono text-xs">EMAIL</TableHead>
+                    <TableHead className="font-mono text-xs">GMAIL</TableHead>
+                    <TableHead className="font-mono text-xs w-[72px]">PASS</TableHead>
+                    <TableHead className="font-mono text-xs w-[72px]">2FA</TableHead>
                     <TableHead className="font-mono text-xs w-[100px]">STATUS</TableHead>
                     <TableHead className="font-mono text-xs w-[70px]">CODE</TableHead>
                     <TableHead className="font-mono text-xs min-w-[160px]">DIAGNOSTIC</TableHead>
@@ -513,6 +540,8 @@ function SmtpChecker() {
                     <TableRow key={`${r.series}-${r.email}`} className="font-mono text-sm">
                       <TableCell className="text-center text-muted-foreground/80 text-xs tabular-nums sticky left-0 bg-card/80 backdrop-blur-sm font-semibold">{r.series}</TableCell>
                       <TableCell className="font-medium text-foreground/90">{r.email}</TableCell>
+                      <TableCell className="text-muted-foreground text-xs">{r.password ? "••••" : "—"}</TableCell>
+                      <TableCell className="text-muted-foreground text-xs">{r.totpSecret ? "••••" : "—"}</TableCell>
                       <TableCell><StatusBadge status={r.status} /></TableCell>
                       <TableCell className="text-muted-foreground">{r.smtpCode || "—"}</TableCell>
                       <TableCell className="text-muted-foreground break-words">{r.reason}</TableCell>

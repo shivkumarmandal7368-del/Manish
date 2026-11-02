@@ -174,33 +174,88 @@ export function stripSeriesPrefix(line: string): string {
   return line.trim().replace(/^\d+[\.\)\:\-\s]+/, "").trim();
 }
 
-function parseCredentialLine(line: string): { email: string; password?: string; totp?: string } | null {
+function looksLikeEmail(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
+function looksLikeTotpSecret(value: string): boolean {
+  const compact = value.replace(/\s+/g, "").toUpperCase();
+  if (compact.length < 10) return false;
+  return /^[A-Z2-7=]+$/i.test(compact);
+}
+
+function buildParsedLine(email: string, password?: string, totp?: string) {
+  const cleanEmail = email.trim();
+  if (!looksLikeEmail(cleanEmail)) return null;
+  const cleanPass = password?.trim();
+  const cleanTotp = totp?.replace(/\s+/g, "").trim();
+  return {
+    email: cleanEmail,
+    ...(cleanPass ? { password: cleanPass } : {}),
+    ...(cleanTotp ? { totp: cleanTotp } : {}),
+  };
+}
+
+/** Gmail → pass → 2FA (SMTP / bulk paste). Supports `:`, `|`, tab, or spaces. */
+export function parseCredentialLine(line: string): { email: string; password?: string; totp?: string } | null {
   const cleaned = stripSeriesPrefix(line);
   if (!cleaned) return null;
 
-  if (!cleaned.includes(":")) {
-    const email = cleaned.trim();
-    if (!email.includes("@")) return null;
-    return { email };
+  if (cleaned.includes("\t")) {
+    const parts = cleaned.split("\t").map(p => p.trim()).filter(Boolean);
+    if (parts.length >= 1 && looksLikeEmail(parts[0] ?? "")) {
+      return buildParsedLine(parts[0]!, parts[1], parts[2]);
+    }
   }
 
-  const parts = cleaned.split(":");
-  if (parts.length < 2) return null;
-  const email = parts[0]?.trim() ?? "";
-  if (!email) return null;
-
-  if (parts.length === 2) {
-    const password = parts[1]?.trim() ?? "";
-    return password ? { email, password } : { email };
+  if (cleaned.includes("|")) {
+    const parts = cleaned.split("|").map(p => p.trim()).filter(p => p.length > 0);
+    if (parts.length >= 1 && looksLikeEmail(parts[0] ?? "")) {
+      return buildParsedLine(parts[0]!, parts[1], parts[2]);
+    }
   }
 
-  const password = parts.slice(1, -1).join(":").trim();
-  const totp = parts[parts.length - 1]?.replace(/\s+/g, "").trim();
-  return {
-    email,
-    password,
-    ...(totp ? { totp } : {}),
-  };
+  if (cleaned.includes(",")) {
+    const parts = cleaned.split(",").map(p => p.trim()).filter(Boolean);
+    if (parts.length >= 2 && looksLikeEmail(parts[0] ?? "")) {
+      return buildParsedLine(parts[0]!, parts[1], parts[2]);
+    }
+  }
+
+  if (cleaned.includes(":")) {
+    const parts = cleaned.split(":");
+    const email = parts[0]?.trim() ?? "";
+    if (!looksLikeEmail(email)) return null;
+
+    if (parts.length === 2) {
+      const password = parts[1]?.trim() ?? "";
+      return password ? buildParsedLine(email, password) : buildParsedLine(email);
+    }
+
+    const password = parts.slice(1, -1).join(":").trim();
+    const totp = parts[parts.length - 1]?.trim();
+    return buildParsedLine(email, password, totp);
+  }
+
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  if (tokens.length === 1) {
+    return looksLikeEmail(tokens[0]!) ? buildParsedLine(tokens[0]!) : null;
+  }
+
+  if (tokens.length >= 2 && looksLikeEmail(tokens[0]!)) {
+    const email = tokens[0]!;
+    if (tokens.length === 2) {
+      return buildParsedLine(email, tokens[1]);
+    }
+    const last = tokens[tokens.length - 1] ?? "";
+    if (looksLikeTotpSecret(last)) {
+      const password = tokens.slice(1, -1).join(" ");
+      return buildParsedLine(email, password, last);
+    }
+    return buildParsedLine(email, tokens.slice(1).join(" "));
+  }
+
+  return null;
 }
 
 /** Parse SMTP checker input — supports plain emails or email:pass:2fa rows. */
