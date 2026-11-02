@@ -10,6 +10,7 @@ import {
   clearProcessedIds,
   excelExists,
   clearSession,
+  ensureTelegramSetup,
   type TelegramConfig,
 } from "./telegramStore.js";
 import { appendRowsToExcel, readExcelPreview, readExistingEmails } from "./telegramExcel.js";
@@ -21,8 +22,18 @@ import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./te
 import { telegramLog } from "./telegramLogger.js";
 import { TELEGRAM_AUTH_VERSION } from "./telegramAuthVersion.js";
 import { TELEGRAM_PATHS } from "./telegramPaths.js";
+import {
+  beginTelegramSync,
+  finishTelegramSync,
+  getTelegramSyncProgress,
+  patchTelegramSyncProgress,
+} from "./telegramSyncProgress.js";
+import type { TelegramExcelRow } from "./telegramExcel.js";
 
 let pendingAuthClient: TelegramClient | null = null;
+let syncInFlight: Promise<Awaited<ReturnType<typeof syncTelegramMessagesInner>>> | null = null;
+
+export { getTelegramSyncProgress };
 let lastSendCodeAt = 0;
 const SEND_CODE_COOLDOWN_MS = 45_000;
 
@@ -34,9 +45,7 @@ async function disconnectPendingAuth(): Promise<void> {
 }
 
 async function getConfigOrThrow(): Promise<TelegramConfig> {
-  const config = await loadConfig();
-  if (!config) throw new Error("Telegram config missing — API ID, API Hash, aur chat target set karo");
-  return config;
+  return ensureTelegramSetup();
 }
 
 async function buildClient(
@@ -90,7 +99,8 @@ async function releaseAuthClient(client: TelegramClient, disconnect: boolean): P
 }
 
 export async function getTelegramStatus() {
-  const config = await loadConfig();
+  const usingDefaults = !(await loadConfig());
+  const config = await ensureTelegramSetup();
   const authState = await loadAuthState();
   const session = await loadSession();
   const hasExcel = await excelExists();
@@ -108,7 +118,8 @@ export async function getTelegramStatus() {
   const authorized = authState.step === "ready" && session.length > 0;
 
   return {
-    configured: Boolean(config),
+    configured: true,
+    usingDefaults,
     authorized,
     authStep: authState.step,
     chatTarget: config?.chatTarget ?? null,
@@ -157,18 +168,19 @@ export async function sendTelegramCode(phone: string): Promise<{
   isCodeViaApp: boolean;
   deliveryHint: string;
 }> {
-  await telegramLog("info", "auth", `Send code request (auth v${TELEGRAM_AUTH_VERSION})`, phone);
-
   const now = Date.now();
   if (now - lastSendCodeAt < SEND_CODE_COOLDOWN_MS) {
     const waitSec = Math.ceil((SEND_CODE_COOLDOWN_MS - (now - lastSendCodeAt)) / 1000);
     throw new Error(`Thoda wait karo — ${waitSec} sec baad SEND CODE dabao`);
   }
 
+  const config = await getConfigOrThrow();
+
+  await telegramLog("info", "auth", `Send code request (auth v${TELEGRAM_AUTH_VERSION})`, phone);
+
   await disconnectPendingAuth();
   await clearSession();
 
-  const config = await getConfigOrThrow();
   const client = await buildClient(config, { emptySession: true });
 
   try {
@@ -303,6 +315,19 @@ export async function verifyTelegramPassword(password: string): Promise<void> {
 export async function syncTelegramMessages(
   limit = TELEGRAM_SYNC_DEFAULT_LIMIT,
   maxTasksPerRun = TELEGRAM_SYNC_MAX_TASKS_PER_RUN,
+): Promise<Awaited<ReturnType<typeof syncTelegramMessagesInner>>> {
+  if (syncInFlight) {
+    return syncInFlight;
+  }
+  syncInFlight = syncTelegramMessagesInner(limit, maxTasksPerRun).finally(() => {
+    syncInFlight = null;
+  });
+  return syncInFlight;
+}
+
+async function syncTelegramMessagesInner(
+  limit = TELEGRAM_SYNC_DEFAULT_LIMIT,
+  maxTasksPerRun = TELEGRAM_SYNC_MAX_TASKS_PER_RUN,
 ): Promise<{
   scanned: number;
   appended: number;
@@ -316,11 +341,15 @@ export async function syncTelegramMessages(
   pendingTasks: number;
   tasksRemaining: number;
 }> {
+  beginTelegramSync();
+  let appendedTotal = 0;
+
   const config = await getConfigOrThrow();
   const client = await buildClient(config);
 
   if (!(await client.isUserAuthorized())) {
     await safeDisconnect(client);
+    finishTelegramSync(false, undefined, "Telegram login pending");
     throw new Error("Telegram login pending — pehle authentication complete karo");
   }
 
@@ -352,6 +381,12 @@ export async function syncTelegramMessages(
       "Messages fetched",
       `count=${messages.length} batches=${batches} target=${config.chatTarget} parserV=${TELEGRAM_PARSER_VERSION}`,
     );
+
+    patchTelegramSyncProgress({
+      phase: "analyzing",
+      scanned: messages.length,
+      message: `${messages.length} messages scan — tasks dhoondh rahe hain...`,
+    });
 
     const me = await client.getMe();
     const myUserId = me.id?.toString() ?? "";
@@ -429,6 +464,14 @@ export async function syncTelegramMessages(
       await telegramLog("info", "sync", "Task samples", taskSamples);
     }
 
+    const tasksThisRun = Math.min(stats.pendingBlocks, maxTasksPerRun);
+    patchTelegramSyncProgress({
+      phase: "parsing",
+      tasksTotal: tasksThisRun,
+      tasksDone: 0,
+      message: `QR scan + Excel — 0/${tasksThisRun} tasks`,
+    });
+
     await telegramLog("info", "sync", "Parsing tasks + QR scan...", `blocks=${stats.pendingBlocks} maxPerRun=${maxTasksPerRun}`);
 
     const existingEmails = await readExistingEmails();
@@ -437,12 +480,30 @@ export async function syncTelegramMessages(
       processedIds,
       downloadImage,
       async (done, total) => {
+        patchTelegramSyncProgress({
+          tasksDone: done,
+          tasksTotal: total,
+          message: `QR scan + Excel — ${done}/${total} tasks`,
+        });
         if (done % 20 === 0 || done === total) {
           await telegramLog("info", "sync", "Parse progress", `${done}/${total} blocks`);
         }
       },
       existingEmails,
       maxTasksPerRun,
+      async (row: TelegramExcelRow) => {
+        const added = await appendRowsToExcel([row]);
+        if (added > 0) {
+          appendedTotal += added;
+          await appendProcessedIds(row.messageIds);
+          const preview = await readExcelPreview(5);
+          patchTelegramSyncProgress({
+            appendedThisRun: appendedTotal,
+            excelRowCount: preview.total,
+            message: `Excel mein ${preview.total} rows (+${appendedTotal} is run)`,
+          });
+        }
+      },
     );
     const withTwoFa = rows.length;
 
@@ -474,25 +535,29 @@ export async function syncTelegramMessages(
 
     await telegramLog("info", "sync", "Images downloaded", `count=${imagesDownloaded}`);
 
-    const appended = await appendRowsToExcel(rows);
-    const allIds = [
-      ...rows.flatMap(r => r.messageIds),
-      ...skippedDuplicateMessageIds,
-    ];
-    await appendProcessedIds(allIds);
+    if (skippedDuplicateMessageIds.length > 0) {
+      await appendProcessedIds(skippedDuplicateMessageIds);
+    }
 
     const skippedDuplicates = skippedDuplicateMessageIds.length;
+    const preview = await readExcelPreview(5);
 
     await telegramLog(
       "info",
       "sync",
       "Sync done",
-      `parsed=${rows.length} appended=${appended} images=${imagesDownloaded} thisRun=${processedThisRun} remaining=${tasksRemaining} skippedDup=${skippedDuplicates}`,
+      `parsed=${rows.length} appended=${appendedTotal} images=${imagesDownloaded} thisRun=${processedThisRun} remaining=${tasksRemaining} skippedDup=${skippedDuplicates}`,
     );
+
+    finishTelegramSync(
+      true,
+      `Sync complete — ${preview.total} rows Excel mein (+${appendedTotal} is run)`,
+    );
+    patchTelegramSyncProgress({ excelRowCount: preview.total, appendedThisRun: appendedTotal });
 
     return {
       scanned: messages.length,
-      appended,
+      appended: appendedTotal,
       skippedDuplicates,
       tasksParsed: rows.length,
       withTwoFa,
@@ -503,6 +568,10 @@ export async function syncTelegramMessages(
       pendingTasks: pendingTotal,
       tasksRemaining,
     };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    finishTelegramSync(false, undefined, message);
+    throw err;
   } finally {
     await safeDisconnect(client);
   }

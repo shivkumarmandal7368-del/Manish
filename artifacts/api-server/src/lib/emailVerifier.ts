@@ -2,7 +2,7 @@ import dns from "dns/promises";
 import net from "net";
 import tls from "tls";
 
-export type EmailStatus = "valid" | "invalid" | "disabled" | "catch_all" | "unknown";
+export type EmailStatus = "live" | "verify" | "invalid" | "disabled" | "catch_all" | "unknown";
 
 export interface EmailResult {
   email: string;
@@ -14,8 +14,56 @@ export interface EmailResult {
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
 const GMAIL_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
-const SMTP_TIMEOUT_MS = 8000;
+const SMTP_TIMEOUT_MS = 7000;
+const GMAIL_SMTP_TIMEOUT_MS = 14_000;
+const GMAIL_SMTP_CONNECT_MS = 8_000;
+const GMAIL_SMTP_MAX_PARALLEL = 3;
+const GMAIL_SMTP_MAX_ATTEMPTS = 3;
+const VERIFY_CONCURRENCY = 6;
 const FROM_ADDRESS = "check@verify.local";
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/** Google rate-limits parallel RCPT probes from one IP — queue Gmail SMTP checks. */
+let gmailSmtpInFlight = 0;
+const gmailSmtpWaiters: Array<() => void> = [];
+
+async function withGmailSmtpSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (gmailSmtpInFlight >= GMAIL_SMTP_MAX_PARALLEL) {
+    await new Promise<void>(resolve => gmailSmtpWaiters.push(resolve));
+  }
+  gmailSmtpInFlight += 1;
+  try {
+    return await fn();
+  } finally {
+    gmailSmtpInFlight -= 1;
+    const next = gmailSmtpWaiters.shift();
+    if (next) next();
+  }
+}
+
+function connectSmtp(host: string, connectTimeoutMs: number): Promise<net.Socket> {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect({ port: 25, host, family: 4 });
+    const timer = setTimeout(() => {
+      try { sock.destroy(); } catch {}
+      reject(new Error("SMTP connect timeout"));
+    }, connectTimeoutMs);
+
+    const done = (err?: Error) => {
+      clearTimeout(timer);
+      if (err) reject(err);
+    };
+
+    sock.once("connect", () => {
+      clearTimeout(timer);
+      resolve(sock);
+    });
+    sock.once("error", (err) => done(err));
+  });
+}
 
 function parseEmail(email: string): { local: string; domain: string } | null {
   const trimmed = email.trim().toLowerCase();
@@ -97,8 +145,9 @@ async function smtpRcptVerify(
   host: string,
   email: string,
   timeoutMs = SMTP_TIMEOUT_MS,
+  connectTimeoutMs = 6_000,
 ): Promise<{ code: number; message: string }> {
-  const sock = net.connect(25, host);
+  const sock = await connectSmtp(host, connectTimeoutMs);
 
   try {
     let reply = await readSmtpMultiline(sock, timeoutMs);
@@ -147,6 +196,27 @@ async function smtpRcptVerify(
   }
 }
 
+function isGmailPhoneVerifySignal(message: string): boolean {
+  const lower = message.toLowerCase();
+  return [
+    "verify your info",
+    "verify phone",
+    "phone number",
+    "phone verification",
+    "device verification",
+    "verify it's you",
+    "verify that it's you",
+    "verification required",
+    "confirm your identity",
+    "unusual activity",
+    "security challenge",
+    "add a phone",
+    "recovery phone",
+    "choose a way to verify",
+    "do a device check",
+  ].some(h => lower.includes(h));
+}
+
 function classifySmtpResponse(
   email: string,
   isGmail: boolean,
@@ -156,8 +226,18 @@ function classifySmtpResponse(
   if (code === 250 || code === 251) {
     return {
       email,
-      status: "valid",
-      reason: isGmail ? "Gmail mailbox exists" : "Mailbox exists",
+      status: "live",
+      reason: isGmail ? "Gmail mailbox live" : "Mailbox exists",
+      isGmail,
+      smtpCode: code,
+    };
+  }
+
+  if (isGmail && isGmailPhoneVerifySignal(message)) {
+    return {
+      email,
+      status: "verify",
+      reason: "Gmail phone/number verification required",
       isGmail,
       smtpCode: code,
     };
@@ -183,6 +263,15 @@ function classifySmtpResponse(
   }
 
   if (code === 421 || code === 450 || code === 451 || code === 452) {
+    if (isGmail && isGmailPhoneVerifySignal(message)) {
+      return {
+        email,
+        status: "verify",
+        reason: "Gmail phone/number verification required",
+        isGmail,
+        smtpCode: code,
+      };
+    }
     return {
       email,
       status: "unknown",
@@ -205,7 +294,38 @@ function classifySmtpResponse(
   };
 }
 
-async function verifySingleEmail(email: string): Promise<EmailResult> {
+function isRetryableSmtpError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return lower.includes("timeout") || lower.includes("econnreset") || lower.includes("econnrefused");
+}
+
+async function gmailSmtpRcptVerify(email: string): Promise<{ code: number; message: string }> {
+  const host = "gmail-smtp-in.l.google.com";
+  let lastError = "SMTP timeout";
+
+  for (let attempt = 0; attempt < GMAIL_SMTP_MAX_ATTEMPTS; attempt++) {
+    const perAttemptTimeout = GMAIL_SMTP_TIMEOUT_MS + attempt * 3_000;
+    try {
+      return await withGmailSmtpSlot(() =>
+        smtpRcptVerify(host, email, perAttemptTimeout, GMAIL_SMTP_CONNECT_MS),
+      );
+    } catch (err: unknown) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt < GMAIL_SMTP_MAX_ATTEMPTS - 1 && isRetryableSmtpError(lastError)) {
+        await sleep(500 * (attempt + 1));
+        continue;
+      }
+      throw err instanceof Error ? err : new Error(lastError);
+    }
+  }
+
+  throw new Error(lastError);
+}
+
+async function verifySingleEmail(
+  email: string,
+  mxCache?: Map<string, string[]>,
+): Promise<EmailResult> {
   const parsed = parseEmail(email);
   if (!parsed) {
     return {
@@ -219,7 +339,15 @@ async function verifySingleEmail(email: string): Promise<EmailResult> {
 
   const { domain } = parsed;
   const isGmail = GMAIL_DOMAINS.has(domain);
-  const mxHosts = await getMxHosts(domain);
+  let mxHosts: string[];
+  if (mxCache?.has(domain)) {
+    mxHosts = mxCache.get(domain)!;
+  } else {
+    mxHosts = isGmail
+      ? ["gmail-smtp-in.l.google.com"]
+      : await getMxHosts(domain);
+    mxCache?.set(domain, mxHosts);
+  }
 
   if (mxHosts.length === 0) {
     return {
@@ -236,11 +364,13 @@ async function verifySingleEmail(email: string): Promise<EmailResult> {
 
   for (const host of mxHosts) {
     try {
-      const { code, message } = await smtpRcptVerify(host, email);
+      const { code, message } = isGmail
+        ? await gmailSmtpRcptVerify(email)
+        : await smtpRcptVerify(host, email);
       lastCode = code;
       const verdict = classifySmtpResponse(email, isGmail, code, message);
 
-      if (verdict.status === "valid" && !isGmail) {
+      if (verdict.status === "live" && !isGmail) {
         const randomEmail = `no-reply-verify-xqz9k2@${domain}`;
         try {
           const { code: catchCode } = await smtpRcptVerify(host, randomEmail, 5000);
@@ -258,7 +388,12 @@ async function verifySingleEmail(email: string): Promise<EmailResult> {
         }
       }
 
-      if (verdict.status === "valid" || verdict.status === "invalid" || verdict.status === "disabled") {
+      if (
+        verdict.status === "live"
+        || verdict.status === "verify"
+        || verdict.status === "invalid"
+        || verdict.status === "disabled"
+      ) {
         return verdict;
       }
 
@@ -279,23 +414,43 @@ async function verifySingleEmail(email: string): Promise<EmailResult> {
   };
 }
 
-export async function verifyEmails(emails: string[]): Promise<EmailResult[]> {
-  const BATCH_SIZE = 3;
-  const results: EmailResult[] = [];
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
 
-  for (let i = 0; i < emails.length; i += BATCH_SIZE) {
-    const batch = emails.slice(i, i + BATCH_SIZE);
-    const batchResults = await Promise.all(
-      batch.map((raw) => verifySingleEmail(raw.trim()).catch(() => ({
-        email: raw.trim(),
+  const worker = async () => {
+    while (true) {
+      const i = nextIndex;
+      nextIndex += 1;
+      if (i >= items.length) break;
+      results[i] = await mapper(items[i]!, i);
+    }
+  };
+
+  const workers = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  return results;
+}
+
+export async function verifyEmails(emails: string[]): Promise<EmailResult[]> {
+  const mxCache = new Map<string, string[]>();
+  const trimmed = emails.map(e => e.trim()).filter(Boolean);
+
+  return mapWithConcurrency(trimmed, VERIFY_CONCURRENCY, async (raw) => {
+    try {
+      return await verifySingleEmail(raw, mxCache);
+    } catch {
+      return {
+        email: raw,
         status: "unknown" as EmailStatus,
         reason: "Verification error",
         isGmail: false,
         smtpCode: null,
-      }))),
-    );
-    results.push(...batchResults);
-  }
-
-  return results;
+      };
+    }
+  });
 }

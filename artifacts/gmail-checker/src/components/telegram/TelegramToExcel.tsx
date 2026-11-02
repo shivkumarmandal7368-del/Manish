@@ -7,8 +7,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { Copy, Download, Loader2, LogOut, MessageSquare, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 
+const PHONE_PREFIX = "+91";
+
 type TelegramStatus = {
   configured: boolean;
+  usingDefaults?: boolean;
   authorized: boolean;
   authStep: string;
   chatTarget: string | null;
@@ -30,13 +33,23 @@ export function TelegramToExcel() {
   const [apiId, setApiId] = useState("");
   const [apiHash, setApiHash] = useState("");
   const [chatTarget, setChatTarget] = useState("");
-  const [phone, setPhone] = useState("");
+  const [phoneDigits, setPhoneDigits] = useState("");
+  const [showAdvancedSetup, setShowAdvancedSetup] = useState(false);
   const [code, setCode] = useState("");
   const [telegramPassword, setTelegramPassword] = useState("");
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<{
+    active?: boolean;
+    phase?: string;
+    message?: string;
+    tasksDone?: number;
+    tasksTotal?: number;
+    excelRowCount?: number;
+    appendedThisRun?: number;
+  } | null>(null);
   const [uiLogs, setUiLogs] = useState<string[]>([]);
   const [serverLogs, setServerLogs] = useState("");
   const [copied, setCopied] = useState(false);
@@ -84,6 +97,46 @@ export function TelegramToExcel() {
     }
   }, []);
 
+  const pollLiveSync = useCallback(async () => {
+    try {
+      const [statusRes, progressRes] = await Promise.all([
+        apiFetch("/api/telegram/status", { timeoutMs: 15_000 }),
+        apiFetch("/api/telegram/sync/progress", { timeoutMs: 10_000 }),
+      ]);
+      const statusData = await parseApiJson<TelegramStatus & { error?: string }>(statusRes);
+      if (statusRes.ok) {
+        setStatus(statusData);
+      }
+      const progress = await parseApiJson<{
+        active?: boolean;
+        phase?: string;
+        message?: string;
+        tasksDone?: number;
+        tasksTotal?: number;
+        excelRowCount?: number;
+        appendedThisRun?: number;
+      }>(progressRes);
+      setSyncProgress(progress);
+      if (progress.active) {
+        const total = progress.excelRowCount ?? statusData.excelRowCount ?? 0;
+        const run = progress.appendedThisRun ?? 0;
+        const taskLine =
+          progress.tasksTotal && progress.tasksTotal > 0
+            ? ` · tasks ${progress.tasksDone ?? 0}/${progress.tasksTotal}`
+            : "";
+        setInfo(
+          progress.message ??
+            `Sync chal raha hai — Excel ${total} rows (+${run} is run)${taskLine}`,
+        );
+      } else if (progress.phase === "done" || progress.phase === "error") {
+        setSyncing(false);
+      }
+      await fetchServerLogs();
+    } catch {
+      // ignore poll blips during long sync
+    }
+  }, [fetchServerLogs]);
+
   const refreshStatus = useCallback(async () => {
     try {
       pushLog(setUiLogs, "Status check...");
@@ -121,8 +174,14 @@ export function TelegramToExcel() {
       const data = await parseApiJson<TelegramStatus & { error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       setStatus(data);
-      setError("");
-      pushLog(setUiLogs, `Status OK — step=${data.authStep}, configured=${data.configured}`);
+      if (data.phone?.startsWith(PHONE_PREFIX)) {
+        setPhoneDigits(data.phone.slice(PHONE_PREFIX.length).replace(/\D/g, "").slice(0, 10));
+      }
+      if (data.chatTarget) setChatTarget(data.chatTarget);
+      pushLog(
+        setUiLogs,
+        `Status OK — step=${data.authStep}, bot=${data.chatTarget ?? "default"}, defaults=${data.usingDefaults ? "yes" : "no"}`,
+      );
       await fetchServerLogs();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Status load failed";
@@ -134,11 +193,68 @@ export function TelegramToExcel() {
   useEffect(() => {
     void refreshStatus();
     void checkTelegramReady();
+    void (async () => {
+      try {
+        const res = await apiFetch("/api/telegram/sync/progress", { timeoutMs: 10_000 });
+        const progress = await parseApiJson<{ active?: boolean }>(res);
+        if (progress.active) {
+          setSyncing(true);
+          void pollLiveSync();
+        }
+      } catch {
+        // ignore
+      }
+    })();
     const timer = window.setInterval(() => {
       void checkApiOnline();
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [refreshStatus, checkTelegramReady, checkApiOnline]);
+  }, [refreshStatus, checkTelegramReady, checkApiOnline, pollLiveSync]);
+
+  useEffect(() => {
+    if (!syncing) return;
+    void pollLiveSync();
+    const timer = window.setInterval(() => {
+      void pollLiveSync();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [syncing, pollLiveSync]);
+
+  const persistTelegramConfig = async (opts?: { silent?: boolean }) => {
+    const reachable = await isApiReachable();
+    if (!reachable) {
+      throw new Error("API server reach nahi ho rahi — server par API chalu hona chahiye.");
+    }
+    const hash = apiHash.trim();
+    if (!apiId.trim()) {
+      throw new Error("API ID daalo — my.telegram.org/apps se");
+    }
+    if (hash.length !== 32) {
+      throw new Error(`API Hash ${hash.length}/32 chars — poora 32-character hash paste karo`);
+    }
+    if (!chatTarget.trim()) {
+      throw new Error("Chat / Bot username daalo (e.g. GmailFProBot)");
+    }
+    const res = await apiFetch("/api/telegram/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        apiId: Number(apiId),
+        apiHash: hash,
+        chatTarget: chatTarget.trim().replace(/^@/, ""),
+        ...(phoneDigits.trim() ? { phone: normalizePhone(`${PHONE_PREFIX}${phoneDigits}`) } : {}),
+      }),
+    });
+    const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+    if (!opts?.silent) {
+      setInfo("Config save ho gayi. Ab SEND CODE dabao.");
+      pushLog(setUiLogs, "Config saved OK");
+    } else {
+      pushLog(setUiLogs, "Config auto-saved (VPS par pehli baar zaroori hai)");
+    }
+    await refreshStatus();
+  };
 
   const saveConfig = async () => {
     setLoading(true);
@@ -146,29 +262,7 @@ export function TelegramToExcel() {
     setInfo("");
     pushLog(setUiLogs, "SAVE CONFIG...");
     try {
-      const reachable = await isApiReachable();
-      if (!reachable) {
-        throw new Error("API server reach nahi ho rahi — Replit mein Run (▶ Project) dabao.");
-      }
-      const hash = apiHash.trim();
-      if (hash.length !== 32) {
-        throw new Error(`API Hash ${hash.length}/32 chars — poora hash paste karo`);
-      }
-      const res = await apiFetch("/api/telegram/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          apiId: Number(apiId),
-          apiHash: hash,
-          chatTarget: chatTarget.trim().replace(/^@/, ""),
-          ...(phone.trim() ? { phone: normalizePhone(phone) } : {}),
-        }),
-      });
-      const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setInfo("Config save ho gayi. Ab SEND CODE dabao.");
-      pushLog(setUiLogs, "Config saved OK");
-      await refreshStatus();
+      await persistTelegramConfig();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Config save failed";
       setError(msg);
@@ -180,12 +274,12 @@ export function TelegramToExcel() {
   };
 
   const sendCode = async () => {
-    if (!phone.trim()) {
-      setError("Phone number daalo (+91...)");
+    const digits = phoneDigits.replace(/\D/g, "");
+    if (!/^\d{10}$/.test(digits)) {
+      setError("10 digit mobile number daalo (sirf number, +91 alag se hai)");
       return;
     }
-    const normalizedPhone = normalizePhone(phone);
-    setPhone(normalizedPhone);
+    const normalizedPhone = normalizePhone(`${PHONE_PREFIX}${digits}`);
     setLoading(true);
     setError("");
     pushLog(setUiLogs, `SEND CODE → ${normalizedPhone} (30-60 sec wait...)`);
@@ -193,6 +287,9 @@ export function TelegramToExcel() {
       const reachable = await isApiReachable();
       if (!reachable) {
         throw new Error("API server reach nahi ho rahi — Replit mein API Server workflow restart karo.");
+      }
+      if (showAdvancedSetup && apiId.trim() && apiHash.trim().length === 32 && chatTarget.trim()) {
+        await persistTelegramConfig({ silent: true });
       }
       const res = await apiFetch("/api/telegram/auth/send-code", {
         method: "POST",
@@ -279,8 +376,9 @@ export function TelegramToExcel() {
     }
     setSyncing(true);
     setError("");
-    setInfo("");
+    setInfo("Sync shuru — rows live dikhengi...");
     pushLog(setUiLogs, "SYNC... (max 100 tasks per run, ~3-5 min)");
+    void pollLiveSync();
 
     let syncOk = false;
     try {
@@ -444,16 +542,35 @@ export function TelegramToExcel() {
           </CardHeader>
           <CardContent className="space-y-3">
             <p className="text-[10px] text-muted-foreground font-mono leading-relaxed">
-              API ID/Hash: <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer" className="text-primary underline">my.telegram.org/apps</a>
+              Replit jaisa: sirf <strong>+91</strong> number → SEND CODE. Bot:{" "}
+              <span className="text-primary">{status?.chatTarget ?? "GmailFProBot"}</span>
             </p>
-            <Input placeholder="API ID (e.g. 35132672)" value={apiId} onChange={e => setApiId(e.target.value)} className="font-mono text-sm" />
-            <Input placeholder="API Hash (32 chars)" value={apiHash} onChange={e => setApiHash(e.target.value)} className="font-mono text-sm" />
-            <p className="text-[10px] text-muted-foreground font-mono">Hash length: {apiHash.trim().length}/32</p>
-            <Input placeholder="Chat / Bot (GmailFProBot)" value={chatTarget} onChange={e => setChatTarget(e.target.value)} className="font-mono text-sm" />
-            <Input placeholder="Phone (+918797518348)" value={phone} onChange={e => setPhone(e.target.value)} className="font-mono text-sm" />
-            <Button className="w-full font-mono" onClick={saveConfig} disabled={loading}>
-              {loading ? "SAVING..." : "SAVE CONFIG"}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="w-full font-mono text-[10px] text-muted-foreground"
+              onClick={() => setShowAdvancedSetup(v => !v)}
+            >
+              {showAdvancedSetup ? "Hide" : "Show"} advanced (API ID / alag bot)
             </Button>
+            {showAdvancedSetup && (
+              <>
+                <p className="text-[10px] text-muted-foreground font-mono leading-relaxed">
+                  API ID/Hash:{" "}
+                  <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer" className="text-primary underline">
+                    my.telegram.org/apps
+                  </a>
+                </p>
+                <Input placeholder="API ID (e.g. 35132672)" value={apiId} onChange={e => setApiId(e.target.value)} className="font-mono text-sm" />
+                <Input placeholder="API Hash (32 chars)" value={apiHash} onChange={e => setApiHash(e.target.value)} className="font-mono text-sm" />
+                <p className="text-[10px] text-muted-foreground font-mono">Hash length: {apiHash.trim().length}/32</p>
+                <Input placeholder="Chat / Bot (GmailFProBot)" value={chatTarget} onChange={e => setChatTarget(e.target.value)} className="font-mono text-sm" />
+                <Button className="w-full font-mono" onClick={saveConfig} disabled={loading}>
+                  {loading ? "SAVING..." : "SAVE CONFIG"}
+                </Button>
+              </>
+            )}
           </CardContent>
         </Card>
 
@@ -465,6 +582,19 @@ export function TelegramToExcel() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
+            <div className="flex gap-2">
+              <div className="flex items-center px-3 rounded-md border border-border bg-muted/30 font-mono text-sm text-muted-foreground shrink-0">
+                {PHONE_PREFIX}
+              </div>
+              <Input
+                placeholder="9876543210"
+                value={phoneDigits}
+                onChange={e => setPhoneDigits(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                className="font-mono text-sm"
+                inputMode="numeric"
+                maxLength={10}
+              />
+            </div>
             <Button variant="outline" className="w-full font-mono" onClick={sendCode} disabled={loading || apiOnline === false}>
               SEND CODE
             </Button>
@@ -547,6 +677,11 @@ export function TelegramToExcel() {
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}
         {info && <p className="text-sm font-mono text-green-400/90">{info}</p>}
+        {syncing && syncProgress?.active && (
+          <p className="text-xs font-mono text-primary/90 animate-pulse">
+            Live: {syncProgress.message ?? "Sync chal raha hai..."}
+          </p>
+        )}
         {status?.lastError && <p className="text-xs font-mono text-amber-400/80">Last: {status.lastError}</p>}
 
         <Card className="border-border bg-card/50 overflow-hidden">

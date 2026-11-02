@@ -158,8 +158,8 @@ components:
           type: string
         status:
           type: string
-          enum: [valid, invalid, disabled, catch_all, unknown]
-          description: "valid = mailbox exists; invalid = mailbox doesn't exist; disabled = account exists but is disabled/inactive; catch_all = domain accepts all; unknown = couldn't determine"
+          enum: [live, verify, invalid, disabled, catch_all, unknown]
+          description: "live = mailbox exists; verify = Gmail asks phone/number verification; invalid = mailbox doesn't exist; disabled = account disabled/inactive; catch_all = domain accepts all; unknown = couldn't determine"
         reason:
           type: string
           description: Human-readable explanation
@@ -174,7 +174,8 @@ components:
       required:
         - results
         - total
-        - valid
+        - live
+        - verify
         - invalid
         - disabled
         - catchAll
@@ -186,7 +187,9 @@ components:
             $ref: "#/components/schemas/EmailResult"
         total:
           type: integer
-        valid:
+        live:
+          type: integer
+        verify:
           type: integer
         invalid:
           type: integer
@@ -211,7 +214,8 @@ components:
       type: object
       required:
         - total
-        - valid
+        - live
+        - verify
         - invalid
         - disabled
         - catchAll
@@ -221,7 +225,9 @@ components:
       properties:
         total:
           type: integer
-        valid:
+        live:
+          type: integer
+        verify:
           type: integer
         invalid:
           type: integer
@@ -233,6 +239,7 @@ components:
           type: integer
         validPercent:
           type: number
+          description: Percent of live + verify (good mailboxes)
         invalidPercent:
           type: number
 
