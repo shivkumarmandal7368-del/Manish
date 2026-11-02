@@ -205,7 +205,7 @@ function parseCredentialLine(line: string): { email: string; password?: string; 
 
 /** Parse SMTP checker input — supports plain emails or email:pass:2fa rows. */
 export function parseSmtpPayload(text: string): SmtpEntry[] {
-  const lines = text.split(/\n+/).map(line => line.trim()).filter(Boolean);
+  const lines = text.split("\n");
   const entries: SmtpEntry[] = [];
 
   lines.forEach((line, index) => {

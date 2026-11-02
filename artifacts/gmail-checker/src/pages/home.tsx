@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react"
 import * as XLSX from "xlsx"
-import { useGetEmailStats, useLoginCheckEmails } from "@workspace/api-client-react"
+import { useLoginCheckEmails } from "@workspace/api-client-react"
 import type { EmailResult, EmailStats, LoginResult, BrowserLoginResult } from "@workspace/api-client-react"
 import { getBrowserResultCategory } from "@/lib/browserResultCategory"
 import {
@@ -14,6 +14,7 @@ import {
 import { apiFetch, isApiReachable } from "@/lib/apiBase"
 import { TelegramToExcel } from "@/components/telegram/TelegramToExcel"
 import { GmailPaySave } from "@/components/gmailPay/GmailPaySave"
+import { NumberedPayloadEditor } from "@/components/smtp/NumberedPayloadEditor"
 
 // Extended result type: adds "checking" in-flight status + per-account timing + original credentials
 type ExtBrowserResult = Omit<BrowserLoginResult, "status"> & {
@@ -169,58 +170,144 @@ type SmtpRowResult = EmailResult & {
   totpSecret?: string;
 };
 
+const SMTP_MAX_ENTRIES = 500;
+const SMTP_CHUNK_SIZE = 35;
+
+function smtpStatsFromResults(results: EmailResult[]): EmailStats {
+  const total = results.length;
+  const valid = results.filter(r => r.status === "valid").length;
+  const invalid = results.filter(r => r.status === "invalid").length;
+  const disabled = results.filter(r => r.status === "disabled").length;
+  const catchAll = results.filter(r => r.status === "catch_all").length;
+  const unknown = results.filter(r => r.status === "unknown").length;
+  return {
+    total,
+    valid,
+    invalid,
+    disabled,
+    catchAll,
+    unknown,
+    validPercent: total > 0 ? Math.round((valid / total) * 100) : 0,
+    invalidPercent: total > 0 ? Math.round((invalid / total) * 100) : 0,
+  };
+}
+
+function enrichSmtpResults(batch: EmailResult[], entries: SmtpEntry[]): SmtpRowResult[] {
+  const entryByEmail = new Map(entries.map(e => [e.email.toLowerCase(), e]));
+  return batch.map((row, idx) => {
+    const entry = entryByEmail.get(row.email.toLowerCase());
+    return {
+      ...row,
+      series: entry?.series ?? idx + 1,
+      password: entry?.password,
+      totpSecret: entry?.totp,
+    };
+  });
+}
+
 function SmtpChecker() {
   const [inputText, setInputText] = useState("");
   const [results, setResults] = useState<SmtpRowResult[]>([]);
   const [stats, setStats] = useState<EmailStats | null>(null);
   const [filter, setFilter] = useState<SmtpFilter>("all");
   const [progress, setProgress] = useState(0);
+  const [progressLabel, setProgressLabel] = useState("");
   const [isChecking, setIsChecking] = useState(false);
   const [uploadError, setUploadError] = useState("");
+  const [checkError, setCheckError] = useState("");
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const credentialFileRef = useRef<HTMLInputElement | null>(null);
   const entriesRef = useRef<SmtpEntry[]>([]);
+  const checkAbortRef = useRef<AbortController | null>(null);
 
-  const getStatsMutation = useGetEmailStats();
+  const lineCount = inputText ? inputText.split("\n").length : 0;
+  const parsedPreview = parseSmtpPayload(inputText);
+  const validLineCount = parsedPreview.length;
 
-  const handleCheck = async () => {
-    const entries = parseSmtpPayload(inputText);
-    if (entries.length === 0) return;
-
-    entriesRef.current = entries;
-    setInputText(formatSmtpPayloadWithSeries(entries));
+  const handleClear = () => {
+    checkAbortRef.current?.abort();
+    checkAbortRef.current = null;
+    setInputText("");
     setResults([]);
     setStats(null);
     setFilter("all");
-    setProgress(10);
+    setProgress(0);
+    setProgressLabel("");
+    setIsChecking(false);
+    setUploadError("");
+    setCheckError("");
+    setUploadedFileName(null);
+    entriesRef.current = [];
+  };
+
+  const handleCheck = async () => {
+    const entries = parseSmtpPayload(inputText);
+    if (entries.length === 0) {
+      setCheckError("Kam se kam ek valid email line daalo");
+      return;
+    }
+    if (entries.length > SMTP_MAX_ENTRIES) {
+      setCheckError(`Max ${SMTP_MAX_ENTRIES} accounts ek scan mein — abhi ${entries.length} hain`);
+      return;
+    }
+
+    checkAbortRef.current?.abort();
+    const abort = new AbortController();
+    checkAbortRef.current = abort;
+
+    entriesRef.current = entries;
+    setCheckError("");
+    setResults([]);
+    setStats(null);
+    setFilter("all");
+    setProgress(0);
+    setProgressLabel(`0 / ${entries.length} checked`);
     setIsChecking(true);
 
-    const iv = setInterval(() => setProgress(p => Math.min(p + 8, 90)), 400);
+    const allRaw: EmailResult[] = [];
+
     try {
-      const res = await apiFetch("/api/emails/check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ emails: entries.map(e => e.email) }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { results: EmailResult[] };
-      const entryByEmail = new Map(entries.map(e => [e.email.toLowerCase(), e]));
-      const enriched: SmtpRowResult[] = (data.results ?? []).map((row, idx) => {
-        const entry = entryByEmail.get(row.email.toLowerCase()) ?? entries[idx];
-        return {
-          ...row,
-          series: entry?.series ?? idx + 1,
-          password: entry?.password,
-          totpSecret: entry?.totp,
-        };
-      });
-      setResults(enriched);
-      getStatsMutation.mutate({ data: { results: data.results } }, { onSuccess: setStats });
+      for (let offset = 0; offset < entries.length; offset += SMTP_CHUNK_SIZE) {
+        if (abort.signal.aborted) break;
+
+        const chunkEntries = entries.slice(offset, offset + SMTP_CHUNK_SIZE);
+        const res = await apiFetch("/api/emails/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ emails: chunkEntries.map(e => e.email) }),
+          signal: abort.signal,
+          timeoutMs: 120_000,
+        });
+        if (!res.ok) {
+          const errBody = await res.text().catch(() => "");
+          throw new Error(errBody.slice(0, 120) || `HTTP ${res.status}`);
+        }
+        const data = await res.json() as { results: EmailResult[] };
+        const batch = data.results ?? [];
+        allRaw.push(...batch);
+
+        const enriched = enrichSmtpResults(batch, chunkEntries);
+        setResults(prev => [...prev, ...enriched].sort((a, b) => a.series - b.series));
+        setStats(smtpStatsFromResults(allRaw));
+
+        const done = Math.min(offset + chunkEntries.length, entries.length);
+        setProgress(Math.round((done / entries.length) * 100));
+        setProgressLabel(`${done} / ${entries.length} checked`);
+      }
       setProgress(100);
-    } catch {
-      setProgress(0);
+      setProgressLabel(`${entries.length} / ${entries.length} done`);
+    } catch (e) {
+      if (abort.signal.aborted) {
+        setCheckError("Scan cancel / clear ho gaya");
+      } else {
+        const msg = e instanceof Error ? e.message : "SMTP scan failed";
+        setCheckError(msg);
+        if (allRaw.length > 0) {
+          setStats(smtpStatsFromResults(allRaw));
+        }
+      }
     } finally {
-      clearInterval(iv);
+      if (checkAbortRef.current === abort) checkAbortRef.current = null;
       setIsChecking(false);
     }
   };
@@ -236,9 +323,17 @@ function SmtpChecker() {
         ...(c.totp ? { totp: c.totp } : {}),
       }));
       entriesRef.current = entries;
-      setInputText(formatSmtpPayloadWithSeries(entries));
+      setInputText(
+        entries
+          .map(entry => {
+            const payload = [entry.email, entry.password, entry.totp].filter(Boolean).join(":");
+            return payload;
+          })
+          .join("\n"),
+      );
       setUploadedFileName(file.name);
       setUploadError("");
+      setCheckError("");
     } catch (error) {
       setUploadError(error instanceof Error ? error.message : "File read nahi ho payi");
       setUploadedFileName(null);
@@ -284,13 +379,21 @@ function SmtpChecker() {
             <CardTitle className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Target Payload</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <Textarea
-              placeholder={"email@gmail.com:password:2FA_SECRET\nya sirf email@gmail.com"}
-              className="min-h-[240px] resize-y bg-background/50 font-mono text-sm leading-relaxed"
+            <NumberedPayloadEditor
               value={inputText}
-              onChange={e => { setInputText(e.target.value); setUploadError(""); }}
+              onChange={v => {
+                setInputText(v);
+                setUploadError("");
+                setCheckError("");
+              }}
               disabled={isChecking}
+              placeholder={"email@gmail.com:password:2FA_SECRET\nya sirf email@gmail.com\npaste karo — har line ka number left mein dikhega"}
             />
+            <p className="text-[10px] text-muted-foreground/80 font-mono leading-relaxed flex flex-wrap gap-x-3 gap-y-1">
+              <span>Lines: <strong className="text-foreground/90">{lineCount}</strong></span>
+              <span>Valid entries: <strong className="text-primary">{validLineCount}</strong></span>
+              <span>Max/scan: {SMTP_MAX_ENTRIES}</span>
+            </p>
             <p className="text-[10px] text-muted-foreground/80 font-mono leading-relaxed">
               SMTP check <span className="text-primary">sirf Gmail address</span> se hota hai — password kabhi use nahi hota.
               Excel se upload karo to pass/2FA sirf <span className="text-green-400/80">valid export</span> ke liye save honge.
@@ -326,10 +429,26 @@ function SmtpChecker() {
             {uploadError && (
               <p className="text-[11px] font-mono text-red-400/90">{uploadError}</p>
             )}
-            <Button className="w-full font-mono font-medium tracking-wide" size="lg"
-              onClick={handleCheck} disabled={isChecking || !inputText.trim()}>
-              {isChecking ? "VERIFYING..." : "INITIATE SCAN"}
-            </Button>
+            {checkError && (
+              <p className="text-[11px] font-mono text-red-400/90">{checkError}</p>
+            )}
+            <div className="flex gap-2">
+              <Button className="flex-1 font-mono font-medium tracking-wide" size="lg"
+                onClick={handleCheck} disabled={isChecking || validLineCount === 0}>
+                {isChecking ? "VERIFYING..." : "INITIATE SCAN"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                className="font-mono shrink-0"
+                onClick={handleClear}
+                disabled={!isChecking && !inputText.trim() && results.length === 0}
+                title="Input + results clear (running scan ko bhi rokta hai)"
+              >
+                <Trash2 className="w-4 h-4" />
+              </Button>
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -347,7 +466,8 @@ function SmtpChecker() {
         {isChecking && (
           <div className="space-y-2">
             <div className="flex justify-between text-xs font-mono text-muted-foreground uppercase tracking-wider">
-              <span>Establishing SMTP Handshakes...</span><span>{progress}%</span>
+              <span>SMTP scan — results live update ho rahe hain</span>
+              <span>{progressLabel || `${progress}%`}</span>
             </div>
             <Progress value={progress} className="h-1 bg-border" />
           </div>

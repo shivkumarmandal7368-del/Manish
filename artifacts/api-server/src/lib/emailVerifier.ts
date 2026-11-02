@@ -14,7 +14,8 @@ export interface EmailResult {
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
 const GMAIL_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
-const SMTP_TIMEOUT_MS = 8000;
+const SMTP_TIMEOUT_MS = 7000;
+const VERIFY_CONCURRENCY = 8;
 const FROM_ADDRESS = "check@verify.local";
 
 function parseEmail(email: string): { local: string; domain: string } | null {
@@ -205,7 +206,10 @@ function classifySmtpResponse(
   };
 }
 
-async function verifySingleEmail(email: string): Promise<EmailResult> {
+async function verifySingleEmail(
+  email: string,
+  mxCache?: Map<string, string[]>,
+): Promise<EmailResult> {
   const parsed = parseEmail(email);
   if (!parsed) {
     return {
@@ -219,7 +223,15 @@ async function verifySingleEmail(email: string): Promise<EmailResult> {
 
   const { domain } = parsed;
   const isGmail = GMAIL_DOMAINS.has(domain);
-  const mxHosts = await getMxHosts(domain);
+  let mxHosts: string[];
+  if (mxCache?.has(domain)) {
+    mxHosts = mxCache.get(domain)!;
+  } else {
+    mxHosts = isGmail
+      ? ["gmail-smtp-in.l.google.com"]
+      : await getMxHosts(domain);
+    mxCache?.set(domain, mxHosts);
+  }
 
   if (mxHosts.length === 0) {
     return {
@@ -279,23 +291,43 @@ async function verifySingleEmail(email: string): Promise<EmailResult> {
   };
 }
 
-export async function verifyEmails(emails: string[]): Promise<EmailResult[]> {
-  const BATCH_SIZE = 3;
-  const results: EmailResult[] = [];
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
 
-  for (let i = 0; i < emails.length; i += BATCH_SIZE) {
-    const batch = emails.slice(i, i + BATCH_SIZE);
-    const batchResults = await Promise.all(
-      batch.map((raw) => verifySingleEmail(raw.trim()).catch(() => ({
-        email: raw.trim(),
+  const worker = async () => {
+    while (true) {
+      const i = nextIndex;
+      nextIndex += 1;
+      if (i >= items.length) break;
+      results[i] = await mapper(items[i]!, i);
+    }
+  };
+
+  const workers = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  return results;
+}
+
+export async function verifyEmails(emails: string[]): Promise<EmailResult[]> {
+  const mxCache = new Map<string, string[]>();
+  const trimmed = emails.map(e => e.trim()).filter(Boolean);
+
+  return mapWithConcurrency(trimmed, VERIFY_CONCURRENCY, async (raw) => {
+    try {
+      return await verifySingleEmail(raw, mxCache);
+    } catch {
+      return {
+        email: raw,
         status: "unknown" as EmailStatus,
         reason: "Verification error",
         isGmail: false,
         smtpCode: null,
-      }))),
-    );
-    results.push(...batchResults);
-  }
-
-  return results;
+      };
+    }
+  });
 }
