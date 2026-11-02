@@ -61,6 +61,8 @@ export function TelegramToExcel() {
   const [apiParserVersion, setApiParserVersion] = useState<number | null>(null);
   const [runSyncAfterLogin, setRunSyncAfterLogin] = useState(false);
   const syncFnRef = useRef<() => Promise<void>>(async () => {});
+  /** Last finished sync stays phase=done. Ignore that until this click actually sees active=true. */
+  const sawActiveThisRun = useRef(false);
 
   const checkApiOnline = useCallback(async () => {
     const reachable = await isApiReachable();
@@ -122,6 +124,7 @@ export function TelegramToExcel() {
       }>(progressRes);
       setSyncProgress(progress);
       if (progress.active) {
+        sawActiveThisRun.current = true;
         const total = progress.excelRowCount ?? statusData.excelRowCount ?? 0;
         const run = progress.appendedThisRun ?? 0;
         const taskLine =
@@ -132,7 +135,11 @@ export function TelegramToExcel() {
           progress.message ??
             `Sync chal raha hai — Excel ${total} rows (+${run} is run)${taskLine}`,
         );
-      } else if (progress.phase === "done" || progress.phase === "error") {
+      } else if (
+        sawActiveThisRun.current
+        && (progress.phase === "done" || progress.phase === "error")
+      ) {
+        sawActiveThisRun.current = false;
         setSyncing(false);
       }
       await fetchServerLogs();
@@ -202,6 +209,7 @@ export function TelegramToExcel() {
         const res = await apiFetch("/api/telegram/sync/progress", { timeoutMs: 10_000 });
         const progress = await parseApiJson<{ active?: boolean }>(res);
         if (progress.active) {
+          sawActiveThisRun.current = true;
           setSyncing(true);
           void pollLiveSync();
         }
@@ -380,6 +388,7 @@ export function TelegramToExcel() {
       pushLog(setUiLogs, "SYNC blocked — parserV OLD");
       return;
     }
+    sawActiveThisRun.current = false;
     setSyncing(true);
     setError("");
     setInfo("Sync shuru — rows live dikhengi...");
@@ -750,9 +759,11 @@ export function TelegramToExcel() {
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}
         {info && <p className="text-sm font-mono text-green-400/90">{info}</p>}
-        {syncing && syncProgress?.active && (
+        {syncing && (
           <p className="text-xs font-mono text-primary/90 animate-pulse">
-            Live: {syncProgress.message ?? "Sync chal raha hai..."}
+            Live: {syncProgress?.active
+              ? (syncProgress.message ?? "Sync chal raha hai...")
+              : "SYNCING... server se progress aa raha hai"}
           </p>
         )}
         {status?.lastError && <p className="text-xs font-mono text-amber-400/80">Last: {status.lastError}</p>}
