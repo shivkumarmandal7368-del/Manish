@@ -705,55 +705,62 @@ export function TelegramToExcel() {
           >
             {syncing ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />SYNCING...</> : <><RefreshCw className="w-4 h-4 mr-2" />SYNC MESSAGES</>}
           </Button>
-          <Button variant="outline" onClick={downloadExcel} disabled={rowCount === 0} className="font-mono">
-            <Download className="w-4 h-4 mr-2" />DOWNLOAD EXCEL ({rowCount})
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => void resetScan()} className="font-mono text-xs text-amber-400" title="Sirf Telegram sheet — Live/Invalid nahi mitega">
-            Reset Telegram download
+          <Button variant="outline" onClick={downloadExcel} disabled={rowCount === 0 && smtpLive === 0 && smtpInvalid === 0} className="font-mono">
+            <Download className="w-4 h-4 mr-2" />DOWNLOAD EXCEL
           </Button>
           <Button variant="ghost" size="sm" onClick={() => void refreshStatus()} className="font-mono text-xs">
             Refresh
           </Button>
         </div>
 
-        <p className="text-[10px] font-mono text-muted-foreground leading-relaxed border border-border/50 rounded p-2 bg-card/30">
-          Login complete → auto <strong>SYNC</strong> → auto <strong>SMTP</strong> (Live = mailbox OK, baaki Invalid).
-          Excel: sheets <strong>Telegram</strong> + cumulative <strong>Live</strong> / <strong>Invalid</strong>.
-          <strong> Reset scan</strong> = sirf Telegram download khali; Live/Invalid total same rehte hain.
-        </p>
-
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Card className="border-border bg-card/50">
-            <CardContent className="p-4">
-              <p className="text-[10px] font-mono uppercase text-muted-foreground">Telegram rows</p>
-              <p className="text-2xl font-mono text-foreground">{rowCount}</p>
+            <CardContent className="p-4 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Telegram download</p>
+                <p className="text-3xl font-mono leading-none mt-1">{rowCount}</p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                className="font-mono text-xs shrink-0"
+                onClick={() => void resetScan()}
+                title="Sirf is session ki Telegram sheet khali — Live/Invalid total same rahega"
+              >
+                Reset
+              </Button>
             </CardContent>
           </Card>
-          <Card className="border-green-500/30 bg-green-500/5">
-            <CardContent className="p-4 flex flex-col gap-1">
-              <p className="text-[10px] font-mono uppercase text-green-400/80 flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" /> LIVE (Valid)
-              </p>
-              <p className="text-2xl font-mono text-green-400">{smtpLive}</p>
+
+          <Card className="border-border bg-card/50">
+            <CardContent className="p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">SMTP result</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="font-mono text-xs h-7"
+                  onClick={() => void resetSmtpTotals()}
+                  title="Live aur Invalid dono zero"
+                >
+                  Reset
+                </Button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-md border border-green-500/30 bg-green-500/5 px-3 py-2">
+                  <p className="text-[10px] font-mono uppercase text-green-400/90 flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3" /> Live
+                  </p>
+                  <p className="text-2xl font-mono text-green-400 leading-none mt-1">{smtpLive}</p>
+                </div>
+                <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2">
+                  <p className="text-[10px] font-mono uppercase text-red-400/90 flex items-center gap-1">
+                    <XCircle className="w-3 h-3" /> Invalid
+                  </p>
+                  <p className="text-2xl font-mono text-red-400 leading-none mt-1">{smtpInvalid}</p>
+                </div>
+              </div>
             </CardContent>
-          </Card>
-          <Card className="border-red-500/30 bg-red-500/5">
-            <CardContent className="p-4 flex flex-col gap-1">
-              <p className="text-[10px] font-mono uppercase text-red-400/80 flex items-center gap-1">
-                <XCircle className="w-3 h-3" /> INVALID
-              </p>
-              <p className="text-2xl font-mono text-red-400">{smtpInvalid}</p>
-            </CardContent>
-          </Card>
-          <Card className="border-border bg-card/50 flex flex-col justify-center p-3">
-            <Button
-              variant="outline"
-              size="sm"
-              className="font-mono text-xs border-amber-500/40 text-amber-400"
-              onClick={() => void resetSmtpTotals()}
-            >
-              Reset Live + Invalid
-            </Button>
           </Card>
         </div>
 
