@@ -6,6 +6,7 @@ import {
   verifyTelegramCode,
   verifyTelegramPassword,
   syncTelegramMessages,
+  getTelegramSyncProgress,
   logoutTelegram,
   resetTelegramScanPointer,
 } from "../lib/telegramService.js";
@@ -151,6 +152,10 @@ router.post("/telegram/auth/verify-password", async (req, res) => {
     await telegramLog("error", "auth", "2FA verify failed", message);
     res.status(400).json({ error: message });
   }
+});
+
+router.get("/telegram/sync/progress", (_req, res) => {
+  res.json(getTelegramSyncProgress());
 });
 
 router.post("/telegram/sync", async (req, res) => {
