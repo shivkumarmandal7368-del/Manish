@@ -8,11 +8,13 @@
 
 export interface EmailStats {
   total: number;
-  valid: number;
+  live: number;
+  verify: number;
   invalid: number;
   disabled: number;
   catchAll: number;
   unknown: number;
+  /** Percent of live + verify (good mailboxes) */
   validPercent: number;
   invalidPercent: number;
 }

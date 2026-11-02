@@ -1,5 +1,10 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import {
+  TELEGRAM_DEFAULT_API_HASH,
+  TELEGRAM_DEFAULT_API_ID,
+  TELEGRAM_DEFAULT_CHAT_TARGET,
+} from "./telegramConstants.js";
 import { TELEGRAM_DATA_DIR, TELEGRAM_PATHS } from "./telegramPaths.js";
 
 export type TelegramConfig = {
@@ -42,6 +47,14 @@ async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
   await writeFile(filePath, JSON.stringify(value, null, 2), "utf8");
 }
 
+export function getDefaultTelegramConfig(): TelegramConfig {
+  return {
+    apiId: TELEGRAM_DEFAULT_API_ID,
+    apiHash: TELEGRAM_DEFAULT_API_HASH,
+    chatTarget: TELEGRAM_DEFAULT_CHAT_TARGET,
+  };
+}
+
 export async function loadConfig(): Promise<TelegramConfig | null> {
   const data = await readJsonFile<Partial<TelegramConfig> | null>(TELEGRAM_PATHS.config, null);
   if (!data?.apiId || !data.apiHash || !data.chatTarget) return null;
@@ -51,6 +64,27 @@ export async function loadConfig(): Promise<TelegramConfig | null> {
     chatTarget: String(data.chatTarget),
     ...(data.phone ? { phone: String(data.phone) } : {}),
   };
+}
+
+/** Saved config on disk, else built-in defaults (same as Replit / Gmail Pay). */
+export async function resolveTelegramConfig(): Promise<TelegramConfig> {
+  return (await loadConfig()) ?? getDefaultTelegramConfig();
+}
+
+/** Persist defaults on first use so SEND CODE works with phone only. */
+export async function ensureTelegramSetup(): Promise<TelegramConfig> {
+  const existing = await loadConfig();
+  if (existing) return existing;
+
+  const config = getDefaultTelegramConfig();
+  await saveConfig(config);
+
+  const auth = await loadAuthState();
+  if (auth.step === "needs_config") {
+    await saveAuthState({ step: "needs_phone", lastError: undefined });
+  }
+
+  return config;
 }
 
 export async function saveConfig(config: TelegramConfig): Promise<void> {
@@ -96,6 +130,23 @@ export async function appendProcessedIds(ids: number[]): Promise<void> {
   const current = await loadProcessedIds();
   for (const id of ids) current.add(id);
   await writeJsonFile(TELEGRAM_PATHS.processedIds, [...current].sort((a, b) => a - b));
+}
+
+/** Sync ke dauran memory mein IDs — end/flush par ek baar disk. */
+export type ProcessedIdsSession = Set<number>;
+
+export async function openProcessedIdsSession(): Promise<ProcessedIdsSession> {
+  return loadProcessedIds();
+}
+
+export function mergeProcessedIds(session: ProcessedIdsSession, ids: number[]): void {
+  for (const id of ids) {
+    if (Number.isFinite(id)) session.add(id);
+  }
+}
+
+export async function flushProcessedIdsSession(session: ProcessedIdsSession): Promise<void> {
+  await writeJsonFile(TELEGRAM_PATHS.processedIds, [...session].sort((a, b) => a - b));
 }
 
 export async function clearProcessedIds(): Promise<void> {

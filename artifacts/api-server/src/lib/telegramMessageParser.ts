@@ -1,5 +1,8 @@
 import type { TelegramExcelRow } from "./telegramExcel.js";
 import { getTelegramUtils } from "./telegramLoader.js";
+import { extractTwoFaFromImage, type TelegramOcrSession } from "./telegramOcr.js";
+import { mapWithConcurrency } from "./mapWithConcurrency.js";
+import { TELEGRAM_SYNC_TASK_CONCURRENCY } from "./telegramSyncConfig.js";
 
 export type TelegramMessageItem = {
   id: number;
@@ -267,14 +270,13 @@ export function analyzeTaskItems(
 async function extractTwoFaForBlock(
   block: TaskBlock,
   downloadImage: ImageDownloader,
+  ocr?: TelegramOcrSession,
 ): Promise<string | null> {
-  const { extractTwoFaFromQrImage } = await import("./telegramQr.js");
-
   const qrIds = pickQrPhotoIdsToScan(block);
   for (const msgId of qrIds) {
     const buffer = await downloadImage(msgId);
     if (!buffer) continue;
-    const secret = await extractTwoFaFromQrImage(buffer);
+    const secret = await extractTwoFaFromImage(buffer, ocr);
     if (secret) return secret;
   }
 
@@ -284,6 +286,7 @@ async function extractTwoFaForBlock(
 async function blockToRow(
   block: TaskBlock,
   downloadImage: ImageDownloader,
+  ocr?: TelegramOcrSession,
 ): Promise<TelegramExcelRow | null> {
   const combined = block.textParts.join("\n");
   const fields = parseFieldsFromText(combined);
@@ -291,7 +294,7 @@ async function blockToRow(
   if (!fields.email || !fields.password) return null;
   if (block.qrPhotoIds.length === 0) return null;
 
-  const twoFa = await extractTwoFaForBlock(block, downloadImage);
+  const twoFa = await extractTwoFaForBlock(block, downloadImage, ocr);
   if (!twoFa) return null;
 
   return {
@@ -311,6 +314,11 @@ export type ParseTaskResult = {
   tasksRemaining: number;
 };
 
+type BlockParseOutcome =
+  | { kind: "duplicate"; block: TaskBlock }
+  | { kind: "incomplete"; block: TaskBlock }
+  | { kind: "row"; block: TaskBlock; row: TelegramExcelRow };
+
 export async function parseTaskMessages(
   messages: TelegramMessageItem[],
   processedIds: Set<number>,
@@ -318,6 +326,9 @@ export async function parseTaskMessages(
   onProgress?: (done: number, total: number) => void,
   knownEmails?: Set<string>,
   maxTasksPerRun = 100,
+  onRowParsed?: (row: TelegramExcelRow) => void | Promise<void>,
+  ocr?: TelegramOcrSession,
+  taskConcurrency = TELEGRAM_SYNC_TASK_CONCURRENCY,
 ): Promise<ParseTaskResult> {
   const allBlocks = splitBlocks(messages);
   const pendingBlocks = allBlocks.filter(b => {
@@ -333,27 +344,42 @@ export async function parseTaskMessages(
   const rows: TelegramExcelRow[] = [];
   const skippedDuplicateMessageIds: number[] = [];
   let incompleteBlocks = 0;
-  let done = 0;
 
+  const preDup: TaskBlock[] = [];
   for (const block of blocks) {
     const fields = parseFieldsFromText(block.textParts.join("\n"));
     const email = fields.email?.toLowerCase();
     if (email && seenEmails.has(email)) {
       skippedDuplicateMessageIds.push(...block.messageIds);
-      done += 1;
-      onProgress?.(done, blocks.length);
       continue;
     }
+    if (email) seenEmails.add(email);
+    preDup.push(block);
+  }
 
-    const row = await blockToRow(block, downloadImage);
-    if (row) {
-      rows.push(row);
-      seenEmails.add(row.email.toLowerCase());
-    } else {
-      incompleteBlocks += 1;
+  let progressDone = blocks.length - preDup.length;
+  onProgress?.(progressDone, blocks.length);
+
+  const parsed = await mapWithConcurrency(preDup, taskConcurrency, async (block) => {
+    try {
+      const row = await blockToRow(block, downloadImage, ocr);
+      if (!row) return { kind: "incomplete", block } satisfies BlockParseOutcome;
+      return { kind: "row", block, row } satisfies BlockParseOutcome;
+    } finally {
+      progressDone += 1;
+      onProgress?.(progressDone, blocks.length);
     }
-    done += 1;
-    onProgress?.(done, blocks.length);
+  });
+
+  parsed.sort((a, b) => a.block.taskMessageId - b.block.taskMessageId);
+
+  for (const outcome of parsed) {
+    if (outcome.kind === "incomplete") {
+      incompleteBlocks += 1;
+      continue;
+    }
+    rows.push(outcome.row);
+    await onRowParsed?.(outcome.row);
   }
 
   return {

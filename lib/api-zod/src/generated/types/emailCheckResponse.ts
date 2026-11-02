@@ -10,7 +10,8 @@ import type { EmailResult } from './emailResult';
 export interface EmailCheckResponse {
   results: EmailResult[];
   total: number;
-  valid: number;
+  live: number;
+  verify: number;
   invalid: number;
   disabled: number;
   catchAll: number;

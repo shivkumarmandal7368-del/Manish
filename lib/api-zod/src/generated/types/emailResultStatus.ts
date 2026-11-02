@@ -7,13 +7,14 @@
  */
 
 /**
- * valid = mailbox exists; invalid = mailbox doesn't exist; disabled = account exists but is disabled/inactive; catch_all = domain accepts all; unknown = couldn't determine
+ * live = mailbox exists; verify = Gmail asks phone/number verification; invalid = mailbox doesn't exist; disabled = account disabled/inactive; catch_all = domain accepts all; unknown = couldn't determine
  */
 export type EmailResultStatus = typeof EmailResultStatus[keyof typeof EmailResultStatus];
 
 
 export const EmailResultStatus = {
-  valid: 'valid',
+  live: 'live',
+  verify: 'verify',
   invalid: 'invalid',
   disabled: 'disabled',
   catch_all: 'catch_all',
