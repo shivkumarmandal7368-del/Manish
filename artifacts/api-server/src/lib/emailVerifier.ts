@@ -2,7 +2,7 @@ import dns from "dns/promises";
 import net from "net";
 import tls from "tls";
 
-export type EmailStatus = "valid" | "invalid" | "disabled" | "catch_all" | "unknown";
+export type EmailStatus = "live" | "verify" | "invalid" | "disabled" | "catch_all" | "unknown";
 
 export interface EmailResult {
   email: string;
@@ -148,6 +148,27 @@ async function smtpRcptVerify(
   }
 }
 
+function isGmailPhoneVerifySignal(message: string): boolean {
+  const lower = message.toLowerCase();
+  return [
+    "verify your info",
+    "verify phone",
+    "phone number",
+    "phone verification",
+    "device verification",
+    "verify it's you",
+    "verify that it's you",
+    "verification required",
+    "confirm your identity",
+    "unusual activity",
+    "security challenge",
+    "add a phone",
+    "recovery phone",
+    "choose a way to verify",
+    "do a device check",
+  ].some(h => lower.includes(h));
+}
+
 function classifySmtpResponse(
   email: string,
   isGmail: boolean,
@@ -157,8 +178,18 @@ function classifySmtpResponse(
   if (code === 250 || code === 251) {
     return {
       email,
-      status: "valid",
-      reason: isGmail ? "Gmail mailbox exists" : "Mailbox exists",
+      status: "live",
+      reason: isGmail ? "Gmail mailbox live" : "Mailbox exists",
+      isGmail,
+      smtpCode: code,
+    };
+  }
+
+  if (isGmail && isGmailPhoneVerifySignal(message)) {
+    return {
+      email,
+      status: "verify",
+      reason: "Gmail phone/number verification required",
       isGmail,
       smtpCode: code,
     };
@@ -184,6 +215,15 @@ function classifySmtpResponse(
   }
 
   if (code === 421 || code === 450 || code === 451 || code === 452) {
+    if (isGmail && isGmailPhoneVerifySignal(message)) {
+      return {
+        email,
+        status: "verify",
+        reason: "Gmail phone/number verification required",
+        isGmail,
+        smtpCode: code,
+      };
+    }
     return {
       email,
       status: "unknown",
@@ -252,7 +292,7 @@ async function verifySingleEmail(
       lastCode = code;
       const verdict = classifySmtpResponse(email, isGmail, code, message);
 
-      if (verdict.status === "valid" && !isGmail) {
+      if (verdict.status === "live" && !isGmail) {
         const randomEmail = `no-reply-verify-xqz9k2@${domain}`;
         try {
           const { code: catchCode } = await smtpRcptVerify(host, randomEmail, 5000);
@@ -270,7 +310,12 @@ async function verifySingleEmail(
         }
       }
 
-      if (verdict.status === "valid" || verdict.status === "invalid" || verdict.status === "disabled") {
+      if (
+        verdict.status === "live"
+        || verdict.status === "verify"
+        || verdict.status === "invalid"
+        || verdict.status === "disabled"
+      ) {
         return verdict;
       }
 

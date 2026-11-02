@@ -101,8 +101,7 @@ import {
   Lock, MailCheck, MailX, RefreshCw, Globe, Loader2, Trash2, PauseCircle, PlayCircle, Zap, Copy, Upload, MessageSquare, Wallet
 } from "lucide-react"
 
-type SmtpFilter = "all" | "verify" | "valid" | "invalid" | "disabled" | "catch_all" | "unknown";
-type SmtpDisplayCategory = EmailResult["status"] | "verify";
+type SmtpFilter = "all" | "live" | "verify" | "invalid" | "disabled" | "catch_all" | "unknown";
 type Mode = "smtp" | "login" | "browser" | "app_password" | "telegram" | "gmail_pay";
 type LoginList = "opened" | "not_opened" | "delete" | "unknown" | "fingerprint";
 
@@ -173,31 +172,21 @@ type SmtpRowResult = EmailResult & {
 const SMTP_MAX_ENTRIES = 500;
 const SMTP_CHUNK_SIZE = 35;
 
-type SmtpUiStats = EmailStats & { verify: number };
-
-/** SMTP valid + full creds (gmail/pass/2fa) → VERIFY tab (IMAP/Browser jaisa). */
-function smtpDisplayCategory(row: SmtpRowResult): SmtpDisplayCategory {
-  if (row.status === "valid" && row.password?.trim() && row.totpSecret?.trim()) {
-    return "verify";
-  }
-  return row.status;
-}
-
-function smtpStatsFromSmtpRows(rows: SmtpRowResult[]): SmtpUiStats {
+function smtpStatsFromSmtpRows(rows: SmtpRowResult[]): EmailStats {
   const total = rows.length;
+  let live = 0;
   let verify = 0;
-  let valid = 0;
   let invalid = 0;
   let disabled = 0;
   let catchAll = 0;
   let unknown = 0;
   for (const row of rows) {
-    switch (smtpDisplayCategory(row)) {
+    switch (row.status) {
+      case "live":
+        live += 1;
+        break;
       case "verify":
         verify += 1;
-        break;
-      case "valid":
-        valid += 1;
         break;
       case "invalid":
         invalid += 1;
@@ -212,10 +201,10 @@ function smtpStatsFromSmtpRows(rows: SmtpRowResult[]): SmtpUiStats {
         unknown += 1;
     }
   }
-  const good = valid + verify;
+  const good = live + verify;
   return {
     total,
-    valid,
+    live,
     verify,
     invalid,
     disabled,
@@ -228,7 +217,7 @@ function smtpStatsFromSmtpRows(rows: SmtpRowResult[]): SmtpUiStats {
 
 function smtpRowMatchesFilter(row: SmtpRowResult, filter: SmtpFilter): boolean {
   if (filter === "all") return true;
-  return smtpDisplayCategory(row) === filter;
+  return row.status === filter;
 }
 
 function enrichSmtpResults(batch: EmailResult[], chunkEntries: SmtpEntry[]): SmtpRowResult[] {
@@ -246,9 +235,9 @@ function enrichSmtpResults(batch: EmailResult[], chunkEntries: SmtpEntry[]): Smt
   });
 }
 
-const SMTP_EXPORT_SHEETS: { category: SmtpDisplayCategory; sheetName: string }[] = [
+const SMTP_EXPORT_SHEETS: { category: EmailResult["status"]; sheetName: string }[] = [
+  { category: "live", sheetName: "Live" },
   { category: "verify", sheetName: "Verify" },
-  { category: "valid", sheetName: "Valid" },
   { category: "invalid", sheetName: "Invalid" },
   { category: "disabled", sheetName: "Disabled" },
   { category: "catch_all", sheetName: "Catch-all" },
@@ -266,7 +255,7 @@ function downloadSmtpWorkbookByStatus(allResults: SmtpRowResult[]) {
 
   for (const { category, sheetName } of SMTP_EXPORT_SHEETS) {
     const rows = allResults
-      .filter(r => smtpDisplayCategory(r) === category)
+      .filter(r => r.status === category)
       .sort((a, b) => a.series - b.series);
     if (rows.length === 0) continue;
     const worksheet = XLSX.utils.aoa_to_sheet([headers, ...smtpCredentialExportRows(rows)]);
@@ -286,7 +275,7 @@ function downloadSmtpWorkbookByStatus(allResults: SmtpRowResult[]) {
 function SmtpChecker() {
   const [inputText, setInputText] = useState("");
   const [results, setResults] = useState<SmtpRowResult[]>([]);
-  const [stats, setStats] = useState<SmtpUiStats | null>(null);
+  const [stats, setStats] = useState<EmailStats | null>(null);
   const [filter, setFilter] = useState<SmtpFilter>("all");
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState("");
@@ -425,7 +414,7 @@ function SmtpChecker() {
         .sort((a, b) => a.series - b.series)
         .map(r => {
           const cred = [r.email, r.password ?? "", r.totpSecret ?? ""].filter((part, i) => i === 0 || part).join(":");
-          return `${r.series}:${cred}:${smtpDisplayCategory(r)}:${r.smtpCode || ""}:${r.reason || ""}`;
+          return `${r.series}:${cred}:${r.status}:${r.smtpCode || ""}:${r.reason || ""}`;
         })
         .join("\n"),
       `smtp_${filter}.txt`,
@@ -461,7 +450,8 @@ function SmtpChecker() {
             </p>
             <p className="text-[10px] text-muted-foreground/80 font-mono leading-relaxed">
               Sabse common: <span className="text-primary">Gmail [TAB] Pass [TAB] 2FA</span> (Excel se direct paste).
-              SMTP sirf mailbox check; pass/2FA export sheets mein <span className="text-green-400/80">same line se copy</span> (Valid / Invalid / Disabled alag sheets).
+              SMTP mailbox check — <span className="text-green-400/80">LIVE</span> = chalta mailbox;
+              <span className="text-yellow-400/90"> VERIFY</span> = Gmail number/phone verification maangta hai (SMTP signal).
             </p>
             <input
               ref={credentialFileRef}
@@ -521,8 +511,8 @@ function SmtpChecker() {
       <div className="lg:col-span-2 space-y-5">
         <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3">
           <StatCard title="TOTAL" value={stats?.total ?? 0} />
+          <StatCard title="LIVE" value={stats?.live ?? 0} trend="valid" icon={<CheckCircle2 className="w-4 h-4" />} />
           <StatCard title="VERIFY" value={stats?.verify ?? 0} trend="catchall" icon={<Smartphone className="w-4 h-4" />} />
-          <StatCard title="VALID" value={stats?.valid ?? 0} trend="valid" icon={<CheckCircle2 className="w-4 h-4" />} />
           <StatCard title="INVALID" value={stats?.invalid ?? 0} trend="invalid" icon={<XCircle className="w-4 h-4" />} />
           <StatCard title="DISABLED" value={(stats as any)?.disabled ?? 0} trend="disabled" icon={<ShieldAlert className="w-4 h-4" />} />
           <StatCard title="CATCH-ALL" value={stats?.catchAll ?? 0} trend="catchall" icon={<AlertTriangle className="w-4 h-4" />} />
@@ -542,7 +532,7 @@ function SmtpChecker() {
         <Card className="border-border bg-card/50 min-h-[360px] flex flex-col overflow-hidden">
           <div className="border-b border-border p-3 flex flex-wrap gap-2 items-center justify-between bg-card">
             <div className="flex flex-wrap gap-1">
-              {(["all","verify","valid","invalid","disabled","catch_all","unknown"] as SmtpFilter[]).map(f => (
+              {(["all","live","verify","invalid","disabled","catch_all","unknown"] as SmtpFilter[]).map(f => (
                 <FilterButton key={f} active={filter === f} onClick={() => setFilter(f)}>{f.replace("_"," ").toUpperCase()}</FilterButton>
               ))}
             </div>
@@ -2703,21 +2693,20 @@ function FilterButton({ active, children, onClick, className }: { active?: boole
 }
 
 function SmtpStatusBadge({ row }: { row: SmtpRowResult }) {
-  const category = smtpDisplayCategory(row);
-  if (category === "verify") {
+  return <StatusBadge status={row.status} />;
+}
+
+function StatusBadge({ status }: { status: EmailResult["status"] | "disabled" }) {
+  if (status === "disabled") return <Badge variant="outline" className="uppercase font-mono tracking-wider text-[10px] py-0 border-orange-500/50 text-orange-400 bg-orange-400/10">DISABLED</Badge>;
+  if (status === "verify") {
     return (
       <Badge variant="outline" className="uppercase font-mono tracking-wider text-[10px] py-0 flex items-center gap-1 w-fit border-yellow-500/50 text-yellow-400 bg-yellow-400/10">
         <Smartphone className="w-3 h-3" />VERIFY
       </Badge>
     );
   }
-  return <StatusBadge status={category} />;
-}
-
-function StatusBadge({ status }: { status: EmailResult["status"] | "disabled" }) {
-  if (status === "disabled") return <Badge variant="outline" className="uppercase font-mono tracking-wider text-[10px] py-0 border-orange-500/50 text-orange-400 bg-orange-400/10">DISABLED</Badge>;
   const props = {
-    valid: { variant: "valid", label: "VALID" },
+    live: { variant: "valid", label: "LIVE" },
     invalid: { variant: "invalid", label: "INVALID" },
     catch_all: { variant: "catchall", label: "CATCH-ALL" },
     unknown: { variant: "unknown", label: "UNKNOWN" },
