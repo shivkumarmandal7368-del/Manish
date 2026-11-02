@@ -15,8 +15,55 @@ export interface EmailResult {
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
 const GMAIL_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
 const SMTP_TIMEOUT_MS = 7000;
-const VERIFY_CONCURRENCY = 8;
+const GMAIL_SMTP_TIMEOUT_MS = 14_000;
+const GMAIL_SMTP_CONNECT_MS = 8_000;
+const GMAIL_SMTP_MAX_PARALLEL = 3;
+const GMAIL_SMTP_MAX_ATTEMPTS = 3;
+const VERIFY_CONCURRENCY = 6;
 const FROM_ADDRESS = "check@verify.local";
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/** Google rate-limits parallel RCPT probes from one IP — queue Gmail SMTP checks. */
+let gmailSmtpInFlight = 0;
+const gmailSmtpWaiters: Array<() => void> = [];
+
+async function withGmailSmtpSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (gmailSmtpInFlight >= GMAIL_SMTP_MAX_PARALLEL) {
+    await new Promise<void>(resolve => gmailSmtpWaiters.push(resolve));
+  }
+  gmailSmtpInFlight += 1;
+  try {
+    return await fn();
+  } finally {
+    gmailSmtpInFlight -= 1;
+    const next = gmailSmtpWaiters.shift();
+    if (next) next();
+  }
+}
+
+function connectSmtp(host: string, connectTimeoutMs: number): Promise<net.Socket> {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect({ port: 25, host, family: 4 });
+    const timer = setTimeout(() => {
+      try { sock.destroy(); } catch {}
+      reject(new Error("SMTP connect timeout"));
+    }, connectTimeoutMs);
+
+    const done = (err?: Error) => {
+      clearTimeout(timer);
+      if (err) reject(err);
+    };
+
+    sock.once("connect", () => {
+      clearTimeout(timer);
+      resolve(sock);
+    });
+    sock.once("error", (err) => done(err));
+  });
+}
 
 function parseEmail(email: string): { local: string; domain: string } | null {
   const trimmed = email.trim().toLowerCase();
@@ -98,8 +145,9 @@ async function smtpRcptVerify(
   host: string,
   email: string,
   timeoutMs = SMTP_TIMEOUT_MS,
+  connectTimeoutMs = 6_000,
 ): Promise<{ code: number; message: string }> {
-  const sock = net.connect(25, host);
+  const sock = await connectSmtp(host, connectTimeoutMs);
 
   try {
     let reply = await readSmtpMultiline(sock, timeoutMs);
@@ -246,6 +294,34 @@ function classifySmtpResponse(
   };
 }
 
+function isRetryableSmtpError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return lower.includes("timeout") || lower.includes("econnreset") || lower.includes("econnrefused");
+}
+
+async function gmailSmtpRcptVerify(email: string): Promise<{ code: number; message: string }> {
+  const host = "gmail-smtp-in.l.google.com";
+  let lastError = "SMTP timeout";
+
+  for (let attempt = 0; attempt < GMAIL_SMTP_MAX_ATTEMPTS; attempt++) {
+    const perAttemptTimeout = GMAIL_SMTP_TIMEOUT_MS + attempt * 3_000;
+    try {
+      return await withGmailSmtpSlot(() =>
+        smtpRcptVerify(host, email, perAttemptTimeout, GMAIL_SMTP_CONNECT_MS),
+      );
+    } catch (err: unknown) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt < GMAIL_SMTP_MAX_ATTEMPTS - 1 && isRetryableSmtpError(lastError)) {
+        await sleep(500 * (attempt + 1));
+        continue;
+      }
+      throw err instanceof Error ? err : new Error(lastError);
+    }
+  }
+
+  throw new Error(lastError);
+}
+
 async function verifySingleEmail(
   email: string,
   mxCache?: Map<string, string[]>,
@@ -288,7 +364,9 @@ async function verifySingleEmail(
 
   for (const host of mxHosts) {
     try {
-      const { code, message } = await smtpRcptVerify(host, email);
+      const { code, message } = isGmail
+        ? await gmailSmtpRcptVerify(email)
+        : await smtpRcptVerify(host, email);
       lastCode = code;
       const verdict = classifySmtpResponse(email, isGmail, code, message);
 
