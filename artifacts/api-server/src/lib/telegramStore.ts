@@ -132,6 +132,23 @@ export async function appendProcessedIds(ids: number[]): Promise<void> {
   await writeJsonFile(TELEGRAM_PATHS.processedIds, [...current].sort((a, b) => a - b));
 }
 
+/** Sync ke dauran memory mein IDs — end/flush par ek baar disk. */
+export type ProcessedIdsSession = Set<number>;
+
+export async function openProcessedIdsSession(): Promise<ProcessedIdsSession> {
+  return loadProcessedIds();
+}
+
+export function mergeProcessedIds(session: ProcessedIdsSession, ids: number[]): void {
+  for (const id of ids) {
+    if (Number.isFinite(id)) session.add(id);
+  }
+}
+
+export async function flushProcessedIdsSession(session: ProcessedIdsSession): Promise<void> {
+  await writeJsonFile(TELEGRAM_PATHS.processedIds, [...session].sort((a, b) => a - b));
+}
+
 export async function clearProcessedIds(): Promise<void> {
   await writeJsonFile(TELEGRAM_PATHS.processedIds, []);
 }

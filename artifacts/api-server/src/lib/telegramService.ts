@@ -7,16 +7,32 @@ import {
   saveAuthState,
   loadProcessedIds,
   appendProcessedIds,
+  flushProcessedIdsSession,
+  mergeProcessedIds,
+  openProcessedIdsSession,
   clearProcessedIds,
   excelExists,
   clearSession,
   ensureTelegramSetup,
   type TelegramConfig,
 } from "./telegramStore.js";
-import { appendRowsToExcel, readExcelPreview, readExistingEmails } from "./telegramExcel.js";
+import {
+  appendRowToExcelSession,
+  excelSessionRowCount,
+  flushTelegramExcelSession,
+  openTelegramExcelSession,
+  readExcelPreview,
+} from "./telegramExcel.js";
 import { parseTaskMessages, toMessageItems, analyzeTaskItems, isTaskStartMessage, messageText } from "./telegramMessageParser.js";
 import { TELEGRAM_PARSER_VERSION } from "./telegramParserVersion.js";
-import { clampSyncLimit, clampTasksPerRun, TELEGRAM_SYNC_DEFAULT_LIMIT, TELEGRAM_SYNC_MAX_TASKS_PER_RUN } from "./telegramSyncConfig.js";
+import {
+  clampSyncLimit,
+  clampTasksPerRun,
+  TELEGRAM_SYNC_DEFAULT_LIMIT,
+  TELEGRAM_SYNC_FLUSH_EVERY_ROWS,
+  TELEGRAM_SYNC_MAX_TASKS_PER_RUN,
+} from "./telegramSyncConfig.js";
+import { TelegramOcrSession } from "./telegramOcr.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
 import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./telegramErrors.js";
 import { telegramLog } from "./telegramLogger.js";
@@ -474,37 +490,64 @@ async function syncTelegramMessagesInner(
 
     await telegramLog("info", "sync", "Parsing tasks + QR scan...", `blocks=${stats.pendingBlocks} maxPerRun=${maxTasksPerRun}`);
 
-    const existingEmails = await readExistingEmails();
-    const { rows, skippedDuplicateMessageIds, incompleteBlocks, pendingTotal, processedThisRun, tasksRemaining } = await parseTaskMessages(
-      items,
-      processedIds,
-      downloadImage,
-      async (done, total) => {
-        patchTelegramSyncProgress({
-          tasksDone: done,
-          tasksTotal: total,
-          message: `QR scan + Excel — ${done}/${total} tasks`,
-        });
-        if (done % 20 === 0 || done === total) {
-          await telegramLog("info", "sync", "Parse progress", `${done}/${total} blocks`);
-        }
-      },
-      existingEmails,
-      maxTasksPerRun,
-      async (row: TelegramExcelRow) => {
-        const added = await appendRowsToExcel([row]);
-        if (added > 0) {
-          appendedTotal += added;
-          await appendProcessedIds(row.messageIds);
-          const preview = await readExcelPreview(5);
+    const excelSession = await openTelegramExcelSession();
+    const processedSession = await openProcessedIdsSession();
+    const ocrSession = new TelegramOcrSession();
+    let rowsSinceFlush = 0;
+
+    const flushSyncCheckpoint = async (): Promise<void> => {
+      await flushTelegramExcelSession(excelSession);
+      await flushProcessedIdsSession(processedSession);
+      rowsSinceFlush = 0;
+      patchTelegramSyncProgress({
+        appendedThisRun: appendedTotal,
+        excelRowCount: excelSessionRowCount(excelSession),
+        message: `Excel mein ${excelSessionRowCount(excelSession)} rows (+${appendedTotal} is run)`,
+      });
+    };
+
+    let parseResult: Awaited<ReturnType<typeof parseTaskMessages>>;
+    try {
+      parseResult = await parseTaskMessages(
+        items,
+        processedIds,
+        downloadImage,
+        async (done, total) => {
           patchTelegramSyncProgress({
-            appendedThisRun: appendedTotal,
-            excelRowCount: preview.total,
-            message: `Excel mein ${preview.total} rows (+${appendedTotal} is run)`,
+            tasksDone: done,
+            tasksTotal: total,
+            message: `QR scan + Excel — ${done}/${total} tasks`,
           });
-        }
-      },
-    );
+          if (done % 40 === 0 || done === total) {
+            void telegramLog("info", "sync", "Parse progress", `${done}/${total} blocks`);
+          }
+        },
+        excelSession.emailSet,
+        maxTasksPerRun,
+        async (row: TelegramExcelRow) => {
+          if (appendRowToExcelSession(excelSession, row)) {
+            appendedTotal += 1;
+            mergeProcessedIds(processedSession, row.messageIds);
+            rowsSinceFlush += 1;
+            if (rowsSinceFlush >= TELEGRAM_SYNC_FLUSH_EVERY_ROWS) {
+              await flushSyncCheckpoint();
+            } else {
+              patchTelegramSyncProgress({
+                appendedThisRun: appendedTotal,
+                excelRowCount: excelSessionRowCount(excelSession),
+                message: `Excel mein ${excelSessionRowCount(excelSession)} rows (+${appendedTotal} is run)`,
+              });
+            }
+          }
+        },
+        ocrSession,
+      );
+    } finally {
+      await ocrSession.close();
+      await flushSyncCheckpoint();
+    }
+
+    const { rows, skippedDuplicateMessageIds, incompleteBlocks, pendingTotal, processedThisRun, tasksRemaining } = parseResult;
     const withTwoFa = rows.length;
 
     if (skippedDuplicateMessageIds.length > 0) {

@@ -377,7 +377,7 @@ export function TelegramToExcel() {
     setSyncing(true);
     setError("");
     setInfo("Sync shuru — rows live dikhengi...");
-    pushLog(setUiLogs, "SYNC... (max 100 tasks per run, ~3-5 min)");
+    pushLog(setUiLogs, "SYNC... (max 400 tasks/run, parallel QR + batched Excel)");
     void pollLiveSync();
 
     let syncOk = false;
@@ -385,7 +385,7 @@ export function TelegramToExcel() {
       const res = await apiFetch("/api/telegram/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ limit: 15000, maxTasks: 100 }),
+        body: JSON.stringify({ limit: 15000, maxTasks: 400 }),
         timeoutMs: 600_000,
       });
       const data = await parseApiJson<{
