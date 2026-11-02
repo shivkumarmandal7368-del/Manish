@@ -10,103 +10,122 @@ import { patchTelegramSyncProgress } from "./telegramSyncProgress.js";
 
 const SMTP_CHUNK = 35;
 
-export type TelegramSmtpTotals = {
-  liveTotal: number;
-  invalidTotal: number;
-  liveThisRun: number;
-  invalidThisRun: number;
+export type TelegramSmtpSnapshot = {
+  smtpValid: number;
+  smtpInvalid: number;
+  totalValid: number;
+  totalInvalid: number;
 };
 
-function ledgerEmails(data: TelegramWorkbookData): Set<string> {
+function emailsOf(rows: string[][]): Set<string> {
   const set = new Set<string>();
-  for (const row of [...data.live, ...data.invalid]) {
+  for (const row of rows) {
     const email = String(row[0] ?? "").toLowerCase();
     if (email) set.add(email);
   }
   return set;
 }
 
-export async function getTelegramSmtpTotals(): Promise<{ liveTotal: number; invalidTotal: number }> {
-  const wb = await readTelegramWorkbook();
-  return { liveTotal: wb.live.length, invalidTotal: wb.invalid.length };
+export function snapshotFromWorkbook(wb: TelegramWorkbookData): TelegramSmtpSnapshot {
+  return {
+    smtpValid: wb.smtpValid.length,
+    smtpInvalid: wb.smtpInvalid.length,
+    totalValid: wb.totalValid.length,
+    totalInvalid: wb.totalInvalid.length,
+  };
 }
 
-export async function clearTelegramSmtpResults(): Promise<void> {
-  const wb = await readTelegramWorkbook();
-  await writeTelegramWorkbook({ ...wb, live: [], invalid: [] });
-  await telegramLog("info", "smtp", "Live + Invalid sheets cleared");
+export async function getTelegramSmtpSnapshot(): Promise<TelegramSmtpSnapshot> {
+  return snapshotFromWorkbook(await readTelegramWorkbook());
 }
 
-/** SMTP sirf email se — live = valid mailbox, baaki sab Invalid bucket. */
+/** Sirf is telegram ke SMTP valid/invalid. Total ledger same rehta hai. */
+export async function clearTelegramSessionSmtp(): Promise<void> {
+  const wb = await readTelegramWorkbook();
+  wb.smtpValid = [];
+  wb.smtpInvalid = [];
+  await writeTelegramWorkbook(wb);
+  await telegramLog("info", "smtp", "SMTP check reset — is telegram ke valid/invalid clear");
+}
+
+/** Saare telegrams ka jama hua total. Current SMTP check same rehta hai. */
+export async function clearTelegramTotalResults(): Promise<void> {
+  const wb = await readTelegramWorkbook();
+  wb.totalValid = [];
+  wb.totalInvalid = [];
+  await writeTelegramWorkbook(wb);
+  await telegramLog("info", "smtp", "Total valid + total invalid reset");
+}
+
+/**
+ * Is sync ki rows SMTP check.
+ * SMTP panel = sirf yeh run.
+ * Total panel = purane totals + naye emails (duplicate email dubara add nahi).
+ */
 export async function runTelegramSmtpCheck(
   rows: TelegramExcelRow[],
-): Promise<TelegramSmtpTotals> {
+): Promise<TelegramSmtpSnapshot> {
   const wb = await readTelegramWorkbook();
-  const seen = ledgerEmails(wb);
+  const alreadyTotal = new Set([...emailsOf(wb.totalValid), ...emailsOf(wb.totalInvalid)]);
 
-  const toCheck = rows.filter(r => {
-    const email = r.email.toLowerCase();
-    return email && !seen.has(email);
-  });
+  const unique: TelegramExcelRow[] = [];
+  const seenRun = new Set<string>();
+  for (const row of rows) {
+    const email = row.email.toLowerCase();
+    if (!email || seenRun.has(email)) continue;
+    seenRun.add(email);
+    unique.push(row);
+  }
 
-  let liveThisRun = 0;
-  let invalidThisRun = 0;
+  wb.smtpValid = [];
+  wb.smtpInvalid = [];
 
-  if (toCheck.length === 0) {
-    return {
-      liveTotal: wb.live.length,
-      invalidTotal: wb.invalid.length,
-      liveThisRun: 0,
-      invalidThisRun: 0,
-    };
+  if (unique.length === 0) {
+    await writeTelegramWorkbook(wb);
+    return snapshotFromWorkbook(wb);
   }
 
   patchTelegramSyncProgress({
     phase: "smtp",
-    message: `SMTP check — 0/${toCheck.length} (Live / Invalid)`,
+    message: `SMTP check — 0/${unique.length}`,
   });
 
-  for (let offset = 0; offset < toCheck.length; offset += SMTP_CHUNK) {
-    const chunk = toCheck.slice(offset, offset + SMTP_CHUNK);
+  for (let offset = 0; offset < unique.length; offset += SMTP_CHUNK) {
+    const chunk = unique.slice(offset, offset + SMTP_CHUNK);
     const results = await verifyEmails(chunk.map(r => r.email));
 
     for (let i = 0; i < chunk.length; i++) {
       const cred = chunk[i]!;
       const verdict = results[i];
       const reason = verdict?.reason ?? "Unknown";
-      const row = [cred.email, cred.password, cred.twoFa, reason];
+      const line = [cred.email, cred.password, cred.twoFa, reason];
+      const email = cred.email.toLowerCase();
+      const valid = verdict?.status === "live";
 
-      if (verdict?.status === "live") {
-        wb.live.push(row);
-        liveThisRun += 1;
-        seen.add(cred.email.toLowerCase());
-      } else {
-        wb.invalid.push(row);
-        invalidThisRun += 1;
-        seen.add(cred.email.toLowerCase());
+      if (valid) wb.smtpValid.push(line);
+      else wb.smtpInvalid.push(line);
+
+      if (!alreadyTotal.has(email)) {
+        if (valid) wb.totalValid.push(line);
+        else wb.totalInvalid.push(line);
+        alreadyTotal.add(email);
       }
     }
 
-    const done = Math.min(offset + chunk.length, toCheck.length);
+    const done = Math.min(offset + chunk.length, unique.length);
     patchTelegramSyncProgress({
       phase: "smtp",
-      message: `SMTP check — ${done}/${toCheck.length} (Live +${liveThisRun}, Invalid +${invalidThisRun})`,
+      message: `SMTP check — ${done}/${unique.length} (Valid ${wb.smtpValid.length}, Invalid ${wb.smtpInvalid.length})`,
     });
   }
 
   await writeTelegramWorkbook(wb);
-
+  const snap = snapshotFromWorkbook(wb);
   await telegramLog(
     "info",
     "smtp",
     "SMTP check done",
-    `live+${liveThisRun} invalid+${invalidThisRun} totals=${wb.live.length}/${wb.invalid.length}`,
+    `session=${snap.smtpValid}/${snap.smtpInvalid} total=${snap.totalValid}/${snap.totalInvalid}`,
   );
-
-  return {
-    liveTotal: wb.live.length,
-    invalidTotal: wb.invalid.length,
-    liveThisRun,
-    invalidThisRun,
-  };
+  return snap;
 }

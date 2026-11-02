@@ -24,7 +24,7 @@ import {
   openTelegramExcelSession,
   readExcelPreview,
 } from "./telegramExcel.js";
-import { getTelegramSmtpTotals, runTelegramSmtpCheck } from "./telegramSmtpCheck.js";
+import { getTelegramSmtpSnapshot, runTelegramSmtpCheck } from "./telegramSmtpCheck.js";
 import { parseTaskMessages, toMessageItems, analyzeTaskItems, isTaskStartMessage, messageText } from "./telegramMessageParser.js";
 import { TELEGRAM_PARSER_VERSION } from "./telegramParserVersion.js";
 import {
@@ -131,7 +131,7 @@ export async function getTelegramStatus() {
     }
   }
   const processedCount = (await loadProcessedIds()).size;
-  const smtpTotals = await getTelegramSmtpTotals();
+  const smtpTotals = await getTelegramSmtpSnapshot();
 
   // Fast status — no live Telegram network call (prevents HTTP 500/timeouts on page load).
   const authorized = authState.step === "ready" && session.length > 0;
@@ -145,8 +145,10 @@ export async function getTelegramStatus() {
     phone: config?.phone ?? null,
     excelRowCount: preview.total,
     processedMessageCount: processedCount,
-    smtpLiveTotal: smtpTotals.liveTotal,
-    smtpInvalidTotal: smtpTotals.invalidTotal,
+    smtpValid: smtpTotals.smtpValid,
+    smtpInvalid: smtpTotals.smtpInvalid,
+    totalValid: smtpTotals.totalValid,
+    totalInvalid: smtpTotals.totalInvalid,
     recentRows: preview.rows,
     lastError: authState.lastError ?? null,
     hasSession: session.length > 0,
@@ -361,10 +363,10 @@ async function syncTelegramMessagesInner(
   tasksPerRun: number;
   pendingTasks: number;
   tasksRemaining: number;
-  smtpLiveThisRun: number;
-  smtpInvalidThisRun: number;
-  smtpLiveTotal: number;
-  smtpInvalidTotal: number;
+  smtpValid: number;
+  smtpInvalid: number;
+  totalValid: number;
+  totalInvalid: number;
 }> {
   beginTelegramSync();
   let appendedTotal = 0;
@@ -594,40 +596,31 @@ async function syncTelegramMessagesInner(
     const skippedDuplicates = skippedDuplicateMessageIds.length;
     const preview = await readExcelPreview(5);
 
-    let smtpLiveThisRun = 0;
-    let smtpInvalidThisRun = 0;
-    let smtpLiveTotal = 0;
-    let smtpInvalidTotal = 0;
+    let snap = await getTelegramSmtpSnapshot();
 
     if (rows.length > 0) {
       await telegramLog("info", "smtp", "Auto SMTP after sync", `rows=${rows.length}`);
-      const smtp = await runTelegramSmtpCheck(rows);
-      smtpLiveThisRun = smtp.liveThisRun;
-      smtpInvalidThisRun = smtp.invalidThisRun;
-      smtpLiveTotal = smtp.liveTotal;
-      smtpInvalidTotal = smtp.invalidTotal;
-    } else {
-      const totals = await getTelegramSmtpTotals();
-      smtpLiveTotal = totals.liveTotal;
-      smtpInvalidTotal = totals.invalidTotal;
+      snap = await runTelegramSmtpCheck(rows);
     }
 
     await telegramLog(
       "info",
       "sync",
       "Sync done",
-      `parsed=${rows.length} appended=${appendedTotal} images=${imagesDownloaded} thisRun=${processedThisRun} remaining=${tasksRemaining} skippedDup=${skippedDuplicates} smtp=${smtpLiveTotal}/${smtpInvalidTotal}`,
+      `parsed=${rows.length} appended=${appendedTotal} images=${imagesDownloaded} thisRun=${processedThisRun} remaining=${tasksRemaining} skippedDup=${skippedDuplicates} smtp=${snap.smtpValid}/${snap.smtpInvalid} total=${snap.totalValid}/${snap.totalInvalid}`,
     );
 
     finishTelegramSync(
       true,
-      `Sync + SMTP — Telegram ${preview.total} rows | Live ${smtpLiveTotal} | Invalid ${smtpInvalidTotal}`,
+      `Sync + SMTP — is telegram Valid ${snap.smtpValid} Invalid ${snap.smtpInvalid} | Total ${snap.totalValid}/${snap.totalInvalid}`,
     );
     patchTelegramSyncProgress({
       excelRowCount: preview.total,
       appendedThisRun: appendedTotal,
-      smtpLiveTotal,
-      smtpInvalidTotal,
+      smtpValid: snap.smtpValid,
+      smtpInvalid: snap.smtpInvalid,
+      totalValid: snap.totalValid,
+      totalInvalid: snap.totalInvalid,
     });
 
     return {
@@ -642,10 +635,10 @@ async function syncTelegramMessagesInner(
       tasksPerRun: maxTasksPerRun,
       pendingTasks: pendingTotal,
       tasksRemaining,
-      smtpLiveThisRun,
-      smtpInvalidThisRun,
-      smtpLiveTotal,
-      smtpInvalidTotal,
+      smtpValid: snap.smtpValid,
+      smtpInvalid: snap.smtpInvalid,
+      totalValid: snap.totalValid,
+      totalInvalid: snap.totalInvalid,
     };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -669,4 +662,4 @@ export async function resetTelegramScanPointer(): Promise<void> {
   await telegramLog("info", "sync", "Reset scan — Telegram sheet cleared (Live/Invalid same)");
 }
 
-export { clearTelegramSmtpResults } from "./telegramSmtpCheck.js";
+export { clearTelegramSessionSmtp, clearTelegramTotalResults } from "./telegramSmtpCheck.js";

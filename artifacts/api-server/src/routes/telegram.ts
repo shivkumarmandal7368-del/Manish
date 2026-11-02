@@ -9,9 +9,10 @@ import {
   getTelegramSyncProgress,
   logoutTelegram,
   resetTelegramScanPointer,
-  clearTelegramSmtpResults,
+  clearTelegramSessionSmtp,
+  clearTelegramTotalResults,
 } from "../lib/telegramService.js";
-import { readExcelBuffer } from "../lib/telegramExcel.js";
+import { readExcelPart, type ExcelPart } from "../lib/telegramWorkbook.js";
 import {
   clearTelegramLogs,
   getTelegramLogs,
@@ -173,11 +174,14 @@ router.post("/telegram/sync", async (req, res) => {
   }
 });
 
-router.get("/telegram/excel", async (_req, res) => {
+router.get("/telegram/excel", async (req, res) => {
+  const allowed = new Set(["all", "telegram", "smtp-valid", "smtp-invalid", "total-valid", "total-invalid"]);
+  const raw = String(req.query.part ?? "all");
+  const part = (allowed.has(raw) ? raw : "all") as ExcelPart;
   try {
-    const buffer = await readExcelBuffer();
+    const { filename, buffer } = await readExcelPart(part);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", 'attachment; filename="telegram_export.xlsx"');
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.send(buffer);
   } catch {
     res.status(404).json({ error: "Excel file abhi nahi bani — pehle sync karo" });
@@ -204,7 +208,7 @@ router.post("/telegram/reset-scan", async (_req, res) => {
     await resetTelegramScanPointer();
     res.json({
       ok: true,
-      message: "Telegram download reset — Gmail/Pass/2FA sheet khali. Live/Invalid counts same rahenge.",
+      message: "Telegram download reset. SMTP check aur total results same rahenge.",
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -214,8 +218,18 @@ router.post("/telegram/reset-scan", async (_req, res) => {
 
 router.post("/telegram/reset-smtp", async (_req, res) => {
   try {
-    await clearTelegramSmtpResults();
-    res.json({ ok: true, message: "Live + Invalid zero — dono sheets clear" });
+    await clearTelegramSessionSmtp();
+    res.json({ ok: true, message: "SMTP check reset — sirf is telegram ke Valid/Invalid zero. Total same hai." });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ error: message });
+  }
+});
+
+router.post("/telegram/reset-totals", async (_req, res) => {
+  try {
+    await clearTelegramTotalResults();
+    res.json({ ok: true, message: "Total Valid aur Total Invalid zero." });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });

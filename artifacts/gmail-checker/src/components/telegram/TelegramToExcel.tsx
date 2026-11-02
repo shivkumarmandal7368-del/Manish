@@ -18,8 +18,10 @@ type TelegramStatus = {
   phone: string | null;
   excelRowCount: number;
   processedMessageCount: number;
-  smtpLiveTotal?: number;
-  smtpInvalidTotal?: number;
+  smtpValid?: number;
+  smtpInvalid?: number;
+  totalValid?: number;
+  totalInvalid?: number;
   recentRows: string[][];
   lastError: string | null;
   hasSession?: boolean;
@@ -413,10 +415,10 @@ export function TelegramToExcel() {
         batches?: number;
         tasksRemaining?: number;
         pendingTasks?: number;
-        smtpLiveThisRun?: number;
-        smtpInvalidThisRun?: number;
-        smtpLiveTotal?: number;
-        smtpInvalidTotal?: number;
+        smtpValid?: number;
+        smtpInvalid?: number;
+        totalValid?: number;
+        totalInvalid?: number;
         error?: string;
       }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
@@ -430,11 +432,11 @@ export function TelegramToExcel() {
         ? ` — ${remaining} tasks baaki, dubara SYNC dabao`
         : "";
       setInfo(
-        `Telegram ${data.appended ?? 0} row (+${data.tasksParsed ?? 0} tasks) | SMTP is run: Live +${data.smtpLiveThisRun ?? 0}, Invalid +${data.smtpInvalidThisRun ?? 0} | Total Live ${data.smtpLiveTotal ?? 0}, Invalid ${data.smtpInvalidTotal ?? 0}${remainHint}${taskHint}`,
+        `Is telegram SMTP: Valid ${data.smtpValid ?? 0}, Invalid ${data.smtpInvalid ?? 0} | Total Valid ${data.totalValid ?? 0}, Total Invalid ${data.totalInvalid ?? 0}${remainHint}${taskHint}`,
       );
       pushLog(
         setUiLogs,
-        `Sync+SMTP — appended=${data.appended ?? 0}, Live total=${data.smtpLiveTotal ?? 0}, Invalid total=${data.smtpInvalidTotal ?? 0}`,
+        `Sync+SMTP — session ${data.smtpValid ?? 0}/${data.smtpInvalid ?? 0}, total ${data.totalValid ?? 0}/${data.totalInvalid ?? 0}`,
       );
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Sync failed";
@@ -459,15 +461,32 @@ export function TelegramToExcel() {
     void syncFnRef.current();
   }, [runSyncAfterLogin, status?.authorized, syncing]);
 
-  const resetSmtpTotals = async () => {
-    if (!window.confirm("Live + Invalid dono zero ho jayenge (Excel ki Live/Invalid sheets clear). Continue?")) return;
-    pushLog(setUiLogs, "RESET Live/Invalid...");
+  const resetSmtpSession = async () => {
+    if (!window.confirm("Sirf is telegram ka SMTP Valid/Invalid zero hoga. Total results same rahenge. Continue?")) return;
+    pushLog(setUiLogs, "RESET SMTP check...");
     try {
       const res = await apiFetch("/api/telegram/reset-smtp", { method: "POST" });
       const data = await parseApiJson<{ ok?: boolean; message?: string; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setInfo(data.message ?? "Live + Invalid reset");
-      pushLog(setUiLogs, "SMTP totals reset OK");
+      setInfo(data.message ?? "SMTP check reset");
+      pushLog(setUiLogs, "SMTP session reset OK");
+      await refreshStatus();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Reset failed";
+      setError(msg);
+      pushLog(setUiLogs, `ERROR: ${msg}`);
+    }
+  };
+
+  const resetTotals = async () => {
+    if (!window.confirm("Total Valid aur Total Invalid zero ho jayenge. Is telegram ka SMTP check same rahega. Continue?")) return;
+    pushLog(setUiLogs, "RESET totals...");
+    try {
+      const res = await apiFetch("/api/telegram/reset-totals", { method: "POST" });
+      const data = await parseApiJson<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setInfo(data.message ?? "Totals reset");
+      pushLog(setUiLogs, "Totals reset OK");
       await refreshStatus();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Reset failed";
@@ -515,8 +534,8 @@ export function TelegramToExcel() {
     }
   };
 
-  const downloadExcel = () => {
-    window.open(apiUrl("/api/telegram/excel"), "_blank");
+  const downloadExcel = (part: "telegram" | "smtp-valid" | "smtp-invalid" | "total-valid" | "total-invalid") => {
+    window.open(apiUrl(`/api/telegram/excel?part=${part}`), "_blank");
   };
 
   const allLogsText = [
@@ -550,8 +569,10 @@ export function TelegramToExcel() {
 
   const authorized = status?.authorized;
   const rowCount = status?.excelRowCount ?? 0;
-  const smtpLive = status?.smtpLiveTotal ?? 0;
-  const smtpInvalid = status?.smtpInvalidTotal ?? 0;
+  const smtpValid = status?.smtpValid ?? 0;
+  const smtpInvalid = status?.smtpInvalid ?? 0;
+  const totalValid = status?.totalValid ?? 0;
+  const totalInvalid = status?.totalInvalid ?? 0;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -705,64 +726,97 @@ export function TelegramToExcel() {
           >
             {syncing ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />SYNCING...</> : <><RefreshCw className="w-4 h-4 mr-2" />SYNC MESSAGES</>}
           </Button>
-          <Button variant="outline" onClick={downloadExcel} disabled={rowCount === 0 && smtpLive === 0 && smtpInvalid === 0} className="font-mono">
-            <Download className="w-4 h-4 mr-2" />DOWNLOAD EXCEL
-          </Button>
           <Button variant="ghost" size="sm" onClick={() => void refreshStatus()} className="font-mono text-xs">
             Refresh
           </Button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Card className="border-border bg-card/50">
-            <CardContent className="p-4 flex items-center justify-between gap-3">
-              <div>
-                <p className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Telegram download</p>
-                <p className="text-3xl font-mono leading-none mt-1">{rowCount}</p>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                className="font-mono text-xs shrink-0"
-                onClick={() => void resetScan()}
-                title="Sirf is session ki Telegram sheet khali — Live/Invalid total same rahega"
-              >
+        <Card className="border-border bg-card/50">
+          <CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Telegram download</p>
+              <p className="text-3xl font-mono leading-none mt-1">{rowCount}</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" className="font-mono text-xs" disabled={rowCount === 0} onClick={() => downloadExcel("telegram")}>
+                <Download className="w-3 h-3 mr-1" />Excel
+              </Button>
+              <Button variant="outline" size="sm" className="font-mono text-xs" onClick={() => void resetScan()} title="Sirf is telegram ki download sheet">
                 Reset
               </Button>
-            </CardContent>
-          </Card>
+            </div>
+          </CardContent>
+        </Card>
 
-          <Card className="border-border bg-card/50">
-            <CardContent className="p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">SMTP result</p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="font-mono text-xs h-7"
-                  onClick={() => void resetSmtpTotals()}
-                  title="Live aur Invalid dono zero"
-                >
-                  Reset
+        <Card className="border-border bg-card/50">
+          <CardContent className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">SMTP check · is telegram</p>
+              <Button variant="outline" size="sm" className="font-mono text-xs h-7" onClick={() => void resetSmtpSession()}>
+                Reset
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="rounded-md border border-green-500/30 bg-green-500/5 px-3 py-2 flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[10px] font-mono uppercase text-green-400/90 flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3" /> Valid
+                  </p>
+                  <p className="text-2xl font-mono text-green-400 leading-none mt-1">{smtpValid}</p>
+                </div>
+                <Button variant="outline" size="sm" className="font-mono text-xs h-7" disabled={smtpValid === 0} onClick={() => downloadExcel("smtp-valid")}>
+                  <Download className="w-3 h-3 mr-1" />Excel
                 </Button>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="rounded-md border border-green-500/30 bg-green-500/5 px-3 py-2">
-                  <p className="text-[10px] font-mono uppercase text-green-400/90 flex items-center gap-1">
-                    <CheckCircle2 className="w-3 h-3" /> Live
-                  </p>
-                  <p className="text-2xl font-mono text-green-400 leading-none mt-1">{smtpLive}</p>
-                </div>
-                <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2">
+              <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 flex items-center justify-between gap-2">
+                <div>
                   <p className="text-[10px] font-mono uppercase text-red-400/90 flex items-center gap-1">
                     <XCircle className="w-3 h-3" /> Invalid
                   </p>
                   <p className="text-2xl font-mono text-red-400 leading-none mt-1">{smtpInvalid}</p>
                 </div>
+                <Button variant="outline" size="sm" className="font-mono text-xs h-7" disabled={smtpInvalid === 0} onClick={() => downloadExcel("smtp-invalid")}>
+                  <Download className="w-3 h-3 mr-1" />Excel
+                </Button>
               </div>
-            </CardContent>
-          </Card>
-        </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-border bg-card/50">
+          <CardContent className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Total results · saare telegram</p>
+              <Button variant="outline" size="sm" className="font-mono text-xs h-7" onClick={() => void resetTotals()}>
+                Reset
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="rounded-md border border-green-500/30 bg-green-500/5 px-3 py-2 flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[10px] font-mono uppercase text-green-400/90 flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3" /> Total Valid
+                  </p>
+                  <p className="text-2xl font-mono text-green-400 leading-none mt-1">{totalValid}</p>
+                </div>
+                <Button variant="outline" size="sm" className="font-mono text-xs h-7" disabled={totalValid === 0} onClick={() => downloadExcel("total-valid")}>
+                  <Download className="w-3 h-3 mr-1" />Excel
+                </Button>
+              </div>
+              <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[10px] font-mono uppercase text-red-400/90 flex items-center gap-1">
+                    <XCircle className="w-3 h-3" /> Total Invalid
+                  </p>
+                  <p className="text-2xl font-mono text-red-400 leading-none mt-1">{totalInvalid}</p>
+                </div>
+                <Button variant="outline" size="sm" className="font-mono text-xs h-7" disabled={totalInvalid === 0} onClick={() => downloadExcel("total-invalid")}>
+                  <Download className="w-3 h-3 mr-1" />Excel
+                </Button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}
         {info && <p className="text-sm font-mono text-green-400/90">{info}</p>}

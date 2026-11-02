@@ -17,8 +17,10 @@ export type TelegramSyncProgress = {
   tasksTotal?: number;
   appendedThisRun?: number;
   excelRowCount?: number;
-  smtpLiveTotal?: number;
-  smtpInvalidTotal?: number;
+  smtpValid?: number;
+  smtpInvalid?: number;
+  totalValid?: number;
+  totalInvalid?: number;
   error?: string;
 };
 
