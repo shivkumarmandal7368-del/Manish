@@ -8,7 +8,8 @@ export const TELEGRAM_SYNC_MAX_LIMIT = 20_000;
 export const TELEGRAM_SYNC_MAX_TASKS_PER_RUN = 400;
 
 /** Parallel QR download + decode (Telegram / CPU bound). */
-export const TELEGRAM_SYNC_TASK_CONCURRENCY = 4;
+/** 2 parallel — 4 CPU QR decodes were freezing the whole API (SMTP + page). */
+export const TELEGRAM_SYNC_TASK_CONCURRENCY = 2;
 
 /** Excel + processed-ids disk flush interval (live UI + crash safety). */
 export const TELEGRAM_SYNC_FLUSH_EVERY_ROWS = 10;

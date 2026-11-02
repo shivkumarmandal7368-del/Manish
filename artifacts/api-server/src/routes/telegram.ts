@@ -197,6 +197,10 @@ router.post("/telegram/logout", async (_req, res) => {
 
 router.post("/telegram/reset-scan", async (_req, res) => {
   try {
+    if (getTelegramSyncProgress().active) {
+      res.status(409).json({ error: "SYNC chal raha hai — khatam hone do, phir reset karo" });
+      return;
+    }
     await resetTelegramScanPointer();
     res.json({
       ok: true,

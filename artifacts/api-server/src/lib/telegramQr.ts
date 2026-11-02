@@ -2,6 +2,11 @@ import { Jimp } from "jimp";
 import jsQR from "jsqr";
 import { extractTwoFaFromText } from "./telegramSecret.js";
 
+/** Let HTTP handlers run between CPU-heavy QR frames (otherwise the whole API freezes). */
+function yieldEventLoop(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
+}
+
 /** Decode QR from image buffer → 32-char base32 secret (otpauth:// or raw). */
 export async function decodeQrSecretFromBuffer(buffer: Buffer): Promise<string | null> {
   const attempts = await buildDecodeAttempts(buffer);
@@ -35,6 +40,7 @@ async function buildDecodeAttempts(
 
     const scales = [1, 1.5, 2, 0.75];
     for (const scale of scales) {
+      await yieldEventLoop();
       const img =
         scale === 1
           ? base
@@ -47,9 +53,13 @@ async function buildDecodeAttempts(
       const code = jsQR(rgba, img.bitmap.width, img.bitmap.height, {
         inversionAttempts: "attemptBoth",
       });
-      if (code?.data) push(code.data, `scale-${scale}`);
+      if (code?.data) {
+        push(code.data, `scale-${scale}`);
+        if (extractTwoFaFromText(code.data)) return out;
+      }
     }
 
+    await yieldEventLoop();
     // Crop center (QR often in middle of "Set up authenticator app" screenshot)
     const cropW = Math.floor(w * 0.55);
     const cropH = Math.floor(h * 0.45);
