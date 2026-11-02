@@ -318,6 +318,7 @@ export async function parseTaskMessages(
   onProgress?: (done: number, total: number) => void,
   knownEmails?: Set<string>,
   maxTasksPerRun = 100,
+  onRowParsed?: (row: TelegramExcelRow) => void | Promise<void>,
 ): Promise<ParseTaskResult> {
   const allBlocks = splitBlocks(messages);
   const pendingBlocks = allBlocks.filter(b => {
@@ -349,6 +350,7 @@ export async function parseTaskMessages(
     if (row) {
       rows.push(row);
       seenEmails.add(row.email.toLowerCase());
+      await onRowParsed?.(row);
     } else {
       incompleteBlocks += 1;
     }

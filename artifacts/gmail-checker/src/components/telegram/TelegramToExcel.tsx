@@ -41,6 +41,15 @@ export function TelegramToExcel() {
   const [info, setInfo] = useState("");
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<{
+    active?: boolean;
+    phase?: string;
+    message?: string;
+    tasksDone?: number;
+    tasksTotal?: number;
+    excelRowCount?: number;
+    appendedThisRun?: number;
+  } | null>(null);
   const [uiLogs, setUiLogs] = useState<string[]>([]);
   const [serverLogs, setServerLogs] = useState("");
   const [copied, setCopied] = useState(false);
@@ -87,6 +96,46 @@ export function TelegramToExcel() {
       // ignore — logs are optional
     }
   }, []);
+
+  const pollLiveSync = useCallback(async () => {
+    try {
+      const [statusRes, progressRes] = await Promise.all([
+        apiFetch("/api/telegram/status", { timeoutMs: 15_000 }),
+        apiFetch("/api/telegram/sync/progress", { timeoutMs: 10_000 }),
+      ]);
+      const statusData = await parseApiJson<TelegramStatus & { error?: string }>(statusRes);
+      if (statusRes.ok) {
+        setStatus(statusData);
+      }
+      const progress = await parseApiJson<{
+        active?: boolean;
+        phase?: string;
+        message?: string;
+        tasksDone?: number;
+        tasksTotal?: number;
+        excelRowCount?: number;
+        appendedThisRun?: number;
+      }>(progressRes);
+      setSyncProgress(progress);
+      if (progress.active) {
+        const total = progress.excelRowCount ?? statusData.excelRowCount ?? 0;
+        const run = progress.appendedThisRun ?? 0;
+        const taskLine =
+          progress.tasksTotal && progress.tasksTotal > 0
+            ? ` · tasks ${progress.tasksDone ?? 0}/${progress.tasksTotal}`
+            : "";
+        setInfo(
+          progress.message ??
+            `Sync chal raha hai — Excel ${total} rows (+${run} is run)${taskLine}`,
+        );
+      } else if (progress.phase === "done" || progress.phase === "error") {
+        setSyncing(false);
+      }
+      await fetchServerLogs();
+    } catch {
+      // ignore poll blips during long sync
+    }
+  }, [fetchServerLogs]);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -144,11 +193,32 @@ export function TelegramToExcel() {
   useEffect(() => {
     void refreshStatus();
     void checkTelegramReady();
+    void (async () => {
+      try {
+        const res = await apiFetch("/api/telegram/sync/progress", { timeoutMs: 10_000 });
+        const progress = await parseApiJson<{ active?: boolean }>(res);
+        if (progress.active) {
+          setSyncing(true);
+          void pollLiveSync();
+        }
+      } catch {
+        // ignore
+      }
+    })();
     const timer = window.setInterval(() => {
       void checkApiOnline();
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [refreshStatus, checkTelegramReady, checkApiOnline]);
+  }, [refreshStatus, checkTelegramReady, checkApiOnline, pollLiveSync]);
+
+  useEffect(() => {
+    if (!syncing) return;
+    void pollLiveSync();
+    const timer = window.setInterval(() => {
+      void pollLiveSync();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [syncing, pollLiveSync]);
 
   const persistTelegramConfig = async (opts?: { silent?: boolean }) => {
     const reachable = await isApiReachable();
@@ -306,8 +376,9 @@ export function TelegramToExcel() {
     }
     setSyncing(true);
     setError("");
-    setInfo("");
+    setInfo("Sync shuru — rows live dikhengi...");
     pushLog(setUiLogs, "SYNC... (max 100 tasks per run, ~3-5 min)");
+    void pollLiveSync();
 
     let syncOk = false;
     try {
@@ -606,6 +677,11 @@ export function TelegramToExcel() {
 
         {error && <p className="text-sm font-mono text-red-400">{error}</p>}
         {info && <p className="text-sm font-mono text-green-400/90">{info}</p>}
+        {syncing && syncProgress?.active && (
+          <p className="text-xs font-mono text-primary/90 animate-pulse">
+            Live: {syncProgress.message ?? "Sync chal raha hai..."}
+          </p>
+        )}
         {status?.lastError && <p className="text-xs font-mono text-amber-400/80">Last: {status.lastError}</p>}
 
         <Card className="border-border bg-card/50 overflow-hidden">
