@@ -214,13 +214,13 @@ const SMTP_EXPORT_SHEETS: { status: EmailResult["status"]; sheetName: string }[]
   { status: "unknown", sheetName: "Unknown" },
 ];
 
-function smtpCredentialExportRows(rows: SmtpRowResult[]): (string | number)[][] {
-  return rows.map(r => [r.series, r.email, r.password ?? "", r.totpSecret ?? ""]);
+function smtpCredentialExportRows(rows: SmtpRowResult[]): string[][] {
+  return rows.map(r => [r.email, r.password ?? "", r.totpSecret ?? ""]);
 }
 
 function downloadSmtpWorkbookByStatus(allResults: SmtpRowResult[]) {
   const workbook = XLSX.utils.book_new();
-  const headers = ["#", "Gmail", "Password", "2FA Secret"];
+  const headers = ["Gmail", "Password", "2FA Secret"];
   let sheetCount = 0;
 
   for (const { status, sheetName } of SMTP_EXPORT_SHEETS) {
