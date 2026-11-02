@@ -409,7 +409,7 @@ function SmtpChecker() {
                 setCheckError("");
               }}
               disabled={isChecking}
-              placeholder={"Gmail:pass:2FA  |  Gmail|pass|2FA  |  Gmail pass 2FAKEY\nsirf email bhi — check email se hoga, export mein pass/2FA khali"}
+              placeholder={"Excel copy (TAB):  email@gmail.com    password    2fa_key\nExample: matthewmartinlbc339@gmail.com + pass + 3qtbv32u...\nAlso : and | — sirf email bhi chalega"}
             />
             <p className="text-[10px] text-muted-foreground/80 font-mono leading-relaxed flex flex-wrap gap-x-3 gap-y-1">
               <span>Lines: <strong className="text-foreground/90">{lineCount}</strong></span>
@@ -418,8 +418,8 @@ function SmtpChecker() {
               <span>Max/scan: {SMTP_MAX_ENTRIES}</span>
             </p>
             <p className="text-[10px] text-muted-foreground/80 font-mono leading-relaxed">
-              Order hamesha: <span className="text-primary">Gmail → Password → 2FA</span>. SMTP sirf mailbox check karta hai;
-              pass/2FA export sheets mein <span className="text-green-400/80">waise hi copy</span> honge (Valid / Invalid / Disabled alag sheets).
+              Sabse common: <span className="text-primary">Gmail [TAB] Pass [TAB] 2FA</span> (Excel se direct paste).
+              SMTP sirf mailbox check; pass/2FA export sheets mein <span className="text-green-400/80">same line se copy</span> (Valid / Invalid / Disabled alag sheets).
             </p>
             <input
               ref={credentialFileRef}

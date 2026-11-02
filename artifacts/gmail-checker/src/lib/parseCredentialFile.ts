@@ -179,9 +179,29 @@ function looksLikeEmail(value: string): boolean {
 }
 
 function looksLikeTotpSecret(value: string): boolean {
-  const compact = value.replace(/\s+/g, "").toUpperCase();
+  const compact = value.replace(/\s+/g, "");
   if (compact.length < 10) return false;
-  return /^[A-Z2-7=]+$/i.test(compact);
+  // Export / Google keys — alphanumeric (not strict base32 only)
+  return /^[a-z0-9+/=_-]+$/i.test(compact);
+}
+
+/** Excel / sheet copy: gmail[TAB]pass[TAB]2fa */
+function parseTabDelimitedCredential(cleaned: string) {
+  if (!/\t/.test(cleaned)) return null;
+  const parts = cleaned.split(/\t+/).map(p => p.replace(/\r/g, "").trim());
+  const email = parts[0] ?? "";
+  if (!looksLikeEmail(email)) return null;
+  return buildParsedLine(email, parts[1], parts[2]);
+}
+
+/** Same as tab row but spaces (chat paste often flattens tabs). */
+function parseThreeColumnCredential(cleaned: string) {
+  if (/[\t:|]/.test(cleaned)) return null;
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length !== 3) return null;
+  if (!looksLikeEmail(parts[0]!)) return null;
+  if (parts[1]!.includes("@")) return null;
+  return buildParsedLine(parts[0]!, parts[1], parts[2]);
 }
 
 function buildParsedLine(email: string, password?: string, totp?: string) {
@@ -198,15 +218,14 @@ function buildParsedLine(email: string, password?: string, totp?: string) {
 
 /** Gmail → pass → 2FA (SMTP / bulk paste). Supports `:`, `|`, tab, or spaces. */
 export function parseCredentialLine(line: string): { email: string; password?: string; totp?: string } | null {
-  const cleaned = stripSeriesPrefix(line);
+  const cleaned = stripSeriesPrefix(line.replace(/\u00a0/g, " "));
   if (!cleaned) return null;
 
-  if (cleaned.includes("\t")) {
-    const parts = cleaned.split("\t").map(p => p.trim()).filter(Boolean);
-    if (parts.length >= 1 && looksLikeEmail(parts[0] ?? "")) {
-      return buildParsedLine(parts[0]!, parts[1], parts[2]);
-    }
-  }
+  const tabParsed = parseTabDelimitedCredential(cleaned);
+  if (tabParsed) return tabParsed;
+
+  const threeCol = parseThreeColumnCredential(cleaned);
+  if (threeCol) return threeCol;
 
   if (cleaned.includes("|")) {
     const parts = cleaned.split("|").map(p => p.trim()).filter(p => p.length > 0);
