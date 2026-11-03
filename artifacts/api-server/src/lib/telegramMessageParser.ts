@@ -360,10 +360,18 @@ export async function parseTaskMessages(
   let progressDone = blocks.length - preDup.length;
   onProgress?.(progressDone, blocks.length);
 
+  let emitChain = Promise.resolve();
+  const emitRow = (row: TelegramExcelRow) => {
+    const next = emitChain.then(() => onRowParsed?.(row));
+    emitChain = next.then(() => undefined, () => undefined);
+    return next;
+  };
+
   const parsed = await mapWithConcurrency(preDup, taskConcurrency, async (block) => {
     try {
       const row = await blockToRow(block, downloadImage, ocr);
       if (!row) return { kind: "incomplete", block } satisfies BlockParseOutcome;
+      await emitRow(row);
       return { kind: "row", block, row } satisfies BlockParseOutcome;
     } finally {
       progressDone += 1;
@@ -379,7 +387,6 @@ export async function parseTaskMessages(
       continue;
     }
     rows.push(outcome.row);
-    await onRowParsed?.(outcome.row);
   }
 
   return {

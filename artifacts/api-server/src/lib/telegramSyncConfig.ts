@@ -12,7 +12,7 @@ export const TELEGRAM_SYNC_MAX_TASKS_PER_RUN = 400;
 export const TELEGRAM_SYNC_TASK_CONCURRENCY = 2;
 
 /** Excel + processed-ids disk flush interval (live UI + crash safety). */
-export const TELEGRAM_SYNC_FLUSH_EVERY_ROWS = 10;
+export const TELEGRAM_SYNC_FLUSH_EVERY_ROWS = 1;
 
 export function clampSyncLimit(raw: unknown): number {
   const n = Number(raw);

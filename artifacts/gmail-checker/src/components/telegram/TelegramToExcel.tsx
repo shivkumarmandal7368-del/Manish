@@ -586,7 +586,9 @@ export function TelegramToExcel() {
   };
 
   const authorized = status?.authorized;
-  const rowCount = status?.excelRowCount ?? 0;
+  const rowCount = syncing && typeof syncProgress?.excelRowCount === "number"
+    ? syncProgress.excelRowCount
+    : (status?.excelRowCount ?? 0);
   const smtpValid = status?.smtpValid ?? 0;
   const smtpInvalid = status?.smtpInvalid ?? 0;
   const totalValid = status?.totalValid ?? 0;
