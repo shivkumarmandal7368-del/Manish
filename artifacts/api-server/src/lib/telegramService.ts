@@ -599,7 +599,7 @@ async function syncTelegramMessagesInner(
     let snap = await getTelegramSmtpSnapshot();
 
     if (rows.length > 0) {
-      await telegramLog("info", "smtp", "Auto SMTP after sync", `rows=${rows.length}`);
+      await telegramLog("info", "smtp", "Auto checkgmail slow after sync", `rows=${rows.length}`);
       snap = await runTelegramSmtpCheck(rows);
     }
 
@@ -612,7 +612,7 @@ async function syncTelegramMessagesInner(
 
     finishTelegramSync(
       true,
-      `Sync + SMTP — is telegram Valid ${snap.smtpValid} Invalid ${snap.smtpInvalid} | Total ${snap.totalValid}/${snap.totalInvalid}`,
+      `Sync + checkgmail slow — is telegram Valid ${snap.smtpValid} Invalid ${snap.smtpInvalid} | Total ${snap.totalValid}/${snap.totalInvalid}`,
     );
     patchTelegramSyncProgress({
       excelRowCount: preview.total,

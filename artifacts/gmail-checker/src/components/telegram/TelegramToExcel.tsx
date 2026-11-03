@@ -343,7 +343,7 @@ export function TelegramToExcel() {
         setInfo("Telegram 2FA password chahiye — neeche daalo.");
         pushLog(setUiLogs, "Code OK — 2FA password chahiye");
       } else {
-        setInfo("Login OK — SYNC + auto SMTP shuru...");
+        setInfo("Login OK — SYNC + checkgmail slow shuru...");
         pushLog(setUiLogs, "Login successful — auto SYNC...");
         setRunSyncAfterLogin(true);
       }
@@ -370,7 +370,7 @@ export function TelegramToExcel() {
       });
       const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setInfo("Login OK — SYNC + auto SMTP shuru...");
+      setInfo("Login OK — SYNC + checkgmail slow shuru...");
       pushLog(setUiLogs, "2FA OK — auto SYNC...");
       await refreshStatus();
       setRunSyncAfterLogin(true);
@@ -432,11 +432,11 @@ export function TelegramToExcel() {
         ? ` — ${remaining} tasks baaki, dubara SYNC dabao`
         : "";
       setInfo(
-        `Is telegram SMTP: Valid ${data.smtpValid ?? 0}, Invalid ${data.smtpInvalid ?? 0} | Total Valid ${data.totalValid ?? 0}, Total Invalid ${data.totalInvalid ?? 0}${remainHint}${taskHint}`,
+        `checkgmail slow: Valid ${data.smtpValid ?? 0}, Invalid ${data.smtpInvalid ?? 0} | Total Valid ${data.totalValid ?? 0}, Total Invalid ${data.totalInvalid ?? 0}${remainHint}${taskHint}`,
       );
       pushLog(
         setUiLogs,
-        `Sync+SMTP — session ${data.smtpValid ?? 0}/${data.smtpInvalid ?? 0}, total ${data.totalValid ?? 0}/${data.totalInvalid ?? 0}`,
+        `Sync+checkgmail slow — session ${data.smtpValid ?? 0}/${data.smtpInvalid ?? 0}, total ${data.totalValid ?? 0}/${data.totalInvalid ?? 0}`,
       );
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Sync failed";
@@ -751,7 +751,7 @@ export function TelegramToExcel() {
         <Card className="border-border bg-card/50">
           <CardContent className="p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">SMTP check · is telegram</p>
+              <p className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Slow (Realtime) · is telegram</p>
               <Button variant="outline" size="sm" className="font-mono text-xs h-7" onClick={() => void resetSmtpSession()}>
                 Reset
               </Button>

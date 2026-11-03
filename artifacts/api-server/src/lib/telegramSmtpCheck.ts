@@ -1,5 +1,6 @@
 import type { TelegramExcelRow } from "./telegramExcel.js";
-import { verifyEmails } from "./emailVerifier.js";
+import { checkEmailsViaCheckgmail } from "./checkgmailSlow.js";
+import type { EmailResult } from "./emailVerifier.js";
 import {
   readTelegramWorkbook,
   writeTelegramWorkbook,
@@ -7,8 +8,6 @@ import {
 } from "./telegramWorkbook.js";
 import { telegramLog } from "./telegramLogger.js";
 import { patchTelegramSyncProgress } from "./telegramSyncProgress.js";
-
-const SMTP_CHUNK = 35;
 
 export type TelegramSmtpSnapshot = {
   smtpValid: number;
@@ -58,8 +57,8 @@ export async function clearTelegramTotalResults(): Promise<void> {
 }
 
 /**
- * Is sync ki rows SMTP check.
- * SMTP panel = sirf yeh run.
+ * Is sync ki rows — checkgmail.online Slow (Realtime).
+ * Valid = Live only. Verify, Disabled, Not Exist = Invalid.
  * Total panel = purane totals + naye emails (duplicate email dubara add nahi).
  */
 export async function runTelegramSmtpCheck(
@@ -85,46 +84,53 @@ export async function runTelegramSmtpCheck(
     return snapshotFromWorkbook(wb);
   }
 
-  patchTelegramSyncProgress({
-    phase: "smtp",
-    message: `SMTP check — 0/${unique.length}`,
-  });
+  const byEmail = new Map(unique.map(row => [row.email.toLowerCase(), row]));
+  let checked = 0;
 
-  for (let offset = 0; offset < unique.length; offset += SMTP_CHUNK) {
-    const chunk = unique.slice(offset, offset + SMTP_CHUNK);
-    const results = await verifyEmails(chunk.map(r => r.email));
+  const place = (verdict: EmailResult) => {
+    const cred = byEmail.get(verdict.email.toLowerCase());
+    if (!cred) return;
+    const reason = verdict.reason || "Unknown";
+    const line = [cred.email, cred.password, cred.twoFa, reason];
+    const email = cred.email.toLowerCase();
+    const valid = verdict.status === "live";
 
-    for (let i = 0; i < chunk.length; i++) {
-      const cred = chunk[i]!;
-      const verdict = results[i];
-      const reason = verdict?.reason ?? "Unknown";
-      const line = [cred.email, cred.password, cred.twoFa, reason];
-      const email = cred.email.toLowerCase();
-      const valid = verdict?.status === "live";
+    if (valid) wb.smtpValid.push(line);
+    else wb.smtpInvalid.push(line);
 
-      if (valid) wb.smtpValid.push(line);
-      else wb.smtpInvalid.push(line);
-
-      if (!alreadyTotal.has(email)) {
-        if (valid) wb.totalValid.push(line);
-        else wb.totalInvalid.push(line);
-        alreadyTotal.add(email);
-      }
+    if (!alreadyTotal.has(email)) {
+      if (valid) wb.totalValid.push(line);
+      else wb.totalInvalid.push(line);
+      alreadyTotal.add(email);
     }
 
-    const done = Math.min(offset + chunk.length, unique.length);
+    checked += 1;
     patchTelegramSyncProgress({
       phase: "smtp",
-      message: `SMTP check — ${done}/${unique.length} (Valid ${wb.smtpValid.length}, Invalid ${wb.smtpInvalid.length})`,
+      message: `checkgmail slow — ${checked}/${unique.length} (Valid ${wb.smtpValid.length}, Invalid ${wb.smtpInvalid.length})`,
+      smtpValid: wb.smtpValid.length,
+      smtpInvalid: wb.smtpInvalid.length,
+      totalValid: wb.totalValid.length,
+      totalInvalid: wb.totalInvalid.length,
     });
+  };
+
+  patchTelegramSyncProgress({
+    phase: "smtp",
+    message: `checkgmail slow — 0/${unique.length}`,
+  });
+
+  try {
+    await checkEmailsViaCheckgmail(unique.map(row => row.email), place);
+  } finally {
+    await writeTelegramWorkbook(wb);
   }
 
-  await writeTelegramWorkbook(wb);
   const snap = snapshotFromWorkbook(wb);
   await telegramLog(
     "info",
     "smtp",
-    "SMTP check done",
+    "checkgmail slow done",
     `session=${snap.smtpValid}/${snap.smtpInvalid} total=${snap.totalValid}/${snap.totalInvalid}`,
   );
   return snap;
