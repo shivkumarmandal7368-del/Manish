@@ -107,7 +107,7 @@ export async function runTelegramSmtpCheck(
     checked += 1;
     patchTelegramSyncProgress({
       phase: "smtp",
-      message: `checkgmail slow — ${checked}/${unique.length} (Valid ${wb.smtpValid.length}, Invalid ${wb.smtpInvalid.length})`,
+      message: `checkgmail slow — ${checked}/${unique.length} (Valid ${wb.smtpValid.length}, Disabled ${wb.smtpInvalid.length})`,
       smtpValid: wb.smtpValid.length,
       smtpInvalid: wb.smtpInvalid.length,
       totalValid: wb.totalValid.length,

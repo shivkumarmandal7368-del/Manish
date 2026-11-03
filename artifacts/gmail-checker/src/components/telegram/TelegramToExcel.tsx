@@ -432,7 +432,7 @@ export function TelegramToExcel() {
         ? ` — ${remaining} tasks baaki, dubara SYNC dabao`
         : "";
       setInfo(
-        `checkgmail slow: Valid ${data.smtpValid ?? 0}, Invalid ${data.smtpInvalid ?? 0} | Total Valid ${data.totalValid ?? 0}, Total Invalid ${data.totalInvalid ?? 0}${remainHint}${taskHint}`,
+        `checkgmail slow: Valid ${data.smtpValid ?? 0}, Disabled ${data.smtpInvalid ?? 0} | Total Valid ${data.totalValid ?? 0}, Total Disabled ${data.totalInvalid ?? 0}${remainHint}${taskHint}`,
       );
       pushLog(
         setUiLogs,
@@ -462,7 +462,7 @@ export function TelegramToExcel() {
   }, [runSyncAfterLogin, status?.authorized, syncing]);
 
   const resetSmtpSession = async () => {
-    if (!window.confirm("Sirf is telegram ka SMTP Valid/Invalid zero hoga. Total results same rahenge. Continue?")) return;
+    if (!window.confirm("Sirf is telegram ka Valid/Disabled zero hoga. Total results same rahenge. Continue?")) return;
     pushLog(setUiLogs, "RESET SMTP check...");
     try {
       const res = await apiFetch("/api/telegram/reset-smtp", { method: "POST" });
@@ -479,7 +479,7 @@ export function TelegramToExcel() {
   };
 
   const resetTotals = async () => {
-    if (!window.confirm("Total Valid aur Total Invalid zero ho jayenge. Is telegram ka SMTP check same rahega. Continue?")) return;
+    if (!window.confirm("Total Valid aur Total Disabled zero ho jayenge. Is telegram ka check same rahega. Continue?")) return;
     pushLog(setUiLogs, "RESET totals...");
     try {
       const res = await apiFetch("/api/telegram/reset-totals", { method: "POST" });
@@ -771,7 +771,7 @@ export function TelegramToExcel() {
               <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 flex items-center justify-between gap-2">
                 <div>
                   <p className="text-[10px] font-mono uppercase text-red-400/90 flex items-center gap-1">
-                    <XCircle className="w-3 h-3" /> Invalid
+                    <XCircle className="w-3 h-3" /> Disabled
                   </p>
                   <p className="text-2xl font-mono text-red-400 leading-none mt-1">{smtpInvalid}</p>
                 </div>
@@ -806,7 +806,7 @@ export function TelegramToExcel() {
               <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 flex items-center justify-between gap-2">
                 <div>
                   <p className="text-[10px] font-mono uppercase text-red-400/90 flex items-center gap-1">
-                    <XCircle className="w-3 h-3" /> Total Invalid
+                    <XCircle className="w-3 h-3" /> Total Disabled
                   </p>
                   <p className="text-2xl font-mono text-red-400 leading-none mt-1">{totalInvalid}</p>
                 </div>

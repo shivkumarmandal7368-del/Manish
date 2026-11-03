@@ -612,7 +612,7 @@ async function syncTelegramMessagesInner(
 
     finishTelegramSync(
       true,
-      `Sync + checkgmail slow — is telegram Valid ${snap.smtpValid} Invalid ${snap.smtpInvalid} | Total ${snap.totalValid}/${snap.totalInvalid}`,
+      `Sync + checkgmail slow — is telegram Valid ${snap.smtpValid} Disabled ${snap.smtpInvalid} | Total ${snap.totalValid}/${snap.totalInvalid}`,
     );
     patchTelegramSyncProgress({
       excelRowCount: preview.total,

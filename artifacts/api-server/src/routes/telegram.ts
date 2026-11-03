@@ -219,7 +219,7 @@ router.post("/telegram/reset-scan", async (_req, res) => {
 router.post("/telegram/reset-smtp", async (_req, res) => {
   try {
     await clearTelegramSessionSmtp();
-    res.json({ ok: true, message: "SMTP check reset — sirf is telegram ke Valid/Invalid zero. Total same hai." });
+    res.json({ ok: true, message: "Check reset — sirf is telegram ke Valid/Disabled zero. Total same hai." });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });
@@ -229,7 +229,7 @@ router.post("/telegram/reset-smtp", async (_req, res) => {
 router.post("/telegram/reset-totals", async (_req, res) => {
   try {
     await clearTelegramTotalResults();
-    res.json({ ok: true, message: "Total Valid aur Total Invalid zero." });
+    res.json({ ok: true, message: "Total Valid aur Total Disabled zero." });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });
