@@ -1,7 +1,6 @@
 import dns from "dns/promises";
 import net from "net";
 import tls from "tls";
-import { isGmailIdentifierProbeEnabled, probeGmailIdentifier } from "./gmailIdentifierProbe.js";
 
 export type EmailStatus = "live" | "verify" | "invalid" | "disabled" | "catch_all" | "unknown";
 
@@ -395,26 +394,6 @@ async function verifySingleEmail(
         || verdict.status === "invalid"
         || verdict.status === "disabled"
       ) {
-        if (
-          isGmail
-          && verdict.status === "live"
-          && isGmailIdentifierProbeEnabled()
-        ) {
-          const probe = await probeGmailIdentifier(email);
-          if (
-            probe
-            && probe.status !== "live"
-            && probe.status !== "unknown"
-          ) {
-            return {
-              email,
-              status: probe.status,
-              reason: probe.reason,
-              isGmail,
-              smtpCode: code,
-            };
-          }
-        }
         return verdict;
       }
 

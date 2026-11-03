@@ -360,6 +360,42 @@ function SmtpChecker() {
         const done = Math.min(offset + chunkEntries.length, entries.length);
         setProgress(Math.round((done / entries.length) * 100));
         setProgressLabel(`${done} / ${entries.length} checked`);
+
+        const liveGmail = enriched
+          .filter(row => row.isGmail && row.status === "live")
+          .map(row => row.email);
+        const REFINE_BATCH = 3;
+        for (let i = 0; i < liveGmail.length; i += REFINE_BATCH) {
+          if (abort.signal.aborted) break;
+          const slice = liveGmail.slice(i, i + REFINE_BATCH);
+          setProgressLabel(`${done} / ${entries.length} checked · VERIFY scan ${i + slice.length}/${liveGmail.length}`);
+          try {
+            const refineRes = await apiFetch("/api/emails/refine", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ emails: slice }),
+              signal: abort.signal,
+              timeoutMs: 60_000,
+            });
+            if (!refineRes.ok) continue;
+            const refineData = await refineRes.json() as {
+              updates?: Array<{ email: string; status: EmailResult["status"]; reason: string }>;
+            };
+            const byEmail = new Map(
+              (refineData.updates ?? []).map(update => [update.email.toLowerCase(), update]),
+            );
+            if (byEmail.size === 0) continue;
+            mergedResults = mergedResults.map(row => {
+              const update = byEmail.get(row.email.toLowerCase());
+              if (!update) return row;
+              return { ...row, status: update.status, reason: update.reason };
+            });
+            setResults(mergedResults);
+            setStats(smtpStatsFromSmtpRows(mergedResults));
+          } catch {
+            if (abort.signal.aborted) break;
+          }
+        }
       }
       setProgress(100);
       setProgressLabel(`${entries.length} / ${entries.length} done`);

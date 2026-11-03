@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { CheckEmailsBody, GetEmailStatsBody, LoginCheckEmailsBody, BrowserCheckEmailsBody } from "@workspace/api-zod";
 import { verifyEmails } from "../lib/emailVerifier.js";
+import { refineGmailLiveEmails } from "../lib/gmailIdentifierProbe.js";
 import { checkGmailLogins } from "../lib/imapChecker.js";
 import { browserLoginCheck } from "../lib/browserLoginChecker.js";
 
@@ -39,6 +40,17 @@ router.post("/emails/check", async (req, res) => {
     catchAll,
     unknown,
   });
+});
+
+/** Gmail LIVE follow-up: phone/SMS verify vs truly live. SMTP check stays fast. */
+router.post("/emails/refine", async (req, res) => {
+  const parsed = CheckEmailsBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+  const updates = await refineGmailLiveEmails(parsed.data.emails);
+  res.json({ updates });
 });
 
 router.post("/emails/stats", (req, res) => {

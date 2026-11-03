@@ -3,7 +3,7 @@ import { join } from "path";
 import type { EmailStatus } from "./emailVerifier.js";
 
 const PYTHON_SCRIPT = join(__dirname, "..", "gmail_identifier_probe.py");
-const PROBE_TIMEOUT_MS = 90_000;
+const PROBE_TIMEOUT_MS = 14_000;
 
 /** Limit parallel Chrome identifier probes (heavy). */
 let probeInFlight = 0;
@@ -65,15 +65,30 @@ export async function probeGmailIdentifier(email: string): Promise<ProbePayload 
       const child = spawn("python3", [PYTHON_SCRIPT], {
         stdio: ["pipe", "pipe", "pipe"],
         env: process.env,
+        detached: true,
       });
+
+      const killTree = () => {
+        if (!child.pid) return;
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          try { child.kill("SIGKILL"); } catch { /* already gone */ }
+        }
+      };
 
       let stdout = "";
       let stderr = "";
+      let settled = false;
+      const finish = (value: ProbePayload | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
       const timer = setTimeout(() => {
-        try {
-          child.kill("SIGTERM");
-        } catch {}
-        resolve({
+        killTree();
+        finish({
           status: "unknown",
           reason: "Gmail identifier probe timed out",
         });
@@ -87,32 +102,30 @@ export async function probeGmailIdentifier(email: string): Promise<ProbePayload 
       });
 
       child.on("error", (err) => {
-        clearTimeout(timer);
-        resolve({
+        finish({
           status: "unknown",
           reason: `Gmail identifier probe failed to start: ${err.message}`,
         });
       });
 
       child.on("close", (code) => {
-        clearTimeout(timer);
         const line = stdout.trim().split("\n").filter(Boolean).pop() ?? "";
         try {
           const parsed = JSON.parse(line) as { status?: string; reason?: string };
           const mapped = parsed.status ? mapProbeStatus(parsed.status) : null;
           if (!mapped) {
-            resolve({
+            finish({
               status: "unknown",
               reason: parsed.reason ?? "Gmail identifier probe returned no status",
             });
             return;
           }
-          resolve({
+          finish({
             status: mapped,
             reason: parsed.reason ?? "Gmail identifier probe",
           });
         } catch {
-          resolve({
+          finish({
             status: "unknown",
             reason:
               code === 0
@@ -126,4 +139,19 @@ export async function probeGmailIdentifier(email: string): Promise<ProbePayload 
       child.stdin.end();
     });
   });
+}
+
+/** Passwordless follow-up for Gmail addresses SMTP already marked live. */
+export async function refineGmailLiveEmails(
+  emails: string[],
+): Promise<Array<{ email: string; status: EmailStatus; reason: string }>> {
+  if (!isGmailIdentifierProbeEnabled()) return [];
+  const unique = [...new Set(emails.map(e => e.trim().toLowerCase()).filter(e => e.endsWith("@gmail.com") || e.endsWith("@googlemail.com")))];
+  const out: Array<{ email: string; status: EmailStatus; reason: string }> = [];
+  for (const email of unique) {
+    const probe = await probeGmailIdentifier(email);
+    if (!probe || probe.status === "unknown" || probe.status === "live") continue;
+    out.push({ email, status: probe.status, reason: probe.reason });
+  }
+  return out;
 }

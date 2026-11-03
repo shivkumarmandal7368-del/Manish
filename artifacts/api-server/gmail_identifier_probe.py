@@ -141,13 +141,7 @@ def probe(email: str, proxy: str | None) -> dict:
     driver = None
     try:
         driver = uc.Chrome(options=options, headless=headless, use_subprocess=True)
-        driver.set_page_load_timeout(35)
-
-        try:
-            driver.get("https://www.google.com/")
-            rand_sleep(800, 1200)
-        except Exception:
-            pass
+        driver.set_page_load_timeout(18)
 
         entry = (
             "https://accounts.google.com/v3/signin/identifier"
