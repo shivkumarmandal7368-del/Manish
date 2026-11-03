@@ -65,6 +65,8 @@ export function TelegramToExcel() {
   const syncFnRef = useRef<() => Promise<void>>(async () => {});
   /** Last finished sync stays phase=done. Ignore that until this click actually sees active=true. */
   const sawActiveThisRun = useRef(false);
+  const syncAbortRef = useRef<AbortController | null>(null);
+  const syncSession = useRef(0);
 
   const checkApiOnline = useCallback(async () => {
     const reachable = await isApiReachable();
@@ -106,6 +108,7 @@ export function TelegramToExcel() {
   }, []);
 
   const pollLiveSync = useCallback(async () => {
+    const session = syncSession.current;
     try {
       const [statusRes, progressRes] = await Promise.all([
         apiFetch("/api/telegram/status", { timeoutMs: 15_000 }),
@@ -124,6 +127,7 @@ export function TelegramToExcel() {
         excelRowCount?: number;
         appendedThisRun?: number;
       }>(progressRes);
+      if (session !== syncSession.current) return;
       setSyncProgress(progress);
       if (progress.active) {
         sawActiveThisRun.current = true;
@@ -391,6 +395,10 @@ export function TelegramToExcel() {
       return;
     }
     sawActiveThisRun.current = false;
+    const session = syncSession.current;
+    syncAbortRef.current?.abort();
+    const abort = new AbortController();
+    syncAbortRef.current = abort;
     setSyncing(true);
     setError("");
     setInfo("Sync shuru — rows live dikhengi...");
@@ -403,6 +411,7 @@ export function TelegramToExcel() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ limit: 15000, maxTasks: 400 }),
+        signal: abort.signal,
         timeoutMs: 600_000,
       });
       const data = await parseApiJson<{
@@ -420,7 +429,9 @@ export function TelegramToExcel() {
         totalValid?: number;
         totalInvalid?: number;
         error?: string;
+        cancelled?: boolean;
       }>(res);
+      if (session !== syncSession.current || abort.signal.aborted || data.cancelled) return;
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
 
       syncOk = true;
@@ -439,13 +450,13 @@ export function TelegramToExcel() {
         `Sync+checkgmail slow — session ${data.smtpValid ?? 0}/${data.smtpInvalid ?? 0}, total ${data.totalValid ?? 0}/${data.totalInvalid ?? 0}`,
       );
     } catch (e) {
+      if (session !== syncSession.current || abort.signal.aborted) return;
       const msg = e instanceof Error ? e.message : "Sync failed";
       setError(msg);
       pushLog(setUiLogs, `ERROR: ${msg}`);
       void fetchServerLogs();
     } finally {
-      // Pehle button normal — refreshStatus background mein (await se UI atakta tha)
-      setSyncing(false);
+      if (session === syncSession.current) setSyncing(false);
     }
     if (syncOk) {
       void refreshStatus();
@@ -518,8 +529,15 @@ export function TelegramToExcel() {
   };
 
   const resetScan = async () => {
-    if (!window.confirm("Sab Excel data delete hoga (Gmail/Pass/2FA) aur scan dubara shuru hoga. Continue?")) return;
-    pushLog(setUiLogs, "RESET SCAN + CLEAR EXCEL...");
+    if (!window.confirm("Telegram download reset hoga aur chal raha sync bhi ruk jayega. Valid/Disabled totals same rahenge. Continue?")) return;
+    syncSession.current += 1;
+    sawActiveThisRun.current = false;
+    syncAbortRef.current?.abort();
+    syncAbortRef.current = null;
+    setSyncing(false);
+    setSyncProgress(null);
+    setError("");
+    pushLog(setUiLogs, "RESET download + stop sync...");
     try {
       const res = await apiFetch("/api/telegram/reset-scan", { method: "POST" });
       const data = await parseApiJson<{ ok?: boolean; message?: string; error?: string }>(res);

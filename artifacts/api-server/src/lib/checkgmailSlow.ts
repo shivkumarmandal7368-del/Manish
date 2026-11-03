@@ -179,6 +179,8 @@ async function checkBatch(
     if ((seen.size > 0 && idle > 45_000) || idle > 90_000 || Date.now() - started > 120_000) break;
   }
 
+  if (signal?.aborted) return;
+
   for (const email of emails) {
     const key = email.trim().toLowerCase();
     if (seen.has(key)) continue;

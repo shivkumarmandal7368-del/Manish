@@ -30,6 +30,18 @@ let progress: TelegramSyncProgress = {
   startedAt: 0,
 };
 
+/** Bumps when the user resets a running sync so the old run cannot write again. */
+let syncGeneration = 0;
+
+export function currentTelegramSyncGeneration(): number {
+  return syncGeneration;
+}
+
+export function bumpTelegramSyncGeneration(): number {
+  syncGeneration += 1;
+  return syncGeneration;
+}
+
 export function getTelegramSyncProgress(): TelegramSyncProgress {
   return { ...progress };
 }

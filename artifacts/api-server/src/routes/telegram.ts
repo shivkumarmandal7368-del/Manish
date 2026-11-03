@@ -169,6 +169,10 @@ router.post("/telegram/sync", async (req, res) => {
     res.json(result);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof Error && err.name === "TelegramSyncCancelled") {
+      res.json({ cancelled: true, error: message });
+      return;
+    }
     await telegramLog("error", "sync", "Sync failed", message);
     res.status(400).json({ error: message });
   }
@@ -201,14 +205,10 @@ router.post("/telegram/logout", async (_req, res) => {
 
 router.post("/telegram/reset-scan", async (_req, res) => {
   try {
-    if (getTelegramSyncProgress().active) {
-      res.status(409).json({ error: "SYNC chal raha hai — khatam hone do, phir reset karo" });
-      return;
-    }
     await resetTelegramScanPointer();
     res.json({
       ok: true,
-      message: "Telegram download reset. SMTP check aur total results same rahenge.",
+      message: "Telegram download reset. Sync bhi ruk gaya. Valid/Disabled totals same rahenge.",
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

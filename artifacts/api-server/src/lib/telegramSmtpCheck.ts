@@ -63,6 +63,7 @@ export async function clearTelegramTotalResults(): Promise<void> {
  */
 export async function runTelegramSmtpCheck(
   rows: TelegramExcelRow[],
+  signal?: AbortSignal,
 ): Promise<TelegramSmtpSnapshot> {
   const wb = await readTelegramWorkbook();
   const alreadyTotal = new Set([...emailsOf(wb.totalValid), ...emailsOf(wb.totalInvalid)]);
@@ -121,9 +122,16 @@ export async function runTelegramSmtpCheck(
   });
 
   try {
-    await checkEmailsViaCheckgmail(unique.map(row => row.email), place);
+    await checkEmailsViaCheckgmail(unique.map(row => row.email), (verdict) => {
+      if (signal?.aborted) return;
+      place(verdict);
+    }, signal);
   } finally {
-    await writeTelegramWorkbook(wb);
+    if (!signal?.aborted) {
+      const fresh = await readTelegramWorkbook();
+      wb.telegram = fresh.telegram;
+      await writeTelegramWorkbook(wb);
+    }
   }
 
   const snap = snapshotFromWorkbook(wb);
