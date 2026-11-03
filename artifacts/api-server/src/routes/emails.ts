@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { CheckEmailsBody, GetEmailStatsBody, LoginCheckEmailsBody, BrowserCheckEmailsBody } from "@workspace/api-zod";
-import { verifyEmails } from "../lib/emailVerifier.js";
 import { refineGmailLiveEmails } from "../lib/gmailIdentifierProbe.js";
+import { checkEmailsViaCheckgmail } from "../lib/checkgmailSlow.js";
 import { checkGmailLogins } from "../lib/imapChecker.js";
 import { browserLoginCheck } from "../lib/browserLoginChecker.js";
 
@@ -21,25 +21,26 @@ router.post("/emails/check", async (req, res) => {
     return;
   }
 
-  const results = await verifyEmails(emails);
+  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders();
 
-  const live = results.filter((r) => r.status === "live").length;
-  const verify = results.filter((r) => r.status === "verify").length;
-  const invalid = results.filter((r) => r.status === "invalid").length;
-  const disabled = results.filter((r) => r.status === "disabled").length;
-  const catchAll = results.filter((r) => r.status === "catch_all").length;
-  const unknown = results.filter((r) => r.status === "unknown").length;
+  const write = (payload: unknown) => {
+    res.write(`${JSON.stringify(payload)}\n`);
+  };
 
-  res.json({
-    results,
-    total: results.length,
-    live,
-    verify,
-    invalid,
-    disabled,
-    catchAll,
-    unknown,
-  });
+  try {
+    await checkEmailsViaCheckgmail(emails, (result) => {
+      write({ type: "result", result });
+    });
+    write({ type: "done" });
+    res.end();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Slow check failed";
+    write({ type: "error", message });
+    res.end();
+  }
 });
 
 /** Gmail LIVE follow-up: phone/SMS verify vs truly live. SMTP check stays fast. */
