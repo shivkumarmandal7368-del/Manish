@@ -1,6 +1,6 @@
 import type { EmailResult, EmailStatus } from "./emailVerifier.js";
 
-const API_BASE = "https://api.checkgmail.online";
+const SITE_ORIGIN = "https://checkgmail.online";
 const SITE_HEADER = "G_CHECK_TRUSTED_SECRET_v2";
 const BATCH_SIZE = 200;
 
@@ -10,7 +10,7 @@ type CheckgmailItem = {
   originalStatus?: string;
 };
 
-type Session = { username: string; token: string };
+type Session = { username: string; token: string; cookie: string };
 
 let session: Session | null = null;
 
@@ -61,20 +61,36 @@ function reasonFor(status: EmailStatus, originalStatus?: string): string {
   }
 }
 
+function sessionCookie(response: Response): string {
+  const headerBag = response.headers as Headers & { getSetCookie?: () => string[] };
+  const listed = headerBag.getSetCookie?.() ?? [];
+  const combined = [...listed, response.headers.get("set-cookie") ?? ""];
+  for (const raw of combined) {
+    const match = raw.match(/gcheck_session=[^;]+/);
+    if (match) return match[0];
+  }
+  return "";
+}
+
+function isAuthFailure(message: string): boolean {
+  return /auth|private api|api key|login/i.test(message);
+}
+
 async function postJson(path: string, body: unknown, sessionHeaders?: Session): Promise<Record<string, unknown>> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "Accept": "application/json",
     "X-Auth-Site": SITE_HEADER,
-    "Origin": "https://checkgmail.online",
-    "Referer": "https://checkgmail.online/",
+    "Origin": SITE_ORIGIN,
+    "Referer": `${SITE_ORIGIN}/`,
     "User-Agent": "Mozilla/5.0",
   };
   if (sessionHeaders) {
     headers["X-User-Token"] = sessionHeaders.token;
     headers["X-User-Name"] = sessionHeaders.username;
+    if (sessionHeaders.cookie) headers["Cookie"] = sessionHeaders.cookie;
   }
-  const response = await fetch(`${API_BASE}${path}`, {
+  const response = await fetch(`${SITE_ORIGIN}${path}`, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
@@ -95,16 +111,31 @@ async function postJson(path: string, body: unknown, sessionHeaders?: Session): 
 async function login(): Promise<Session> {
   const username = process.env.CHECKGMAIL_USER_NAME?.trim();
   const password = process.env.CHECKGMAIL_USER_PASSWORD?.trim();
-  const existing = process.env.CHECKGMAIL_USER_TOKEN?.trim();
-  if (username && existing) return { username, token: existing };
   if (!username || !password) {
     throw new Error("checkgmail login missing — set CHECKGMAIL_USER_NAME and CHECKGMAIL_USER_PASSWORD");
   }
-  const data = await postJson("/api/system", { action: "login", username, password });
-  if (!data.success || typeof data.token !== "string") {
+  const response = await fetch(`${SITE_ORIGIN}/api/system`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Accept": "application/json",
+      "X-Auth-Site": SITE_HEADER,
+      "Origin": SITE_ORIGIN,
+      "Referer": `${SITE_ORIGIN}/`,
+      "User-Agent": "Mozilla/5.0",
+    },
+    body: JSON.stringify({ action: "login", username, password }),
+  });
+  const data = await response.json() as Record<string, unknown>;
+  const cookie = sessionCookie(response);
+  if (!response.ok || !data.success || !cookie) {
     throw new Error(String(data.message || "checkgmail login failed"));
   }
-  session = { username: String(data.username || username), token: data.token };
+  session = {
+    username: String(data.username || username),
+    token: typeof data.token === "string" ? data.token : "authenticated",
+    cookie,
+  };
   return session;
 }
 
@@ -133,16 +164,25 @@ async function checkBatch(
   signal?: AbortSignal,
 ): Promise<void> {
   const auth = await authed();
-  let submit = await postJson("/check", {
-    action: "submit",
-    emails,
-  }, auth);
+  let submit: Record<string, unknown>;
+  try {
+    submit = await postJson("/api/check", {
+      action: "submit",
+      emails,
+    }, auth);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!isAuthFailure(message)) throw err;
+    session = null;
+    const fresh = await login();
+    submit = await postJson("/api/check", { action: "submit", emails }, fresh);
+  }
 
-  if (submit.status === false && /auth/i.test(String(submit.message ?? ""))) {
+  if (submit.status === false && isAuthFailure(String(submit.message ?? ""))) {
     session = null;
     const fresh = await login();
     session = fresh;
-    submit = await postJson("/check", { action: "submit", emails }, fresh);
+    submit = await postJson("/api/check", { action: "submit", emails }, fresh);
   }
 
   if (!submit.status || typeof submit.jobId !== "string") {
@@ -157,7 +197,7 @@ async function checkBatch(
 
   while (!signal?.aborted) {
     await new Promise(resolve => setTimeout(resolve, seen.size === 0 ? 400 : 700));
-    const poll = await postJson("/check", { action: "poll", jobId, token }, await authed());
+    const poll = await postJson("/api/check", { action: "poll", jobId, token }, await authed());
     if (!poll.status) {
       throw new Error(String(poll.message || "Slow check poll failed"));
     }
