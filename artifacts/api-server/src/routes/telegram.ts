@@ -6,10 +6,13 @@ import {
   verifyTelegramCode,
   verifyTelegramPassword,
   syncTelegramMessages,
+  getTelegramSyncProgress,
   logoutTelegram,
   resetTelegramScanPointer,
+  clearTelegramSessionSmtp,
+  clearTelegramTotalResults,
 } from "../lib/telegramService.js";
-import { readExcelBuffer } from "../lib/telegramExcel.js";
+import { readExcelPart, type ExcelPart } from "../lib/telegramWorkbook.js";
 import {
   clearTelegramLogs,
   getTelegramLogs,
@@ -153,6 +156,10 @@ router.post("/telegram/auth/verify-password", async (req, res) => {
   }
 });
 
+router.get("/telegram/sync/progress", (_req, res) => {
+  res.json(getTelegramSyncProgress());
+});
+
 router.post("/telegram/sync", async (req, res) => {
   const limit = clampSyncLimit(req.body?.limit);
   const maxTasks = clampTasksPerRun(req.body?.maxTasks);
@@ -162,16 +169,23 @@ router.post("/telegram/sync", async (req, res) => {
     res.json(result);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof Error && err.name === "TelegramSyncCancelled") {
+      res.json({ cancelled: true, error: message });
+      return;
+    }
     await telegramLog("error", "sync", "Sync failed", message);
     res.status(400).json({ error: message });
   }
 });
 
-router.get("/telegram/excel", async (_req, res) => {
+router.get("/telegram/excel", async (req, res) => {
+  const allowed = new Set(["all", "telegram", "smtp-valid", "smtp-invalid", "total-valid", "total-invalid"]);
+  const raw = String(req.query.part ?? "all");
+  const part = (allowed.has(raw) ? raw : "all") as ExcelPart;
   try {
-    const buffer = await readExcelBuffer();
+    const { filename, buffer } = await readExcelPart(part);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", 'attachment; filename="telegram_export.xlsx"');
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.send(buffer);
   } catch {
     res.status(404).json({ error: "Excel file abhi nahi bani — pehle sync karo" });
@@ -192,7 +206,30 @@ router.post("/telegram/logout", async (_req, res) => {
 router.post("/telegram/reset-scan", async (_req, res) => {
   try {
     await resetTelegramScanPointer();
-    res.json({ ok: true, message: "Reset ho gaya — Excel khali + dubara SYNC kar sakte ho" });
+    res.json({
+      ok: true,
+      message: "Telegram download reset. Sync bhi ruk gaya. Valid/Disabled totals same rahenge.",
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ error: message });
+  }
+});
+
+router.post("/telegram/reset-smtp", async (_req, res) => {
+  try {
+    await clearTelegramSessionSmtp();
+    res.json({ ok: true, message: "Check reset — sirf is telegram ke Valid/Disabled zero. Total same hai." });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ error: message });
+  }
+});
+
+router.post("/telegram/reset-totals", async (_req, res) => {
+  try {
+    await clearTelegramTotalResults();
+    res.json({ ok: true, message: "Total Valid aur Total Disabled zero." });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: message });

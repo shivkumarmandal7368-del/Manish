@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { CheckEmailsBody, GetEmailStatsBody, LoginCheckEmailsBody, BrowserCheckEmailsBody } from "@workspace/api-zod";
-import { verifyEmails } from "../lib/emailVerifier.js";
+import { refineGmailLiveEmails } from "../lib/gmailIdentifierProbe.js";
+import { checkEmailsViaCheckgmail } from "../lib/checkgmailSlow.js";
 import { checkGmailLogins } from "../lib/imapChecker.js";
 import { browserLoginCheck } from "../lib/browserLoginChecker.js";
 
@@ -20,23 +21,37 @@ router.post("/emails/check", async (req, res) => {
     return;
   }
 
-  const results = await verifyEmails(emails);
+  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders();
 
-  const valid = results.filter((r) => r.status === "valid").length;
-  const invalid = results.filter((r) => r.status === "invalid").length;
-  const disabled = results.filter((r) => r.status === "disabled").length;
-  const catchAll = results.filter((r) => r.status === "catch_all").length;
-  const unknown = results.filter((r) => r.status === "unknown").length;
+  const write = (payload: unknown) => {
+    res.write(`${JSON.stringify(payload)}\n`);
+  };
 
-  res.json({
-    results,
-    total: results.length,
-    valid,
-    invalid,
-    disabled,
-    catchAll,
-    unknown,
-  });
+  try {
+    await checkEmailsViaCheckgmail(emails, (result) => {
+      write({ type: "result", result });
+    });
+    write({ type: "done" });
+    res.end();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Slow check failed";
+    write({ type: "error", message });
+    res.end();
+  }
+});
+
+/** Gmail LIVE follow-up: phone/SMS verify vs truly live. SMTP check stays fast. */
+router.post("/emails/refine", async (req, res) => {
+  const parsed = CheckEmailsBody.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+  const updates = await refineGmailLiveEmails(parsed.data.emails);
+  res.json({ updates });
 });
 
 router.post("/emails/stats", (req, res) => {
@@ -48,20 +63,23 @@ router.post("/emails/stats", (req, res) => {
 
   const { results } = parsed.data;
   const total = results.length;
-  const valid = results.filter((r: { status: string }) => r.status === "valid").length;
+  const live = results.filter((r: { status: string }) => r.status === "live").length;
+  const verify = results.filter((r: { status: string }) => r.status === "verify").length;
   const invalid = results.filter((r: { status: string }) => r.status === "invalid").length;
   const disabled = results.filter((r: { status: string }) => r.status === "disabled").length;
   const catchAll = results.filter((r: { status: string }) => r.status === "catch_all").length;
   const unknown = results.filter((r: { status: string }) => r.status === "unknown").length;
+  const good = live + verify;
 
   res.json({
     total,
-    valid,
+    live,
+    verify,
     invalid,
     disabled,
     catchAll,
     unknown,
-    validPercent: total > 0 ? Math.round((valid / total) * 100) : 0,
+    validPercent: total > 0 ? Math.round((good / total) * 100) : 0,
     invalidPercent: total > 0 ? Math.round((invalid / total) * 100) : 0,
   });
 });

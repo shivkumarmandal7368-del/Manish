@@ -1,19 +1,19 @@
 import React, { useState, useEffect, useRef } from "react"
 import * as XLSX from "xlsx"
-import { useGetEmailStats, useLoginCheckEmails } from "@workspace/api-client-react"
+import { useLoginCheckEmails } from "@workspace/api-client-react"
 import type { EmailResult, EmailStats, LoginResult, BrowserLoginResult } from "@workspace/api-client-react"
 import { getBrowserResultCategory } from "@/lib/browserResultCategory"
 import {
   credentialsToInputText,
   parseCredentialsFromFile,
   parseSmtpPayload,
-  formatSmtpPayloadWithSeries,
   type ParsedCredential,
   type SmtpEntry,
 } from "@/lib/parseCredentialFile"
 import { apiFetch, isApiReachable } from "@/lib/apiBase"
 import { TelegramToExcel } from "@/components/telegram/TelegramToExcel"
 import { GmailPaySave } from "@/components/gmailPay/GmailPaySave"
+import { NumberedPayloadEditor } from "@/components/smtp/NumberedPayloadEditor"
 
 // Extended result type: adds "checking" in-flight status + per-account timing + original credentials
 type ExtBrowserResult = Omit<BrowserLoginResult, "status"> & {
@@ -101,7 +101,7 @@ import {
   Lock, MailCheck, MailX, RefreshCw, Globe, Loader2, Trash2, PauseCircle, PlayCircle, Zap, Copy, Upload, MessageSquare, Wallet
 } from "lucide-react"
 
-type SmtpFilter = "all" | "valid" | "invalid" | "disabled" | "catch_all" | "unknown";
+type SmtpFilter = "all" | "live" | "verify" | "invalid" | "disabled" | "catch_all" | "unknown";
 type Mode = "smtp" | "login" | "browser" | "app_password" | "telegram" | "gmail_pay";
 type LoginList = "opened" | "not_opened" | "delete" | "unknown" | "fingerprint";
 
@@ -169,58 +169,229 @@ type SmtpRowResult = EmailResult & {
   totpSecret?: string;
 };
 
+const SMTP_MAX_ENTRIES = 500;
+const SMTP_CHUNK_SIZE = 35;
+
+function smtpStatsFromSmtpRows(rows: SmtpRowResult[]): EmailStats {
+  const total = rows.length;
+  let live = 0;
+  let verify = 0;
+  let invalid = 0;
+  let disabled = 0;
+  let catchAll = 0;
+  let unknown = 0;
+  for (const row of rows) {
+    switch (row.status) {
+      case "live":
+        live += 1;
+        break;
+      case "verify":
+        verify += 1;
+        break;
+      case "invalid":
+        invalid += 1;
+        break;
+      case "disabled":
+        disabled += 1;
+        break;
+      case "catch_all":
+        catchAll += 1;
+        break;
+      default:
+        unknown += 1;
+    }
+  }
+  const good = live + verify;
+  return {
+    total,
+    live,
+    verify,
+    invalid,
+    disabled,
+    catchAll,
+    unknown,
+    validPercent: total > 0 ? Math.round((good / total) * 100) : 0,
+    invalidPercent: total > 0 ? Math.round((invalid / total) * 100) : 0,
+  };
+}
+
+function smtpRowMatchesFilter(row: SmtpRowResult, filter: SmtpFilter): boolean {
+  if (filter === "all") return true;
+  return row.status === filter;
+}
+
+function enrichSmtpResults(batch: EmailResult[], chunkEntries: SmtpEntry[]): SmtpRowResult[] {
+  return batch.map((row, idx) => {
+    const entry =
+      chunkEntries[idx]?.email.toLowerCase() === row.email.toLowerCase()
+        ? chunkEntries[idx]
+        : chunkEntries.find(e => e.email.toLowerCase() === row.email.toLowerCase());
+    return {
+      ...row,
+      series: entry?.series ?? chunkEntries[idx]?.series ?? idx + 1,
+      password: entry?.password,
+      totpSecret: entry?.totp,
+    };
+  });
+}
+
+const SMTP_EXPORT_SHEETS: { category: EmailResult["status"]; sheetName: string }[] = [
+  { category: "live", sheetName: "Live" },
+  { category: "verify", sheetName: "Verify" },
+  { category: "invalid", sheetName: "Invalid" },
+  { category: "disabled", sheetName: "Disabled" },
+  { category: "catch_all", sheetName: "Catch-all" },
+  { category: "unknown", sheetName: "Unknown" },
+];
+
+function smtpCredentialExportRows(rows: SmtpRowResult[]): string[][] {
+  return rows.map(r => [r.email, r.password ?? "", r.totpSecret ?? ""]);
+}
+
+function downloadSmtpWorkbookByStatus(allResults: SmtpRowResult[]) {
+  const workbook = XLSX.utils.book_new();
+  const headers = ["Gmail", "Password", "2FA Secret"];
+  let sheetCount = 0;
+
+  for (const { category, sheetName } of SMTP_EXPORT_SHEETS) {
+    const rows = allResults
+      .filter(r => r.status === category)
+      .sort((a, b) => a.series - b.series);
+    if (rows.length === 0) continue;
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...smtpCredentialExportRows(rows)]);
+    XLSX.utils.book_append_sheet(workbook, worksheet, sheetName.slice(0, 31));
+    sheetCount += 1;
+  }
+
+  if (sheetCount === 0) return;
+
+  const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+  downloadBlob(
+    new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
+    "smtp_by_status.xlsx",
+  );
+}
+
 function SmtpChecker() {
   const [inputText, setInputText] = useState("");
   const [results, setResults] = useState<SmtpRowResult[]>([]);
   const [stats, setStats] = useState<EmailStats | null>(null);
   const [filter, setFilter] = useState<SmtpFilter>("all");
   const [progress, setProgress] = useState(0);
+  const [progressLabel, setProgressLabel] = useState("");
   const [isChecking, setIsChecking] = useState(false);
   const [uploadError, setUploadError] = useState("");
+  const [checkError, setCheckError] = useState("");
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const credentialFileRef = useRef<HTMLInputElement | null>(null);
   const entriesRef = useRef<SmtpEntry[]>([]);
+  const checkAbortRef = useRef<AbortController | null>(null);
 
-  const getStatsMutation = useGetEmailStats();
+  const lineCount = inputText ? inputText.split("\n").length : 0;
+  const parsedPreview = parseSmtpPayload(inputText);
+  const validLineCount = parsedPreview.length;
 
-  const handleCheck = async () => {
-    const entries = parseSmtpPayload(inputText);
-    if (entries.length === 0) return;
-
-    entriesRef.current = entries;
-    setInputText(formatSmtpPayloadWithSeries(entries));
+  const handleClear = () => {
+    checkAbortRef.current?.abort();
+    checkAbortRef.current = null;
+    setInputText("");
     setResults([]);
     setStats(null);
     setFilter("all");
-    setProgress(10);
+    setProgress(0);
+    setProgressLabel("");
+    setIsChecking(false);
+    setUploadError("");
+    setCheckError("");
+    setUploadedFileName(null);
+    entriesRef.current = [];
+  };
+
+  const handleCheck = async () => {
+    const entries = parseSmtpPayload(inputText);
+    if (entries.length === 0) {
+      setCheckError("Kam se kam ek valid email line daalo");
+      return;
+    }
+    if (entries.length > SMTP_MAX_ENTRIES) {
+      setCheckError(`Max ${SMTP_MAX_ENTRIES} accounts ek scan mein — abhi ${entries.length} hain`);
+      return;
+    }
+
+    checkAbortRef.current?.abort();
+    const abort = new AbortController();
+    checkAbortRef.current = abort;
+
+    entriesRef.current = entries;
+    setCheckError("");
+    setResults([]);
+    setStats(null);
+    setFilter("all");
+    setProgress(0);
+    setProgressLabel(`0 / ${entries.length} checked`);
     setIsChecking(true);
 
-    const iv = setInterval(() => setProgress(p => Math.min(p + 8, 90)), 400);
+    let mergedResults: SmtpRowResult[] = [];
+
     try {
       const res = await apiFetch("/api/emails/check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ emails: entries.map(e => e.email) }),
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(300_000)]),
+        timeoutMs: 300_000,
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json() as { results: EmailResult[] };
-      const entryByEmail = new Map(entries.map(e => [e.email.toLowerCase(), e]));
-      const enriched: SmtpRowResult[] = (data.results ?? []).map((row, idx) => {
-        const entry = entryByEmail.get(row.email.toLowerCase()) ?? entries[idx];
-        return {
-          ...row,
-          series: entry?.series ?? idx + 1,
-          password: entry?.password,
-          totpSecret: entry?.totp,
-        };
-      });
-      setResults(enriched);
-      getStatsMutation.mutate({ data: { results: data.results } }, { onSuccess: setStats });
+      if (!res.ok || !res.body) {
+        const errBody = await res.text().catch(() => "");
+        throw new Error(errBody.slice(0, 160) || `HTTP ${res.status}`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const byEmail = new Map(entries.map(entry => [entry.email.toLowerCase(), entry]));
+
+      const applyResult = (result: EmailResult) => {
+        const entry = byEmail.get(result.email.toLowerCase());
+        if (!entry) return;
+        const enriched = enrichSmtpResults([result], [entry]);
+        mergedResults = mergedResults.filter(row => row.email.toLowerCase() !== result.email.toLowerCase());
+        mergedResults = [...mergedResults, ...enriched].sort((a, b) => a.series - b.series);
+        setResults(mergedResults);
+        setStats(smtpStatsFromSmtpRows(mergedResults));
+        const done = mergedResults.length;
+        setProgress(Math.round((done / entries.length) * 100));
+        setProgressLabel(`${done} / ${entries.length} · Slow (Realtime) checkgmail.online`);
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const message = JSON.parse(line) as { type?: string; result?: EmailResult; message?: string };
+          if (message.type === "error") throw new Error(message.message || "Slow check failed");
+          if (message.type === "result" && message.result) applyResult(message.result);
+        }
+      }
+
       setProgress(100);
-    } catch {
-      setProgress(0);
+      setProgressLabel(`${mergedResults.length} / ${entries.length} done · checkgmail slow`);
+    } catch (e) {
+      if (abort.signal.aborted) {
+        setCheckError("Scan cancel / clear ho gaya");
+      } else {
+        const msg = e instanceof Error ? e.message : "SMTP scan failed";
+        setCheckError(msg);
+        if (mergedResults.length > 0) {
+          setStats(smtpStatsFromSmtpRows(mergedResults));
+        }
+      }
     } finally {
-      clearInterval(iv);
+      if (checkAbortRef.current === abort) checkAbortRef.current = null;
       setIsChecking(false);
     }
   };
@@ -236,9 +407,17 @@ function SmtpChecker() {
         ...(c.totp ? { totp: c.totp } : {}),
       }));
       entriesRef.current = entries;
-      setInputText(formatSmtpPayloadWithSeries(entries));
+      setInputText(
+        entries
+          .map(entry => {
+            const payload = [entry.email, entry.password, entry.totp].filter(Boolean).join(":");
+            return payload;
+          })
+          .join("\n"),
+      );
       setUploadedFileName(file.name);
       setUploadError("");
+      setCheckError("");
     } catch (error) {
       setUploadError(error instanceof Error ? error.message : "File read nahi ho payi");
       setUploadedFileName(null);
@@ -246,36 +425,22 @@ function SmtpChecker() {
   };
 
   const handleExportTxt = () => {
-    const rows = filter === "all" ? results : results.filter(r => r.status === filter);
+    const rows = results.filter(r => smtpRowMatchesFilter(r, filter));
     download(
       rows
         .sort((a, b) => a.series - b.series)
-        .map(r => [r.series, r.email, r.status, r.smtpCode || "", r.reason || ""].join(":"))
+        .map(r => {
+          const cred = [r.email, r.password ?? "", r.totpSecret ?? ""].filter((part, i) => i === 0 || part).join(":");
+          return `${r.series}:${cred}:${r.status}:${r.smtpCode || ""}:${r.reason || ""}`;
+        })
         .join("\n"),
       `smtp_${filter}.txt`,
     );
   };
 
-  const downloadSmtpValidExcel = () => {
-    const valid = results
-      .filter(r => r.status === "valid")
-      .sort((a, b) => a.series - b.series);
-    const headers = ["#", "Email", "Password", "2FA"];
-    const data = valid.map(r => [r.series, r.email, r.password ?? "", r.totpSecret ?? ""]);
-    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Valid SMTP");
-    const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
-    downloadBlob(
-      new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
-      "smtp_valid.xlsx",
-    );
-  };
-
-  const filtered = (filter === "all" ? results : results.filter(r => r.status === filter))
+  const filtered = results
+    .filter(r => smtpRowMatchesFilter(r, filter))
     .sort((a, b) => a.series - b.series);
-  const validCount = results.filter(r => r.status === "valid").length;
-
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       <div className="lg:col-span-1">
@@ -284,16 +449,26 @@ function SmtpChecker() {
             <CardTitle className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Target Payload</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <Textarea
-              placeholder={"email@gmail.com:password:2FA_SECRET\nya sirf email@gmail.com"}
-              className="min-h-[240px] resize-y bg-background/50 font-mono text-sm leading-relaxed"
+            <NumberedPayloadEditor
               value={inputText}
-              onChange={e => { setInputText(e.target.value); setUploadError(""); }}
+              onChange={v => {
+                setInputText(v);
+                setUploadError("");
+                setCheckError("");
+              }}
               disabled={isChecking}
+              placeholder={"Excel copy (TAB):  email@gmail.com    password    2fa_key\nExample: matthewmartinlbc339@gmail.com + pass + 3qtbv32u...\nAlso : and | — sirf email bhi chalega"}
             />
+            <p className="text-[10px] text-muted-foreground/80 font-mono leading-relaxed flex flex-wrap gap-x-3 gap-y-1">
+              <span>Lines: <strong className="text-foreground/90">{lineCount}</strong></span>
+              <span>Valid entries: <strong className="text-primary">{validLineCount}</strong></span>
+              <span>With pass+2FA: <strong className="text-green-400/90">{parsedPreview.filter(e => e.password && e.totp).length}</strong></span>
+              <span>Max/scan: {SMTP_MAX_ENTRIES}</span>
+            </p>
             <p className="text-[10px] text-muted-foreground/80 font-mono leading-relaxed">
-              SMTP check <span className="text-primary">sirf Gmail address</span> se hota hai — password kabhi use nahi hota.
-              Excel se upload karo to pass/2FA sirf <span className="text-green-400/80">valid export</span> ke liye save honge.
+              Sabse common: <span className="text-primary">Gmail [TAB] Pass [TAB] 2FA</span> (Excel se direct paste).
+              SMTP mailbox check — <span className="text-green-400/80">LIVE</span> = chalta mailbox;
+              <span className="text-yellow-400/90"> VERIFY</span> = Gmail number/phone verification maangta hai (SMTP signal).
             </p>
             <input
               ref={credentialFileRef}
@@ -326,18 +501,35 @@ function SmtpChecker() {
             {uploadError && (
               <p className="text-[11px] font-mono text-red-400/90">{uploadError}</p>
             )}
-            <Button className="w-full font-mono font-medium tracking-wide" size="lg"
-              onClick={handleCheck} disabled={isChecking || !inputText.trim()}>
-              {isChecking ? "VERIFYING..." : "INITIATE SCAN"}
-            </Button>
+            {checkError && (
+              <p className="text-[11px] font-mono text-red-400/90">{checkError}</p>
+            )}
+            <div className="flex gap-2">
+              <Button className="flex-1 font-mono font-medium tracking-wide" size="lg"
+                onClick={handleCheck} disabled={isChecking || validLineCount === 0}>
+                {isChecking ? "VERIFYING..." : "INITIATE SCAN"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                className="font-mono shrink-0"
+                onClick={handleClear}
+                disabled={!isChecking && !inputText.trim() && results.length === 0}
+                title="Input + results clear (running scan ko bhi rokta hai)"
+              >
+                <Trash2 className="w-4 h-4" />
+              </Button>
+            </div>
           </CardContent>
         </Card>
       </div>
 
       <div className="lg:col-span-2 space-y-5">
-        <div className="grid grid-cols-3 md:grid-cols-6 gap-3">
+        <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-3">
           <StatCard title="TOTAL" value={stats?.total ?? 0} />
-          <StatCard title="VALID" value={stats?.valid ?? 0} trend="valid" icon={<CheckCircle2 className="w-4 h-4" />} />
+          <StatCard title="LIVE" value={stats?.live ?? 0} trend="valid" icon={<CheckCircle2 className="w-4 h-4" />} />
+          <StatCard title="VERIFY" value={stats?.verify ?? 0} trend="catchall" icon={<Smartphone className="w-4 h-4" />} />
           <StatCard title="INVALID" value={stats?.invalid ?? 0} trend="invalid" icon={<XCircle className="w-4 h-4" />} />
           <StatCard title="DISABLED" value={(stats as any)?.disabled ?? 0} trend="disabled" icon={<ShieldAlert className="w-4 h-4" />} />
           <StatCard title="CATCH-ALL" value={stats?.catchAll ?? 0} trend="catchall" icon={<AlertTriangle className="w-4 h-4" />} />
@@ -347,7 +539,8 @@ function SmtpChecker() {
         {isChecking && (
           <div className="space-y-2">
             <div className="flex justify-between text-xs font-mono text-muted-foreground uppercase tracking-wider">
-              <span>Establishing SMTP Handshakes...</span><span>{progress}%</span>
+              <span>Slow (Realtime) — checkgmail.online</span>
+              <span>{progressLabel || `${progress}%`}</span>
             </div>
             <Progress value={progress} className="h-1 bg-border" />
           </div>
@@ -356,7 +549,7 @@ function SmtpChecker() {
         <Card className="border-border bg-card/50 min-h-[360px] flex flex-col overflow-hidden">
           <div className="border-b border-border p-3 flex flex-wrap gap-2 items-center justify-between bg-card">
             <div className="flex flex-wrap gap-1">
-              {(["all","valid","invalid","disabled","catch_all","unknown"] as SmtpFilter[]).map(f => (
+              {(["all","live","verify","invalid","disabled","catch_all","unknown"] as SmtpFilter[]).map(f => (
                 <FilterButton key={f} active={filter === f} onClick={() => setFilter(f)}>{f.replace("_"," ").toUpperCase()}</FilterButton>
               ))}
             </div>
@@ -367,11 +560,11 @@ function SmtpChecker() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={downloadSmtpValidExcel}
-                disabled={validCount === 0}
+                onClick={() => downloadSmtpWorkbookByStatus(results)}
+                disabled={results.length === 0}
                 className="font-mono text-xs h-8 border-green-500/40 text-green-400 hover:bg-green-500/10"
               >
-                <Download className="w-3 h-3 mr-2" />VALID .XLSX ({validCount})
+                <Download className="w-3 h-3 mr-2" />EXPORT .XLSX (sheets)
               </Button>
             </div>
           </div>
@@ -381,7 +574,9 @@ function SmtpChecker() {
                 <TableHeader className="bg-background/50 sticky top-0 backdrop-blur-sm z-10">
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="font-mono text-xs w-[48px] text-center sticky left-0 bg-card/80 backdrop-blur-sm z-20">#</TableHead>
-                    <TableHead className="font-mono text-xs">EMAIL</TableHead>
+                    <TableHead className="font-mono text-xs">GMAIL</TableHead>
+                    <TableHead className="font-mono text-xs w-[72px]">PASS</TableHead>
+                    <TableHead className="font-mono text-xs w-[72px]">2FA</TableHead>
                     <TableHead className="font-mono text-xs w-[100px]">STATUS</TableHead>
                     <TableHead className="font-mono text-xs w-[70px]">CODE</TableHead>
                     <TableHead className="font-mono text-xs min-w-[160px]">DIAGNOSTIC</TableHead>
@@ -393,7 +588,9 @@ function SmtpChecker() {
                     <TableRow key={`${r.series}-${r.email}`} className="font-mono text-sm">
                       <TableCell className="text-center text-muted-foreground/80 text-xs tabular-nums sticky left-0 bg-card/80 backdrop-blur-sm font-semibold">{r.series}</TableCell>
                       <TableCell className="font-medium text-foreground/90">{r.email}</TableCell>
-                      <TableCell><StatusBadge status={r.status} /></TableCell>
+                      <TableCell className="text-muted-foreground text-xs">{r.password ? "••••" : "—"}</TableCell>
+                      <TableCell className="text-muted-foreground text-xs">{r.totpSecret ? "••••" : "—"}</TableCell>
+                      <TableCell><SmtpStatusBadge row={r} /></TableCell>
                       <TableCell className="text-muted-foreground">{r.smtpCode || "—"}</TableCell>
                       <TableCell className="text-muted-foreground break-words">{r.reason}</TableCell>
                       <TableCell>
@@ -2512,10 +2709,21 @@ function FilterButton({ active, children, onClick, className }: { active?: boole
   );
 }
 
+function SmtpStatusBadge({ row }: { row: SmtpRowResult }) {
+  return <StatusBadge status={row.status} />;
+}
+
 function StatusBadge({ status }: { status: EmailResult["status"] | "disabled" }) {
   if (status === "disabled") return <Badge variant="outline" className="uppercase font-mono tracking-wider text-[10px] py-0 border-orange-500/50 text-orange-400 bg-orange-400/10">DISABLED</Badge>;
+  if (status === "verify") {
+    return (
+      <Badge variant="outline" className="uppercase font-mono tracking-wider text-[10px] py-0 flex items-center gap-1 w-fit border-yellow-500/50 text-yellow-400 bg-yellow-400/10">
+        <Smartphone className="w-3 h-3" />VERIFY
+      </Badge>
+    );
+  }
   const props = {
-    valid: { variant: "valid", label: "VALID" },
+    live: { variant: "valid", label: "LIVE" },
     invalid: { variant: "invalid", label: "INVALID" },
     catch_all: { variant: "catchall", label: "CATCH-ALL" },
     unknown: { variant: "unknown", label: "UNKNOWN" },

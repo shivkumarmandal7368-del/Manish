@@ -7,22 +7,73 @@ import {
   saveAuthState,
   loadProcessedIds,
   appendProcessedIds,
+  flushProcessedIdsSession,
+  mergeProcessedIds,
+  openProcessedIdsSession,
   clearProcessedIds,
   excelExists,
   clearSession,
+  ensureTelegramSetup,
   type TelegramConfig,
 } from "./telegramStore.js";
-import { appendRowsToExcel, readExcelPreview, readExistingEmails } from "./telegramExcel.js";
+import {
+  appendRowToExcelSession,
+  clearTelegramCredentialSheet,
+  excelSessionRowCount,
+  flushTelegramExcelSession,
+  openTelegramExcelSession,
+  readExcelPreview,
+} from "./telegramExcel.js";
+import { getTelegramSmtpSnapshot, runTelegramSmtpCheck } from "./telegramSmtpCheck.js";
 import { parseTaskMessages, toMessageItems, analyzeTaskItems, isTaskStartMessage, messageText } from "./telegramMessageParser.js";
 import { TELEGRAM_PARSER_VERSION } from "./telegramParserVersion.js";
-import { clampSyncLimit, clampTasksPerRun, TELEGRAM_SYNC_DEFAULT_LIMIT, TELEGRAM_SYNC_MAX_TASKS_PER_RUN } from "./telegramSyncConfig.js";
+import {
+  clampSyncLimit,
+  clampTasksPerRun,
+  TELEGRAM_SYNC_DEFAULT_LIMIT,
+  TELEGRAM_SYNC_FLUSH_EVERY_ROWS,
+  TELEGRAM_SYNC_MAX_TASKS_PER_RUN,
+} from "./telegramSyncConfig.js";
+import { TelegramOcrSession } from "./telegramOcr.js";
 import { getTelegramLibs, type TelegramClient } from "./telegramLoader.js";
 import { formatTelegramError, safeDisconnect, normalizeTelegramCode } from "./telegramErrors.js";
 import { telegramLog } from "./telegramLogger.js";
 import { TELEGRAM_AUTH_VERSION } from "./telegramAuthVersion.js";
 import { TELEGRAM_PATHS } from "./telegramPaths.js";
+import {
+  beginTelegramSync,
+  bumpTelegramSyncGeneration,
+  currentTelegramSyncGeneration,
+  finishTelegramSync,
+  getTelegramSyncProgress,
+  patchTelegramSyncProgress,
+  resetTelegramSyncProgress,
+} from "./telegramSyncProgress.js";
+import type { TelegramExcelRow } from "./telegramExcel.js";
 
 let pendingAuthClient: TelegramClient | null = null;
+let syncInFlight: Promise<Awaited<ReturnType<typeof syncTelegramMessagesInner>>> | null = null;
+let syncAbort: AbortController | null = null;
+let activeSyncClient: TelegramClient | null = null;
+
+class TelegramSyncCancelled extends Error {
+  constructor() {
+    super("Sync reset");
+    this.name = "TelegramSyncCancelled";
+  }
+}
+
+/** Stop the in-flight sync and keep it from writing the download sheet afterwards. */
+export function cancelRunningTelegramSync(): number {
+  syncAbort?.abort();
+  const generation = bumpTelegramSyncGeneration();
+  resetTelegramSyncProgress();
+  const client = activeSyncClient;
+  if (client) void safeDisconnect(client);
+  return generation;
+}
+
+export { getTelegramSyncProgress };
 let lastSendCodeAt = 0;
 const SEND_CODE_COOLDOWN_MS = 45_000;
 
@@ -34,9 +85,7 @@ async function disconnectPendingAuth(): Promise<void> {
 }
 
 async function getConfigOrThrow(): Promise<TelegramConfig> {
-  const config = await loadConfig();
-  if (!config) throw new Error("Telegram config missing — API ID, API Hash, aur chat target set karo");
-  return config;
+  return ensureTelegramSetup();
 }
 
 async function buildClient(
@@ -90,7 +139,8 @@ async function releaseAuthClient(client: TelegramClient, disconnect: boolean): P
 }
 
 export async function getTelegramStatus() {
-  const config = await loadConfig();
+  const usingDefaults = !(await loadConfig());
+  const config = await ensureTelegramSetup();
   const authState = await loadAuthState();
   const session = await loadSession();
   const hasExcel = await excelExists();
@@ -103,18 +153,24 @@ export async function getTelegramStatus() {
     }
   }
   const processedCount = (await loadProcessedIds()).size;
+  const smtpTotals = await getTelegramSmtpSnapshot();
 
   // Fast status — no live Telegram network call (prevents HTTP 500/timeouts on page load).
   const authorized = authState.step === "ready" && session.length > 0;
 
   return {
-    configured: Boolean(config),
+    configured: true,
+    usingDefaults,
     authorized,
     authStep: authState.step,
     chatTarget: config?.chatTarget ?? null,
     phone: config?.phone ?? null,
     excelRowCount: preview.total,
     processedMessageCount: processedCount,
+    smtpValid: smtpTotals.smtpValid,
+    smtpInvalid: smtpTotals.smtpInvalid,
+    totalValid: smtpTotals.totalValid,
+    totalInvalid: smtpTotals.totalInvalid,
     recentRows: preview.rows,
     lastError: authState.lastError ?? null,
     hasSession: session.length > 0,
@@ -157,18 +213,19 @@ export async function sendTelegramCode(phone: string): Promise<{
   isCodeViaApp: boolean;
   deliveryHint: string;
 }> {
-  await telegramLog("info", "auth", `Send code request (auth v${TELEGRAM_AUTH_VERSION})`, phone);
-
   const now = Date.now();
   if (now - lastSendCodeAt < SEND_CODE_COOLDOWN_MS) {
     const waitSec = Math.ceil((SEND_CODE_COOLDOWN_MS - (now - lastSendCodeAt)) / 1000);
     throw new Error(`Thoda wait karo — ${waitSec} sec baad SEND CODE dabao`);
   }
 
+  const config = await getConfigOrThrow();
+
+  await telegramLog("info", "auth", `Send code request (auth v${TELEGRAM_AUTH_VERSION})`, phone);
+
   await disconnectPendingAuth();
   await clearSession();
 
-  const config = await getConfigOrThrow();
   const client = await buildClient(config, { emptySession: true });
 
   try {
@@ -303,6 +360,19 @@ export async function verifyTelegramPassword(password: string): Promise<void> {
 export async function syncTelegramMessages(
   limit = TELEGRAM_SYNC_DEFAULT_LIMIT,
   maxTasksPerRun = TELEGRAM_SYNC_MAX_TASKS_PER_RUN,
+): Promise<Awaited<ReturnType<typeof syncTelegramMessagesInner>>> {
+  if (syncInFlight) {
+    return syncInFlight;
+  }
+  syncInFlight = syncTelegramMessagesInner(limit, maxTasksPerRun).finally(() => {
+    syncInFlight = null;
+  });
+  return syncInFlight;
+}
+
+async function syncTelegramMessagesInner(
+  limit = TELEGRAM_SYNC_DEFAULT_LIMIT,
+  maxTasksPerRun = TELEGRAM_SYNC_MAX_TASKS_PER_RUN,
 ): Promise<{
   scanned: number;
   appended: number;
@@ -315,12 +385,26 @@ export async function syncTelegramMessages(
   tasksPerRun: number;
   pendingTasks: number;
   tasksRemaining: number;
+  smtpValid: number;
+  smtpInvalid: number;
+  totalValid: number;
+  totalInvalid: number;
 }> {
+  const myGeneration = bumpTelegramSyncGeneration();
+  const abort = new AbortController();
+  syncAbort = abort;
+  const stillCurrent = () => currentTelegramSyncGeneration() === myGeneration && !abort.signal.aborted;
+
+  beginTelegramSync();
+  let appendedTotal = 0;
+
   const config = await getConfigOrThrow();
   const client = await buildClient(config);
+  activeSyncClient = client;
 
   if (!(await client.isUserAuthorized())) {
     await safeDisconnect(client);
+    finishTelegramSync(false, undefined, "Telegram login pending");
     throw new Error("Telegram login pending — pehle authentication complete karo");
   }
 
@@ -334,6 +418,7 @@ export async function syncTelegramMessages(
     const batchSize = 100;
 
     while (messages.length < limit) {
+      if (!stillCurrent()) throw new TelegramSyncCancelled();
       const batch = await client.getMessages(entity, {
         limit: Math.min(batchSize, limit - messages.length),
         ...(offsetId ? { offsetId } : {}),
@@ -346,12 +431,20 @@ export async function syncTelegramMessages(
       offsetId = oldest.id;
     }
 
+    if (!stillCurrent()) throw new TelegramSyncCancelled();
+
     await telegramLog(
       "info",
       "sync",
       "Messages fetched",
       `count=${messages.length} batches=${batches} target=${config.chatTarget} parserV=${TELEGRAM_PARSER_VERSION}`,
     );
+
+    patchTelegramSyncProgress({
+      phase: "analyzing",
+      scanned: messages.length,
+      message: `${messages.length} messages scan — tasks dhoondh rahe hain...`,
+    });
 
     const me = await client.getMe();
     const myUserId = me.id?.toString() ?? "";
@@ -429,21 +522,80 @@ export async function syncTelegramMessages(
       await telegramLog("info", "sync", "Task samples", taskSamples);
     }
 
+    const tasksThisRun = Math.min(stats.pendingBlocks, maxTasksPerRun);
+    patchTelegramSyncProgress({
+      phase: "parsing",
+      tasksTotal: tasksThisRun,
+      tasksDone: 0,
+      message: `QR scan + Excel — 0/${tasksThisRun} tasks`,
+    });
+
     await telegramLog("info", "sync", "Parsing tasks + QR scan...", `blocks=${stats.pendingBlocks} maxPerRun=${maxTasksPerRun}`);
 
-    const existingEmails = await readExistingEmails();
-    const { rows, skippedDuplicateMessageIds, incompleteBlocks, pendingTotal, processedThisRun, tasksRemaining } = await parseTaskMessages(
-      items,
-      processedIds,
-      downloadImage,
-      async (done, total) => {
-        if (done % 20 === 0 || done === total) {
-          await telegramLog("info", "sync", "Parse progress", `${done}/${total} blocks`);
-        }
-      },
-      existingEmails,
-      maxTasksPerRun,
-    );
+    const excelSession = await openTelegramExcelSession();
+    const processedSession = await openProcessedIdsSession();
+    const ocrSession = new TelegramOcrSession();
+    let rowsSinceFlush = 0;
+
+    const flushSyncCheckpoint = async (): Promise<void> => {
+      if (!stillCurrent()) {
+        excelSession.dirty = false;
+        return;
+      }
+      await flushTelegramExcelSession(excelSession);
+      await flushProcessedIdsSession(processedSession);
+      rowsSinceFlush = 0;
+      patchTelegramSyncProgress({
+        appendedThisRun: appendedTotal,
+        excelRowCount: excelSessionRowCount(excelSession),
+        message: `Excel mein ${excelSessionRowCount(excelSession)} rows (+${appendedTotal} is run)`,
+      });
+    };
+
+    let parseResult: Awaited<ReturnType<typeof parseTaskMessages>>;
+    try {
+      parseResult = await parseTaskMessages(
+        items,
+        processedIds,
+        downloadImage,
+        async (done, total) => {
+          if (!stillCurrent()) throw new TelegramSyncCancelled();
+          patchTelegramSyncProgress({
+            tasksDone: done,
+            tasksTotal: total,
+            message: `QR scan + Excel — ${done}/${total} tasks`,
+          });
+          if (done % 40 === 0 || done === total) {
+            void telegramLog("info", "sync", "Parse progress", `${done}/${total} blocks`);
+          }
+        },
+        excelSession.emailSet,
+        maxTasksPerRun,
+        async (row: TelegramExcelRow) => {
+          if (!stillCurrent()) throw new TelegramSyncCancelled();
+          if (appendRowToExcelSession(excelSession, row)) {
+            appendedTotal += 1;
+            mergeProcessedIds(processedSession, row.messageIds);
+            rowsSinceFlush += 1;
+            if (rowsSinceFlush >= TELEGRAM_SYNC_FLUSH_EVERY_ROWS) {
+              await flushSyncCheckpoint();
+            } else {
+              patchTelegramSyncProgress({
+                appendedThisRun: appendedTotal,
+                excelRowCount: excelSessionRowCount(excelSession),
+                message: `Excel mein ${excelSessionRowCount(excelSession)} rows (+${appendedTotal} is run)`,
+              });
+            }
+          }
+        },
+        ocrSession,
+      );
+    } finally {
+      await ocrSession.close();
+      await flushSyncCheckpoint();
+    }
+
+    const { rows, skippedDuplicateMessageIds, incompleteBlocks, pendingTotal, processedThisRun, tasksRemaining } = parseResult;
     const withTwoFa = rows.length;
 
     if (skippedDuplicateMessageIds.length > 0) {
@@ -474,25 +626,47 @@ export async function syncTelegramMessages(
 
     await telegramLog("info", "sync", "Images downloaded", `count=${imagesDownloaded}`);
 
-    const appended = await appendRowsToExcel(rows);
-    const allIds = [
-      ...rows.flatMap(r => r.messageIds),
-      ...skippedDuplicateMessageIds,
-    ];
-    await appendProcessedIds(allIds);
+    if (skippedDuplicateMessageIds.length > 0) {
+      await appendProcessedIds(skippedDuplicateMessageIds);
+    }
 
     const skippedDuplicates = skippedDuplicateMessageIds.length;
+    const preview = await readExcelPreview(5);
+
+    let snap = await getTelegramSmtpSnapshot();
+
+    if (!stillCurrent()) throw new TelegramSyncCancelled();
+
+    if (rows.length > 0) {
+      await telegramLog("info", "smtp", "Auto checkgmail slow after sync", `rows=${rows.length}`);
+      snap = await runTelegramSmtpCheck(rows, abort.signal);
+    }
+
+    if (!stillCurrent()) throw new TelegramSyncCancelled();
 
     await telegramLog(
       "info",
       "sync",
       "Sync done",
-      `parsed=${rows.length} appended=${appended} images=${imagesDownloaded} thisRun=${processedThisRun} remaining=${tasksRemaining} skippedDup=${skippedDuplicates}`,
+      `parsed=${rows.length} appended=${appendedTotal} images=${imagesDownloaded} thisRun=${processedThisRun} remaining=${tasksRemaining} skippedDup=${skippedDuplicates} smtp=${snap.smtpValid}/${snap.smtpInvalid} total=${snap.totalValid}/${snap.totalInvalid}`,
     );
+
+    finishTelegramSync(
+      true,
+      `Sync + checkgmail slow — is telegram Valid ${snap.smtpValid} Disabled ${snap.smtpInvalid} | Total ${snap.totalValid}/${snap.totalInvalid}`,
+    );
+    patchTelegramSyncProgress({
+      excelRowCount: preview.total,
+      appendedThisRun: appendedTotal,
+      smtpValid: snap.smtpValid,
+      smtpInvalid: snap.smtpInvalid,
+      totalValid: snap.totalValid,
+      totalInvalid: snap.totalInvalid,
+    });
 
     return {
       scanned: messages.length,
-      appended,
+      appended: appendedTotal,
       skippedDuplicates,
       tasksParsed: rows.length,
       withTwoFa,
@@ -502,8 +676,22 @@ export async function syncTelegramMessages(
       tasksPerRun: maxTasksPerRun,
       pendingTasks: pendingTotal,
       tasksRemaining,
+      smtpValid: snap.smtpValid,
+      smtpInvalid: snap.smtpInvalid,
+      totalValid: snap.totalValid,
+      totalInvalid: snap.totalInvalid,
     };
+  } catch (err: unknown) {
+    if (err instanceof TelegramSyncCancelled || !stillCurrent()) {
+      resetTelegramSyncProgress();
+      throw new TelegramSyncCancelled();
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    finishTelegramSync(false, undefined, message);
+    throw err;
   } finally {
+    if (activeSyncClient === client) activeSyncClient = null;
+    if (syncAbort === abort) syncAbort = null;
     await safeDisconnect(client);
   }
 }
@@ -514,10 +702,19 @@ export async function logoutTelegram(): Promise<void> {
   await saveAuthState({ step: "needs_phone", phone: undefined, phoneCodeHash: undefined, lastError: undefined });
 }
 
-/** Scan pointer + Excel dono reset — fresh SYNC ke liye */
+/** Scan pointer + download sheet reset. A running sync is stopped first. */
 export async function resetTelegramScanPointer(): Promise<void> {
-  const { clearExcelFile } = await import("./telegramExcel.js");
+  const generation = cancelRunningTelegramSync();
   await clearProcessedIds();
-  await clearExcelFile();
-  await telegramLog("info", "sync", "Reset scan — Excel cleared + processed pointer reset");
+  await clearTelegramCredentialSheet();
+  const pending = syncInFlight;
+  if (pending) {
+    void pending.finally(async () => {
+      if (currentTelegramSyncGeneration() !== generation) return;
+      await clearTelegramCredentialSheet();
+    });
+  }
+  await telegramLog("info", "sync", "Reset scan — sync stopped, Telegram sheet cleared");
 }
+
+export { clearTelegramSessionSmtp, clearTelegramTotalResults } from "./telegramSmtpCheck.js";

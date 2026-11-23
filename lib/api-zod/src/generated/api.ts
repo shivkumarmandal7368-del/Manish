@@ -32,13 +32,14 @@ export const CheckEmailsBody = zod.object({
 export const CheckEmailsResponse = zod.object({
   "results": zod.array(zod.object({
   "email": zod.string(),
-  "status": zod.enum(['valid', 'invalid', 'disabled', 'catch_all', 'unknown']).describe('valid = mailbox exists; invalid = mailbox doesn\'t exist; disabled = account exists but is disabled\/inactive; catch_all = domain accepts all; unknown = couldn\'t determine'),
+  "status": zod.enum(['live', 'verify', 'invalid', 'disabled', 'catch_all', 'unknown']).describe('live = mailbox exists; verify = Gmail asks phone\/number verification; invalid = mailbox doesn\'t exist; disabled = account disabled\/inactive; catch_all = domain accepts all; unknown = couldn\'t determine'),
   "reason": zod.string().describe('Human-readable explanation'),
   "isGmail": zod.boolean().optional(),
   "smtpCode": zod.number().nullish().describe('SMTP response code from RCPT TO check')
 })),
   "total": zod.number(),
-  "valid": zod.number(),
+  "live": zod.number(),
+  "verify": zod.number(),
   "invalid": zod.number(),
   "disabled": zod.number(),
   "catchAll": zod.number(),
@@ -125,7 +126,7 @@ export const LoginCheckEmailsResponse = zod.object({
 export const GetEmailStatsBody = zod.object({
   "results": zod.array(zod.object({
   "email": zod.string(),
-  "status": zod.enum(['valid', 'invalid', 'disabled', 'catch_all', 'unknown']).describe('valid = mailbox exists; invalid = mailbox doesn\'t exist; disabled = account exists but is disabled\/inactive; catch_all = domain accepts all; unknown = couldn\'t determine'),
+  "status": zod.enum(['live', 'verify', 'invalid', 'disabled', 'catch_all', 'unknown']).describe('live = mailbox exists; verify = Gmail asks phone\/number verification; invalid = mailbox doesn\'t exist; disabled = account disabled\/inactive; catch_all = domain accepts all; unknown = couldn\'t determine'),
   "reason": zod.string().describe('Human-readable explanation'),
   "isGmail": zod.boolean().optional(),
   "smtpCode": zod.number().nullish().describe('SMTP response code from RCPT TO check')
@@ -134,12 +135,13 @@ export const GetEmailStatsBody = zod.object({
 
 export const GetEmailStatsResponse = zod.object({
   "total": zod.number(),
-  "valid": zod.number(),
+  "live": zod.number(),
+  "verify": zod.number(),
   "invalid": zod.number(),
   "disabled": zod.number(),
   "catchAll": zod.number(),
   "unknown": zod.number(),
-  "validPercent": zod.number(),
+  "validPercent": zod.number().describe('Percent of live + verify (good mailboxes)'),
   "invalidPercent": zod.number()
 })
 
